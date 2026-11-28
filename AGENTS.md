@@ -14,9 +14,11 @@ follow them:
 
 ## Project overview
 
-**Real Estate Radar — Website Discovery & Audit System.** Discovers, audits,
-and ranks real estate agency websites across 44 European countries for the
-[Real Estate Radar](https://www.realestateradar.eu/) index.
+**Real Estate Radar — Website Discovery & Audit System.** An internal auditing
+tool: it discovers real estate agency websites across 44 European countries,
+audits them, and ranks them as scraping candidates, so the team can choose which
+scraper to implement next in `code-lab-eu/real_estate_scraper`. It publishes
+nothing; audit results stay in its database and dashboard.
 
 Core flow: discover agencies via Google Maps (API or browser scrape) →
 audit each site with 7 checks → score 0–100 → queue re-audits for stale

@@ -2,9 +2,12 @@
 
 > Real Estate Radar — Website Discovery & Audit System.
 
-Agency Audit discovers, audits, and ranks real estate agency websites across
-44 European countries for inclusion in the
-[Real Estate Radar](https://www.realestateradar.eu/) index.
+Agency Audit is an internal auditing tool of
+[Real Estate Radar](https://www.realestateradar.eu/). It discovers real estate
+agency websites across 44 European countries, audits them, and ranks them as
+scraping candidates, so the team can choose which scraper to implement next in
+[real_estate_scraper](https://github.com/code-lab-eu/real_estate_scraper). It
+publishes nothing: the audit results stay in its database and its dashboard.
 
 ## Overview
 
