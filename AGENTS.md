@@ -12,6 +12,10 @@ follow them:
   session: keep a session note in `docs/notes/`, then promote durable learnings
   into rules, skills, and docs when the loop closes.
 
+When a decision rests on a figure, such as the duration or size of a download,
+measure it when the measurement is cheap, and mark every figure that is an
+estimate.
+
 ## Project overview
 
 **Real Estate Radar — Website Discovery & Audit System.** An internal auditing
@@ -241,7 +245,9 @@ agency-audit/
 ## Contribution workflow
 
 Give every GitHub issue one label `priority:high`, `priority:normal` or
-`priority:low`; the body has no priority line.
+`priority:low`; the body has no priority line. When an issue is split, link
+the parts as sub-issues of the parent and record each dependency as a GitHub
+`blocked by` link.
 
 Multiple agents work in parallel, so every branch must start from — and stay
 current with — the latest remote `master`. Stale branches are the main source of
