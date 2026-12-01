@@ -5,10 +5,13 @@ agency its own link to the agency website, with its own path, subdomain or
 tracking parameters, so the same website arrives under many URLs.  Two values
 are kept per website:
 
-- the *address* (:func:`clean_website_url`): the discovered URL without
-  tracking parameters. The auditor fetches it, so it stays as discovered
-  otherwise: the scheme and ``www.`` decide whether the site answers, and the
-  SSL check reads the scheme.
+- the *address* (:func:`website_url`): the home page of the discovered host,
+  e.g. ``https://www.redpiso.es/`` for the branch page
+  ``https://www.redpiso.es/oficina/madrid-retiro``.  The auditor fetches it
+  as the home page, so the scheme and host stay as discovered: the scheme and
+  ``www.`` decide whether the site answers, and the SSL check reads the
+  scheme.  Of the places of a website, one on the registrable domain itself
+  (:func:`is_home_host`) gives the address rather than a branch subdomain.
 - the *key* (:func:`website_key`): the identity used to match websites. It is
   the registrable domain (eTLD+1) of the host by the Public Suffix List,
   private section included: ``madrid68.tecnocasa.es/x`` and
@@ -88,6 +91,40 @@ def clean_website_url(url: str) -> str:
     parts = urlsplit(url.strip())
     query = "&".join(_kept_segments(parts.query))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+
+
+def website_url(url: str) -> str:
+    """Return the address of the website of a place at *url*: the home page of its host.
+
+    The scheme and host (with ``www.`` and port) stay as discovered; the path
+    becomes ``/`` (an empty one stays empty) and the query and fragment go,
+    since a place URL is often a branch page.  As
+    :func:`clean_website_url` returns them, without tracking parameters, stay:
+    a placeholder URL (its query names the place), a URL on a
+    ``split_by_country`` domain (its path is the country entity, e.g.
+    ``engelvoelkers.com/es/madrid``) and a URL without a host.
+    """
+    cleaned = clean_website_url(url)
+    parts = urlsplit(cleaned)
+    domain = registrable_domain(url)
+    if (
+        not parts.netloc
+        or not domain
+        or domain in PLACEHOLDER_DOMAINS
+        or domain in identity_rules().split_by_country
+    ):
+        return cleaned
+    return urlunsplit((parts.scheme, parts.netloc, "/" if parts.path else "", "", ""))
+
+
+def is_home_host(url: str) -> bool:
+    """Return whether the host of *url* is its registrable domain, with or without ``www.``.
+
+    ``https://www.tecnocasa.es/x`` is on the home host, ``https://madrid68.tecnocasa.es/``
+    on a branch subdomain.
+    """
+    host = _host(url)
+    return bool(host) and host == registrable_domain(url)
 
 
 def path_key(url: str) -> str:

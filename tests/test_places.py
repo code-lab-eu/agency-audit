@@ -51,7 +51,8 @@ async def test_record_place_creates_place_and_website(db_conn: asyncpg.Connectio
     website = await db_conn.fetchrow(
         "SELECT url, url_key, label FROM websites WHERE id = $1", recorded.website_id
     )
-    assert website["url"] == "https://www.redpiso-test-example.com/oficina/madrid-retiro"
+    # The website URL is the home page of the branch page.
+    assert website["url"] == "https://www.redpiso-test-example.com/"
     assert website["url_key"] == "redpiso-test-example.com"
     assert website["label"] == "Agency ov-1"
     row = await db_conn.fetchrow("SELECT * FROM places WHERE id = $1", recorded.place_id)
@@ -122,6 +123,29 @@ async def test_branches_of_a_chain_are_places_of_one_website(db_conn: asyncpg.Co
         ("https://madrid68.tecnocasa.es/", "tecnocasa.es"),
         ("https://madrid12.tecnocasa.es/oficina", "tecnocasa.es"),
     ]
+
+
+async def test_website_url_moves_from_a_branch_subdomain_to_the_home_host(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    first = await record_place(
+        db_conn, _place("tc-68", url="https://madrid68.tecnocasa.es/x", city_id=sofia)
+    )
+    assert first is not None
+    url = "SELECT url FROM websites WHERE id = $1"
+    assert await db_conn.fetchval(url, first.website_id) == "https://madrid68.tecnocasa.es/"
+
+    await record_place(
+        db_conn, _place("tc-www", url="http://www.tecnocasa.es/a?b=1", city_id=sofia)
+    )
+    assert await db_conn.fetchval(url, first.website_id) == "http://www.tecnocasa.es/"
+
+    # A branch subdomain found later leaves the home host in place.
+    await record_place(
+        db_conn, _place("tc-12", url="https://madrid12.tecnocasa.es/", city_id=sofia)
+    )
+    assert await db_conn.fetchval(url, first.website_id) == "http://www.tecnocasa.es/"
 
 
 async def test_split_by_country_place_is_keyed_by_the_country_of_its_city(

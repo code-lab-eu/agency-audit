@@ -5,7 +5,8 @@ pipeline until it is removed) delivers place records with its own ids.  A place
 belongs to the website whose ``url_key`` it carries (:func:`agency_audit.urls.website_key`
 of the place URL and the country of its city); the ``websites`` row holds the
 identity and the audit.  A place keeps its own URL, e.g. a branch page, while
-its website is the registrable domain.  A place whose URL is on an excluded
+its website is the registrable domain, with the home page of a place host as
+its URL (:func:`agency_audit.urls.website_url`).  A place whose URL is on an excluded
 domain (a portal or a social network) is not recorded.
 
 The cities of a website are the cities of its active places (the
@@ -23,7 +24,7 @@ from typing import Any
 
 import asyncpg
 
-from agency_audit.urls import clean_website_url, is_excluded, website_key
+from agency_audit.urls import is_excluded, is_home_host, website_key, website_url
 
 PLACE_SOURCES = ("overture", "osm", "google")
 """The values of ``places.source``, as its CHECK constraint allows them."""
@@ -65,8 +66,10 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
     A place seen before is updated with the new record, marked seen now and
     active again; it keeps the city it was first recorded with, so a place
     found by the searches of two cities stays in the first one.  A website is
-    created, with the place name as its label, when no website has the
-    ``url_key`` of the place: the key of its URL for the country of its city.
+    created, with the place name as its label and the home page of the place
+    host as its URL, when no website has the ``url_key`` of the place: the key
+    of its URL for the country of its city.  A website whose URL is on a branch
+    subdomain takes the home page of a place on the registrable domain itself.
 
     Returns:
         The rows written, or ``None`` when the place URL is on an excluded
@@ -139,13 +142,23 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
             ON CONFLICT (url_key) DO NOTHING
             RETURNING id
             """,
-            clean_website_url(place.url),
+            website_url(place.url),
             url_key,
             place.name,
         )
         created = website_id is not None
         if website_id is None:
-            website_id = await conn.fetchval("SELECT id FROM websites WHERE url_key = $1", url_key)
+            website = await conn.fetchrow(
+                "SELECT id, url FROM websites WHERE url_key = $1", url_key
+            )
+            assert website is not None
+            website_id = website["id"]
+            if is_home_host(place.url) and not is_home_host(website["url"]):
+                await conn.execute(
+                    "UPDATE websites SET url = $2 WHERE id = $1",
+                    website_id,
+                    website_url(place.url),
+                )
     assert website_id is not None
     return RecordedPlace(place_id=place_id, website_id=website_id, website_created=created)
 

@@ -94,7 +94,7 @@ def rekey_websites_cmd():
     console.print(
         f"[green]Websites:[/] {result.websites_rekeyed} re-keyed, "
         f"{result.websites_merged} merged, {result.websites_excluded} excluded, "
-        f"{result.websites_created} created"
+        f"{result.websites_created} created, {result.websites_readdressed} with a new URL"
     )
     console.print(
         f"[green]Places:[/] {result.places_rekeyed} re-keyed, {result.places_excluded} excluded"

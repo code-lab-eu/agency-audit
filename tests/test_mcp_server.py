@@ -100,7 +100,7 @@ async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
     row = await fresh_db.fetchrow(
         "SELECT url, url_key, label FROM websites WHERE id = $1", result["website_id"]
     )
-    assert row["url"] == "https://test-agency-example.com/sofia"
+    assert row["url"] == "https://test-agency-example.com/"
     assert row["url_key"] == "test-agency-example.com"
     assert row["label"] == "Test Agency"
 

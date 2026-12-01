@@ -11,11 +11,13 @@ from agency_audit.urls import (
     clean_website_url,
     identity_rules,
     is_excluded,
+    is_home_host,
     is_maps_only_url,
     load_identity_rules,
     path_key,
     registrable_domain,
     website_key,
+    website_url,
 )
 
 HEYLEN = (
@@ -196,3 +198,33 @@ def test_is_maps_only_url() -> None:
     assert is_maps_only_url("https://maps.google.com/?cid=ChIJoR3C94XDw0cRxbuBuURXuwo")
     assert not is_maps_only_url("https://www.heylenvastgoed.be/")
     assert not is_maps_only_url("https://maps.google.com/maps/place/x")
+
+
+@pytest.mark.parametrize(
+    ("url", "address"),
+    [
+        ("https://www.redpiso.es/oficina/madrid-retiro?utm_source=x", "https://www.redpiso.es/"),
+        ("http://madrid68.tecnocasa.es/x#top", "http://madrid68.tecnocasa.es/"),
+        ("https://agency.bg:8443/en?lang=en", "https://agency.bg:8443/"),
+        ("https://agency.bg", "https://agency.bg"),
+        ("https://foo.webnode.es/contacto", "https://foo.webnode.es/"),
+        # The path of a split_by_country domain is the country entity.
+        (
+            "https://www.engelvoelkers.com/es/madrid?utm_source=x",
+            "https://www.engelvoelkers.com/es/madrid",
+        ),
+        # The query of a placeholder names the place.
+        ("https://maps.google.com/?cid=123", "https://maps.google.com/?cid=123"),
+        ("agency.bg/x", "agency.bg/x"),
+    ],
+)
+def test_website_url_is_the_home_page_of_the_host(url: str, address: str) -> None:
+    assert website_url(url) == address
+
+
+def test_is_home_host() -> None:
+    assert is_home_host("https://www.tecnocasa.es/x")
+    assert is_home_host("http://tecnocasa.es")
+    assert not is_home_host("https://madrid68.tecnocasa.es/")
+    assert not is_home_host("https://foo.webnode.es/")
+    assert not is_home_host("")

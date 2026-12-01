@@ -68,6 +68,7 @@ async def test_rekey_follows_a_new_split_by_country_domain(
     result = await rekey_websites(db_conn)
 
     assert (result.websites_rekeyed, result.places_rekeyed) == (1, 2)
+    assert result.websites_readdressed == 0
     website = await db_conn.fetchrow("SELECT * FROM websites WHERE id = $1", website_id)
     assert website["url_key"] == "remax-test-example.bg|BG"
     assert (website["score"], website["phorge_task_id"]) == (70, 1500)
@@ -101,7 +102,7 @@ async def test_rekey_with_unchanged_rules_changes_nothing(db_conn: asyncpg.Conne
 
     result = await rekey_websites(db_conn)
 
-    assert result == type(result)(0, 0, 0, 0, 0, 0)
+    assert result == type(result)(0, 0, 0, 0, 0, 0, 0)
 
 
 async def test_rekey_websites_command(fresh_db: asyncpg.Connection) -> None:

@@ -165,7 +165,7 @@ agency-audit/
     phorge.py                 # Conduit client; Phorge scraping task title and description
     identity.py               # rekey_websites: recompute url_key of websites and places by the identity rules
     places.py                 # Place records keyed by (source, source_id); record_place, log_found
-    urls.py                   # Website identity: website_key (registrable domain) and clean_website_url (fetch)
+    urls.py                   # Website identity: website_key (registrable domain) and website_url (home page to fetch)
     website_identity.yaml     # Identity overrides: excluded, split_by_subdomain, split_by_country
     audit/                    # Website audit logic (7 modules)
       __init__.py             # Public API: audit_website, audit_websites, AuditData, compute_score
@@ -312,7 +312,10 @@ the changes on a fresh branch without rewriting history on the shared one.
   with its `url_key`; `websites` holds identity and audit fields.  The key is
   the registrable domain of the place URL by the Public Suffix List
   (`agency_audit.urls.website_key`), so the branch pages and subdomains of a
-  chain are one website while each place keeps its branch URL.  Overrides live
+  chain are one website while each place keeps its branch URL.  The website URL
+  is the home page of a place host (`agency_audit.urls.website_url`), on the
+  registrable domain itself when a place is there rather than on a branch
+  subdomain; a `split_by_country` domain keeps the path.  Overrides live
   in `src/agency_audit/website_identity.yaml`: `excluded_domains` (portals and
   social networks, never recorded), `split_by_subdomain` (hosting platforms
   missing from the PSL) and `split_by_country` (key `domain|CC` by the country

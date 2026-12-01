@@ -133,10 +133,11 @@ async def test_branch_websites_merge_into_their_registrable_domain(
     rows = await conn.fetch("SELECT * FROM websites WHERE url LIKE '%tecnocasa%'")
     assert len(rows) == 1
     kept = rows[0]
-    # The most recently audited website stays, with its URL and audit, and gets the task.
+    # The most recently audited website stays, with its audit, and gets the task.
     assert kept["id"] == recent
     assert kept["url_key"] == "tecnocasa.es"
-    assert kept["url"] == "https://madrid12.tecnocasa.es/x"
+    # Its URL is the home page of the group's URL on the registrable domain itself.
+    assert kept["url"] == "https://www.tecnocasa.es/"
     assert kept["audit_status"] == "audited"
     assert kept["score"] == 2
     assert (kept["phorge_task_id"], kept["phorge_task_phid"]) == (1450, "PHID-TASK-1450")
@@ -158,7 +159,8 @@ async def test_branch_websites_merge_into_their_registrable_domain(
         recent,
     )
     assert [c["slug"] for c in cities] == ["getafe", "madrid"]
-    assert await conn.fetchval("SELECT url_key FROM websites WHERE id = $1", heylen) == "heylen.be"
+    heylen_row = await conn.fetchrow("SELECT url, url_key FROM websites WHERE id = $1", heylen)
+    assert tuple(heylen_row) == ("https://www.heylen.be/", "heylen.be")
     # The merged websites are archived with their audits.
     archived = await conn.fetch("SELECT * FROM removed_websites ORDER BY id")
     assert [(a["id"], a["merged_into"], a["reason"]) for a in archived] == [

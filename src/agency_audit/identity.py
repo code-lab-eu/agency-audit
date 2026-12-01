@@ -12,9 +12,13 @@ that the existing rows follow the new rules.
   (the country counts only for a ``split_by_country`` domain); a place takes
   the key of its URL for the country of its city.
 * Websites that get the same key merge into one: the most recently audited,
-  else the oldest.  It keeps its URL, label and audit, gets the Phorge task
-  of the group, and takes over the discovery log of the others, whose rows
-  are deleted.
+  else the oldest.  It keeps its label and audit, gets the Phorge task of the
+  group, and takes over the discovery log of the others, whose rows are
+  deleted.
+* The URL of a website becomes the home page of its host
+  (:func:`agency_audit.urls.website_url`); of its own URL, those of the merged
+  websites and those of its places, the first on the registrable domain
+  itself gives it, rather than a branch subdomain.
 * Websites and places on an excluded domain (portals, social networks) are
   deleted: they are not agency websites.
 * Each deleted website is archived first in ``removed_websites`` with its URL,
@@ -38,7 +42,7 @@ from datetime import datetime
 
 import asyncpg
 
-from agency_audit.urls import clean_website_url, is_excluded, website_key
+from agency_audit.urls import is_excluded, is_home_host, website_key, website_url
 
 
 class WebsiteMergeConflictError(RuntimeError):
@@ -53,6 +57,7 @@ class RekeyResult:
     websites_merged: int
     websites_excluded: int
     websites_created: int
+    websites_readdressed: int
     places_rekeyed: int
     places_excluded: int
 
@@ -64,6 +69,16 @@ def _keep_order(website: asyncpg.Record) -> tuple[bool, float, int]:
         -audited_at.timestamp() if audited_at else float("inf"),
         website["id"],
     )
+
+
+def _address(urls: Sequence[str]) -> str:
+    """The URL of a website whose own and place URLs are *urls*, its own first.
+
+    The home page of the first URL on the registrable domain itself, else of the
+    first URL (:func:`agency_audit.urls.website_url`).
+    """
+    address: str = website_url(next((u for u in urls if is_home_host(u)), urls[0]))
+    return address
 
 
 def _describe(website: asyncpg.Record) -> str:
@@ -133,9 +148,26 @@ async def _rekey(conn: asyncpg.Connection) -> RekeyResult:
             + "\n  ".join(conflicts)
         )
 
+    place_keys: list[tuple[int, str]] = []
+    excluded_places: list[int] = []
+    place_urls: dict[str, list[str]] = defaultdict(list)
+    place_names: dict[str, str | None] = {}
+    for place in places:
+        if place["url"] is None:
+            continue
+        if is_excluded(place["url"]):
+            excluded_places.append(place["id"])
+            continue
+        key = website_key(place["url"], place["country"])
+        if key != place["url_key"]:
+            place_keys.append((place["id"], key))
+        place_urls[key].append(place["url"])
+        place_names.setdefault(key, place["name"])
+
     rekeyed: list[tuple[int, str]] = []
     merged: list[tuple[int, int]] = []
     tasks: list[tuple[int, int, str | None]] = []
+    addresses: list[tuple[int, str]] = []
     for key, group in groups.items():
         keep, *others = sorted(group, key=_keep_order)
         if keep["url_key"] != key:
@@ -146,6 +178,14 @@ async def _rekey(conn: asyncpg.Connection) -> RekeyResult:
             for other in others
             if other["phorge_task_id"] is not None
         ]
+        url = _address([w["url"] for w in (keep, *others)] + place_urls[key])
+        if url != keep["url"]:
+            addresses.append((keep["id"], url))
+    new_websites = [
+        (_address(urls), key, place_names[key])
+        for key, urls in place_urls.items()
+        if key not in groups
+    ]
 
     if merged:
         await conn.execute(
@@ -165,34 +205,21 @@ async def _rekey(conn: asyncpg.Connection) -> RekeyResult:
     await _archive(conn, merged, [w["id"] for w in excluded])
     await conn.execute("DELETE FROM websites WHERE id = ANY($1::int[])", deleted)
     await _set_keys(conn, "websites", rekeyed)
-
-    place_keys: list[tuple[int, str]] = []
-    excluded_places: list[int] = []
-    new_websites: dict[str, asyncpg.Record] = {}
-    for place in places:
-        if place["url"] is None:
-            continue
-        if is_excluded(place["url"]):
-            excluded_places.append(place["id"])
-            continue
-        key = website_key(place["url"], place["country"])
-        if key != place["url_key"]:
-            place_keys.append((place["id"], key))
-        if key not in groups:
-            new_websites.setdefault(key, place)
+    await conn.executemany("UPDATE websites SET url = $2 WHERE id = $1", addresses)
 
     await conn.execute("DELETE FROM places WHERE id = ANY($1::int[])", excluded_places)
     await _set_keys(conn, "places", place_keys)
     await conn.executemany(
         "INSERT INTO websites (url, url_key, label) VALUES ($1, $2, $3) "
         "ON CONFLICT (url_key) DO NOTHING",
-        [(clean_website_url(p["url"]), key, p["name"]) for key, p in new_websites.items()],
+        new_websites,
     )
     return RekeyResult(
         websites_rekeyed=len(rekeyed),
         websites_merged=len(merged),
         websites_excluded=len(excluded),
         websites_created=len(new_websites),
+        websites_readdressed=len(addresses),
         places_rekeyed=len(place_keys),
         places_excluded=len(excluded_places),
     )
