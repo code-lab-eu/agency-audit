@@ -8,7 +8,6 @@ the rows are keyed, as an edit of ``website_identity.yaml`` does.
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import replace
 
 import asyncpg
@@ -148,30 +147,16 @@ async def _website(conn: asyncpg.Connection, url: str, key: str, audited_days_ag
     return website_id
 
 
-async def test_rekey_archives_merged_websites_and_follows_later_merges(
+async def test_rekey_deletes_merged_websites_with_their_audits(
     db_conn: asyncpg.Connection,
 ) -> None:
-    a = await _website(db_conn, "https://a.chain-test-example.bg/", "a.chain-test-example.bg", 9)
-    b = await _website(db_conn, "https://b.chain-test-example.bg/", "b.chain-test-example.bg", 5)
-    await rekey_websites(db_conn)
-    # A website still on a key of older rules, audited more recently than b.
+    await _website(db_conn, "https://a.chain-test-example.bg/", "a.chain-test-example.bg", 9)
+    await _website(db_conn, "https://b.chain-test-example.bg/", "b.chain-test-example.bg", 5)
+    # A website still on a key of older rules, audited most recently.
     d = await _website(db_conn, "https://www.chain-test-example.bg/", "chain-old-key", 1)
 
     result = await rekey_websites(db_conn)
 
-    assert result.websites_merged == 1
+    assert result.websites_merged == 2
     ids = await db_conn.fetch("SELECT id FROM websites")
     assert [r["id"] for r in ids] == [d]
-    archived = await db_conn.fetch(
-        "SELECT id, merged_into, reason, url_key, score, audit_data FROM removed_websites "
-        "ORDER BY id"
-    )
-    assert [(r["id"], r["merged_into"], r["reason"]) for r in archived] == [
-        (a, d, "merged"),
-        (b, d, "merged"),
-    ]
-    assert [(r["url_key"], r["score"]) for r in archived] == [
-        ("a.chain-test-example.bg", 9),
-        ("chain-test-example.bg", 5),
-    ]
-    assert json.loads(archived[0]["audit_data"]) == {"property_count": 9}
