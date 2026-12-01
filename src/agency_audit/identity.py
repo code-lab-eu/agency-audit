@@ -17,6 +17,9 @@ that the existing rows follow the new rules.
   are deleted.
 * Websites and places on an excluded domain (portals, social networks) are
   deleted: they are not agency websites.
+* Each deleted website is archived first in ``removed_websites`` with its URL,
+  key, label and audit, and, for a merge, the id of the website it merged
+  into (``merged_into``), so no audit is lost.
 * A place whose new key has no website gets one, as
   :func:`agency_audit.places.record_place` would create it, e.g. the
   ``engelvoelkers.com|DE`` branch of a website keyed ``engelvoelkers.com|ES``.
@@ -159,6 +162,7 @@ async def _rekey(conn: asyncpg.Connection) -> RekeyResult:
         "UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3 WHERE id = $1", tasks
     )
     deleted = [m[0] for m in merged] + [w["id"] for w in excluded]
+    await _archive(conn, merged, [w["id"] for w in excluded])
     await conn.execute("DELETE FROM websites WHERE id = ANY($1::int[])", deleted)
     await _set_keys(conn, "websites", rekeyed)
 
@@ -191,6 +195,40 @@ async def _rekey(conn: asyncpg.Connection) -> RekeyResult:
         websites_created=len(new_websites),
         places_rekeyed=len(place_keys),
         places_excluded=len(excluded_places),
+    )
+
+
+async def _archive(
+    conn: asyncpg.Connection, merged: Sequence[tuple[int, int]], excluded: Sequence[int]
+) -> None:
+    """Copy the websites about to be deleted into ``removed_websites``.
+
+    *merged* holds (id, id of the website it merges into) pairs.  Rows archived
+    by an earlier run that point at a merged website follow it to its new one.
+    """
+    if merged:
+        await conn.execute(
+            """
+            UPDATE removed_websites r
+            SET merged_into = m.keep_id
+            FROM unnest($1::int[], $2::int[]) AS m(id, keep_id)
+            WHERE r.merged_into = m.id
+            """,
+            [m[0] for m in merged],
+            [m[1] for m in merged],
+        )
+    await conn.execute(
+        """
+        INSERT INTO removed_websites (id, merged_into, reason, url, url_key, label, score,
+                                      audit_status, audit_data, last_audited_at, created_at)
+        SELECT w.id, r.merged_into, r.reason, w.url, w.url_key, w.label, w.score,
+               w.audit_status, w.audit_data, w.last_audited_at, w.created_at
+        FROM unnest($1::int[], $2::int[], $3::text[]) AS r(id, merged_into, reason)
+        JOIN websites w ON w.id = r.id
+        """,
+        [m[0] for m in merged] + list(excluded),
+        [m[1] for m in merged] + [None] * len(excluded),
+        ["merged"] * len(merged) + ["excluded"] * len(excluded),
     )
 
 

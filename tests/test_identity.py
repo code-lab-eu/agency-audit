@@ -8,6 +8,7 @@ the rows are keyed, as an edit of ``website_identity.yaml`` does.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 
 import asyncpg
@@ -131,3 +132,45 @@ async def test_rekey_websites_command_stops_on_two_phorge_tasks(
     assert result.exit_code == 1
     assert "T101" in result.output and "T102" in result.output
     assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 2
+
+
+async def _website(conn: asyncpg.Connection, url: str, key: str, audited_days_ago: int) -> int:
+    website_id: int = await conn.fetchval(
+        "INSERT INTO websites (url, url_key, audit_status, last_audited_at, score, audit_data) "
+        "VALUES ($1, $2, 'audited', now() - make_interval(days => $3), $3, $4::jsonb) "
+        "RETURNING id",
+        url,
+        key,
+        audited_days_ago,
+        f'{{"property_count": {audited_days_ago}}}',
+    )
+    return website_id
+
+
+async def test_rekey_archives_merged_websites_and_follows_later_merges(
+    db_conn: asyncpg.Connection,
+) -> None:
+    a = await _website(db_conn, "https://a.chain-test-example.bg/", "a.chain-test-example.bg", 9)
+    b = await _website(db_conn, "https://b.chain-test-example.bg/", "b.chain-test-example.bg", 5)
+    await rekey_websites(db_conn)
+    # A website still on a key of older rules, audited more recently than b.
+    d = await _website(db_conn, "https://www.chain-test-example.bg/", "chain-old-key", 1)
+
+    result = await rekey_websites(db_conn)
+
+    assert result.websites_merged == 1
+    ids = await db_conn.fetch("SELECT id FROM websites")
+    assert [r["id"] for r in ids] == [d]
+    archived = await db_conn.fetch(
+        "SELECT id, merged_into, reason, url_key, score, audit_data FROM removed_websites "
+        "ORDER BY id"
+    )
+    assert [(r["id"], r["merged_into"], r["reason"]) for r in archived] == [
+        (a, d, "merged"),
+        (b, d, "merged"),
+    ]
+    assert [(r["url_key"], r["score"]) for r in archived] == [
+        ("a.chain-test-example.bg", 9),
+        ("chain-test-example.bg", 5),
+    ]
+    assert json.loads(archived[0]["audit_data"]) == {"property_count": 9}

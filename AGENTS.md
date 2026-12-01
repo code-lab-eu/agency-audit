@@ -322,7 +322,9 @@ the changes on a fresh branch without rewriting history on the shared one.
   after every change to that file and every `tldextract` upgrade, which ships
   a new PSL snapshot.  It merges websites that get the same key, deletes those
   on excluded domains, and stops with a list when websites with Phorge tasks
-  would merge or be deleted. The cities of
+  would merge or be deleted.  Each website it deletes is archived first, with
+  its audit, in `removed_websites` (`merged_into` is the website it merged
+  into). The cities of
   a website are the cities of its active places (view `website_cities`); its
   display name, phone and address come from its active place with the highest
   `confidence`, OSM records last (view `website_place`). Write places with

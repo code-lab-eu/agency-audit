@@ -159,6 +159,17 @@ async def test_branch_websites_merge_into_their_registrable_domain(
     )
     assert [c["slug"] for c in cities] == ["getafe", "madrid"]
     assert await conn.fetchval("SELECT url_key FROM websites WHERE id = $1", heylen) == "heylen.be"
+    # The merged websites are archived with their audits.
+    archived = await conn.fetch("SELECT * FROM removed_websites ORDER BY id")
+    assert [(a["id"], a["merged_into"], a["reason"]) for a in archived] == [
+        (old, recent, "merged"),
+        (tasked, recent, "merged"),
+    ]
+    assert archived[0]["url"] == "https://madrid68.tecnocasa.es/"
+    assert archived[0]["url_key"] == "madrid68.tecnocasa.es"
+    assert (archived[0]["audit_status"], archived[0]["score"]) == ("audited", 40)
+    assert archived[0]["last_audited_at"] is not None
+    assert archived[0]["label"] == "https://madrid68.tecnocasa.es/"
 
 
 async def test_split_by_country_domain_merges_per_country(db_at_013: asyncpg.Connection) -> None:
@@ -200,6 +211,13 @@ async def test_excluded_domains_leave_websites_and_places(db_at_013: asyncpg.Con
     await _migrate(conn)
 
     assert await conn.fetchval("SELECT count(*) FROM websites WHERE id = $1", facebook) == 0
+    archived = await conn.fetchrow("SELECT * FROM removed_websites")
+    assert (archived["id"], archived["merged_into"], archived["reason"]) == (
+        facebook,
+        None,
+        "excluded",
+    )
+    assert archived["score"] == 1
     assert await conn.fetchval("SELECT count(*) FROM places WHERE id = $1", place) == 0
     log = await conn.fetchrow("SELECT website_id, place_id FROM discovery_log")
     assert (log["website_id"], log["place_id"]) == (None, None)
@@ -233,6 +251,7 @@ async def test_two_phorge_tasks_on_merging_websites_stop_the_migration(
         "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MIGRATION_014
     )
     assert await conn.fetchval("SELECT count(*) FROM websites") == 5
+    assert not await conn.fetchval("SELECT to_regclass('removed_websites') IS NOT NULL")
     assert (
         await conn.fetchval("SELECT url_key FROM websites WHERE url = 'https://www.redpiso.es/a'")
         == "redpiso.es/a"
