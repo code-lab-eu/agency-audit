@@ -29,6 +29,19 @@ audit each site with 7 checks → score 0–100 → queue re-audits for stale
 entries.  The full loop (`discover → audit → QC → reaudit`) runs
 country-by-country through the orchestrator.
 
+## Data is disposable
+
+Every row in the database can be regenerated: discovery finds the places again,
+and audits are temporary by design, re-run on a schedule and made obsolete by
+every change of the audit code. When a change makes stored rows obsolete, delete
+them in a one-time migration and let discovery and audits rebuild them; the code
+keeps no archive, merge or compatibility path for old rows. Google Maps
+discovery will not return: remove its data models rather than adapt them.
+
+The one exception is the link between a website and its Phorge scraping task
+(`websites.phorge_task_id`, `phorge_task_phid`): it records a person's decision
+to scrape that website. Every change keeps it on the same website.
+
 ## Branch and PR discipline (non-negotiable)
 
 - ALWAYS create a feature branch off master before touching any code:
