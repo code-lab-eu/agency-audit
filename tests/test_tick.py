@@ -91,7 +91,7 @@ async def _add_website(
     """Insert a website linked to the largest city of *country*; return its id."""
     if not await conn.fetchval("SELECT 1 FROM cities WHERE country = $1", country):
         await _add_city(conn, country, f"{country.lower()}-city", 100_000, "done")
-    url = f"https://{name}.example.com/"
+    url = f"https://{name}-example.com/"
     website_id: int = await conn.fetchval(
         "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at) "
         "VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5)) RETURNING id",

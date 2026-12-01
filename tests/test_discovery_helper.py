@@ -105,6 +105,25 @@ async def test_insert_agency_records_google_place(fresh_db: asyncpg.Connection) 
     )
 
 
+async def test_helper_leaves_out_excluded_domains(fresh_db: asyncpg.Connection) -> None:
+    from agency_audit.scripts.discovery_helper import batch_insert, insert_agency
+
+    sofia = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'sofia'")
+    assert await insert_agency(sofia, "Portal", "https://www.idealista.com/pro/x/") == (
+        None,
+        False,
+    )
+    agencies = [
+        {"name": "Social", "website": "https://www.instagram.com/agency/"},
+        {"name": "Agency", "website": "https://agency-example.com/"},
+    ]
+    assert await batch_insert(sofia, "agencies sofia", agencies) == 1
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 1
+    assert [r["url_key"] for r in await fresh_db.fetch("SELECT url_key FROM websites")] == [
+        "agency-example.com"
+    ]
+
+
 async def test_batch_insert_same_url_in_two_cities(fresh_db: asyncpg.Connection) -> None:
     """A website found without a place ID in two cities keeps both cities."""
     from agency_audit.scripts.discovery_helper import batch_insert

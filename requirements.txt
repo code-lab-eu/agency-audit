@@ -36,8 +36,11 @@ certifi==2026.6.17
     # via
     #   httpcore
     #   httpx
+    #   requests
 cffi==2.0.0
     # via cryptography
+charset-normalizer==3.5.3
+    # via requests
 click==8.4.1
     # via uvicorn
 cryptography==49.0.0
@@ -62,6 +65,8 @@ fastmcp==3.4.2
     # via agency-audit (pyproject.toml)
 fastmcp-slim==3.4.2
     # via fastmcp
+filelock==4.3.2
+    # via tldextract
 greenlet==3.5.2
     # via playwright
 griffelib==2.1.0
@@ -84,6 +89,8 @@ idna==3.18
     #   anyio
     #   email-validator
     #   httpx
+    #   requests
+    #   tldextract
 jaraco-classes==3.4.0
     # via keyring
 jaraco-context==6.1.2
@@ -164,6 +171,7 @@ pyperclip==1.11.0
     # via fastmcp-slim
 python-dotenv==1.2.2
     # via
+    #   agency-audit (pyproject.toml)
     #   fastmcp-slim
     #   pydantic-settings
 python-json-logger==4.1.0
@@ -182,6 +190,12 @@ referencing==0.37.0
     #   jsonschema
     #   jsonschema-path
     #   jsonschema-specifications
+requests==2.34.2
+    # via
+    #   requests-file
+    #   tldextract
+requests-file==3.0.1
+    # via tldextract
 rich==15.0.0
     # via
     #   agency-audit (pyproject.toml)
@@ -209,6 +223,8 @@ starlette==1.3.1
     #   fastmcp-slim
     #   mcp
     #   sse-starlette
+tldextract==5.4.0
+    # via agency-audit (pyproject.toml)
 typer==0.26.7
     # via agency-audit (pyproject.toml)
 typing-extensions==4.15.0
@@ -230,6 +246,8 @@ typing-inspection==0.4.2
     #   pydantic-settings
 uncalled-for==0.3.2
     # via fastmcp-slim
+urllib3==2.8.0
+    # via requests
 uvicorn==0.49.0
     # via
     #   agency-audit (pyproject.toml)

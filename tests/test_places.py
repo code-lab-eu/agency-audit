@@ -21,7 +21,7 @@ def _place(source_id: str, **fields: object) -> Place:
     values: dict[str, object] = {
         "source": "overture",
         "source_id": source_id,
-        "url": "https://www.redpiso-test.example.com/oficina/madrid-retiro",
+        "url": "https://www.redpiso-test-example.com/oficina/madrid-retiro",
         "name": f"Agency {source_id}",
     }
     values.update(fields)
@@ -35,7 +35,7 @@ async def test_record_place_creates_place_and_website(db_conn: asyncpg.Connectio
     sofia = await _city_id(db_conn, "sofia")
     place = _place(
         "ov-1",
-        url="https://www.redpiso-test.example.com/oficina/madrid-retiro?utm_source=overture",
+        url="https://www.redpiso-test-example.com/oficina/madrid-retiro?utm_source=overture",
         address="Calle 1",
         phone="+34 1",
         lat=40.41,
@@ -51,8 +51,8 @@ async def test_record_place_creates_place_and_website(db_conn: asyncpg.Connectio
     website = await db_conn.fetchrow(
         "SELECT url, url_key, label FROM websites WHERE id = $1", recorded.website_id
     )
-    assert website["url"] == "https://www.redpiso-test.example.com/oficina/madrid-retiro"
-    assert website["url_key"] == "redpiso-test.example.com/oficina/madrid-retiro"
+    assert website["url"] == "https://www.redpiso-test-example.com/oficina/madrid-retiro"
+    assert website["url_key"] == "redpiso-test-example.com"
     assert website["label"] == "Agency ov-1"
     row = await db_conn.fetchrow("SELECT * FROM places WHERE id = $1", recorded.place_id)
     assert row["source"] == "overture"
@@ -104,10 +104,67 @@ async def test_record_place_rejects_unknown_source(db_conn: asyncpg.Connection) 
     assert await db_conn.fetchval("SELECT count(*) FROM places") == 0
 
 
+async def test_branches_of_a_chain_are_places_of_one_website(db_conn: asyncpg.Connection) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    plovdiv = await _city_id(db_conn, "plovdiv")
+    first = await record_place(
+        db_conn, _place("tc-68", url="https://madrid68.tecnocasa.es/", city_id=sofia)
+    )
+    second = await record_place(
+        db_conn, _place("tc-12", url="https://madrid12.tecnocasa.es/oficina", city_id=plovdiv)
+    )
+
+    assert first is not None and second is not None
+    assert second.website_id == first.website_id
+    assert second.website_created is False
+    rows = await db_conn.fetch("SELECT url, url_key FROM places ORDER BY id")
+    assert [tuple(r) for r in rows] == [
+        ("https://madrid68.tecnocasa.es/", "tecnocasa.es"),
+        ("https://madrid12.tecnocasa.es/oficina", "tecnocasa.es"),
+    ]
+
+
+async def test_split_by_country_place_is_keyed_by_the_country_of_its_city(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await db_conn.execute(
+        "INSERT INTO cities (country, label, slug, population) "
+        "VALUES ('ES', 'Madrid', 'madrid-test', 3000000)"
+    )
+    madrid = await db_conn.fetchval("SELECT id FROM cities WHERE slug = 'madrid-test'")
+    url = "https://www.engelvoelkers.com/es/madrid"
+
+    in_bg = await record_place(db_conn, _place("ev-1", url=url, city_id=sofia))
+    in_es = await record_place(db_conn, _place("ev-2", url=url, city_id=madrid))
+    # Seen again from Madrid, the place stays in Sofia and so in BG.
+    again = await record_place(db_conn, _place("ev-1", url=url, city_id=madrid))
+    no_city = await record_place(db_conn, _place("ev-3", url=url))
+
+    assert in_bg is not None and in_es is not None and again is not None and no_city is not None
+    keys = {r["id"]: r["url_key"] for r in await db_conn.fetch("SELECT id, url_key FROM websites")}
+    assert keys[in_bg.website_id] == "engelvoelkers.com|BG"
+    assert keys[in_es.website_id] == "engelvoelkers.com|ES"
+    assert again.website_id == in_bg.website_id
+    assert keys[no_city.website_id] == "engelvoelkers.com"
+
+
+async def test_record_place_leaves_out_excluded_domains(db_conn: asyncpg.Connection) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    for source_id, url in [
+        ("fb", "https://es-es.facebook.com/agency"),
+        ("idealista", "https://www.idealista.com/pro/agency/"),
+    ]:
+        assert await record_place(db_conn, _place(source_id, url=url, city_id=sofia)) is None
+    assert await db_conn.fetchval("SELECT count(*) FROM places") == 0
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
+
+
 async def test_log_found_records_place_and_source(db_conn: asyncpg.Connection) -> None:
     sofia = await _city_id(db_conn, "sofia")
     place = _place("ov-3", source="osm", city_id=sofia)
     recorded = await record_place(db_conn, place)
+    assert recorded is not None
 
     await log_found(db_conn, place, recorded, "Agency ov-3 @ url")
 

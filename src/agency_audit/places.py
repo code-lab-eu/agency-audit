@@ -3,7 +3,10 @@
 A discovery source (Overture Maps Places, OpenStreetMap, and the Google Places
 pipeline until it is removed) delivers place records with its own ids.  A place
 belongs to the website whose ``url_key`` it carries (:func:`agency_audit.urls.website_key`
-of the place URL); the ``websites`` row holds the identity and the audit.
+of the place URL and the country of its city); the ``websites`` row holds the
+identity and the audit.  A place keeps its own URL, e.g. a branch page, while
+its website is the registrable domain.  A place whose URL is on an excluded
+domain (a portal or a social network) is not recorded.
 
 The cities of a website are the cities of its active places (the
 ``website_cities`` view); its display name, phone and address come from its
@@ -20,7 +23,7 @@ from typing import Any
 
 import asyncpg
 
-from agency_audit.urls import clean_website_url, website_key
+from agency_audit.urls import clean_website_url, is_excluded, website_key
 
 PLACE_SOURCES = ("overture", "osm", "google")
 """The values of ``places.source``, as its CHECK constraint allows them."""
@@ -56,14 +59,19 @@ class RecordedPlace:
     website_created: bool
 
 
-async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace:
+async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace | None:
     """Store a place and make sure its website exists.
 
     A place seen before is updated with the new record, marked seen now and
     active again; it keeps the city it was first recorded with, so a place
     found by the searches of two cities stays in the first one.  A website is
     created, with the place name as its label, when no website has the
-    ``url_key`` of the place URL.
+    ``url_key`` of the place: the key of its URL for the country of its city.
+
+    Returns:
+        The rows written, or ``None`` when the place URL is on an excluded
+        domain (:func:`agency_audit.urls.is_excluded`): such a place and its
+        website are left out.
 
     Raises:
         ValueError: The source is not one of :data:`PLACE_SOURCES`, or the
@@ -74,8 +82,23 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace:
     if not place.source_id:
         raise ValueError("empty place source id")
 
-    url_key = website_key(place.url)
+    if is_excluded(place.url):
+        return None
+
     async with conn.transaction():
+        # The city of a place seen before stays the one it was first recorded with.
+        country: str | None = await conn.fetchval(
+            """
+            SELECT country FROM cities
+            WHERE id = coalesce(
+                (SELECT city_id FROM places WHERE source = $1 AND source_id = $2), $3
+            )
+            """,
+            place.source,
+            place.source_id,
+            place.city_id,
+        )
+        url_key = website_key(place.url, country)
         place_id: int = await conn.fetchval(
             """
             INSERT INTO places (source, source_id, url, url_key, name, address, phone,

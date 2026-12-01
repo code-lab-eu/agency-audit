@@ -710,6 +710,8 @@ class DiscoveryPipeline:
             )
             async with pool.acquire() as conn:
                 recorded = await record_place(conn, record)
+                if recorded is None:  # a portal or social network, not an agency website
+                    continue
                 search_query = f"{place.name} @ {clean_website_url(raw_url)}"
                 await log_found(conn, record, recorded, search_query)
                 reported += 1

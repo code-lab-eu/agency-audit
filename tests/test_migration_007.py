@@ -2,7 +2,8 @@
 
 The test builds a private database at migration 006, stores the website rows
 found on /country/BE, applies 007 and checks the merge.  The key the migration
-computes in SQL must equal :func:`agency_audit.urls.website_key` for every row.
+computes in SQL must equal :func:`agency_audit.urls.path_key`, the website key of
+that time, for every row.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import asyncpg
 import pytest
 
 from agency_audit.migrations import run_migrations
-from agency_audit.urls import clean_website_url, website_key
+from agency_audit.urls import clean_website_url, path_key
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "src" / "agency_audit" / "migrations"
 MIGRATION_007 = MIGRATIONS / "007_add_website_url_key.sql"
@@ -131,7 +132,7 @@ async def test_migration_merges_tracking_variants_and_keeps_distinct_sites(
     assert len(remaining) == len(DISTINCT) + 1
     for original, website_id in distinct_ids.items():
         row = remaining[website_id]
-        assert row["url_key"] == website_key(original), original
+        assert row["url_key"] == path_key(original), original
         assert row["url"] == clean_website_url(original), original
 
 

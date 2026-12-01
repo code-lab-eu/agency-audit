@@ -82,7 +82,7 @@ async def test_get_next_city_highest_population_first(fresh_db: asyncpg.Connecti
 
 async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
     result = await report_website(
-        url="https://test-agency.example.com/sofia?utm_source=gmb",
+        url="https://test-agency-example.com/sofia?utm_source=gmb",
         name="Test Agency",
         city="sofia",
         source="overture",
@@ -100,14 +100,14 @@ async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
     row = await fresh_db.fetchrow(
         "SELECT url, url_key, label FROM websites WHERE id = $1", result["website_id"]
     )
-    assert row["url"] == "https://test-agency.example.com/sofia"
-    assert row["url_key"] == "test-agency.example.com/sofia"
+    assert row["url"] == "https://test-agency-example.com/sofia"
+    assert row["url_key"] == "test-agency-example.com"
     assert row["label"] == "Test Agency"
 
     place = await fresh_db.fetchrow("SELECT * FROM places WHERE id = $1", result["place_id"])
     assert place["source"] == "overture"
     assert place["source_id"] == "08f1e6b0-overture"
-    assert place["url"] == "https://test-agency.example.com/sofia?utm_source=gmb"
+    assert place["url"] == "https://test-agency-example.com/sofia?utm_source=gmb"
     assert place["url_key"] == row["url_key"]
     assert place["name"] == "Test Agency"
     assert place["address"] == "123 Test St"
@@ -133,14 +133,14 @@ async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
 async def test_report_website_same_place_twice(fresh_db: asyncpg.Connection) -> None:
     """A place reported twice is one place and one website, updated by the second report."""
     r1 = await report_website(
-        url="https://test-dup.example.com",
+        url="https://test-dup-example.com",
         name="Dup Agency",
         city="sofia",
         source="osm",
         source_id="node/1",
     )
     r2 = await report_website(
-        url="https://test-dup.example.com",
+        url="https://test-dup-example.com",
         name="Dup Agency Renamed",
         city="plovdiv",
         source="osm",
@@ -160,17 +160,31 @@ async def test_report_website_same_place_twice(fresh_db: asyncpg.Connection) -> 
     assert place["city_id"] == r1["city_id"], "a place keeps the city it was first reported in"
 
 
+async def test_report_website_rejects_excluded_domain(fresh_db: asyncpg.Connection) -> None:
+    result = await report_website(
+        url="https://www.facebook.com/test-agency",
+        name="Test Agency",
+        city="sofia",
+        source="overture",
+        source_id="fb-overture",
+    )
+    assert "excluded domain" in result["error"]
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
+    assert await fresh_db.fetchval("SELECT count(*) FROM discovery_log") == 0
+
+
 async def test_report_website_ignores_tracking_parameters(fresh_db: asyncpg.Connection) -> None:
     """Places whose links differ only by tracking parameters share one website."""
     r1 = await report_website(
-        url="https://www.test-track.example.com/?utm_campaign=gmb+sofia",
+        url="https://www.test-track-example.com/?utm_campaign=gmb+sofia",
         name="Track Agency",
         city="sofia",
         source="google",
         source_id="ChIJsofia",
     )
     r2 = await report_website(
-        url="http://test-track.example.com/?utm_campaign=gmb+plovdiv&gclid=x",
+        url="http://test-track-example.com/?utm_campaign=gmb+plovdiv&gclid=x",
         name="Track Agency",
         city="plovdiv",
         source="google",
@@ -182,8 +196,8 @@ async def test_report_website_ignores_tracking_parameters(fresh_db: asyncpg.Conn
     row = await fresh_db.fetchrow(
         "SELECT url, url_key FROM websites WHERE id = $1", r1["website_id"]
     )
-    assert row["url"] == "https://www.test-track.example.com/"
-    assert row["url_key"] == "test-track.example.com"
+    assert row["url"] == "https://www.test-track-example.com/"
+    assert row["url_key"] == "test-track-example.com"
     cities = await fresh_db.fetch(
         "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id",
         r1["website_id"],
@@ -193,7 +207,7 @@ async def test_report_website_ignores_tracking_parameters(fresh_db: asyncpg.Conn
 
 async def test_report_website_unknown_city(fresh_db: asyncpg.Connection) -> None:
     result = await report_website(
-        url="https://test-unknown.example.com",
+        url="https://test-unknown-example.com",
         name="Unknown City Agency",
         city="nonexistent-city-slug",
         source="overture",
@@ -204,7 +218,7 @@ async def test_report_website_unknown_city(fresh_db: asyncpg.Connection) -> None
 
 async def test_report_website_unknown_source(fresh_db: asyncpg.Connection) -> None:
     result = await report_website(
-        url="https://test-source.example.com",
+        url="https://test-source-example.com",
         name="Source Agency",
         city="sofia",
         source="google_maps",
@@ -216,7 +230,7 @@ async def test_report_website_unknown_source(fresh_db: asyncpg.Connection) -> No
 
 async def test_report_website_empty_source_id(fresh_db: asyncpg.Connection) -> None:
     result = await report_website(
-        url="https://test-source.example.com",
+        url="https://test-source-example.com",
         name="Source Agency",
         city="sofia",
         source="osm",
@@ -231,7 +245,7 @@ async def test_report_website_confidence_out_of_range(
     fresh_db: asyncpg.Connection, confidence: float
 ) -> None:
     result = await report_website(
-        url="https://test-confidence.example.com",
+        url="https://test-confidence-example.com",
         name="Confidence Agency",
         city="sofia",
         source="overture",
@@ -246,7 +260,7 @@ async def test_report_website_city_by_id(fresh_db: asyncpg.Connection) -> None:
     """Report website using numeric city ID."""
     city_id = await fresh_db.fetchval("SELECT id FROM cities LIMIT 1")
     result = await report_website(
-        url="https://test-byid.example.com",
+        url="https://test-byid-example.com",
         name="ByID Agency",
         city=str(city_id),
         source="overture",
@@ -263,7 +277,7 @@ async def test_report_website_city_by_id(fresh_db: asyncpg.Connection) -> None:
 async def test_get_unaudited_website_returns_pending(fresh_db: asyncpg.Connection) -> None:
     # First report a website (must be visible to the pool's connections)
     await report_website(
-        url="https://test-unaudited.example.com",
+        url="https://test-unaudited-example.com",
         name="Unaudited Agency",
         source="overture",
         source_id="test-1",
@@ -274,7 +288,7 @@ async def test_get_unaudited_website_returns_pending(fresh_db: asyncpg.Connectio
     assert "id" in result
     assert "url" in result
     assert "cities" in result
-    assert result["url"] == "https://test-unaudited.example.com"
+    assert result["url"] == "https://test-unaudited-example.com"
     assert result["name"] == "Unaudited Agency"
     assert [c["slug"] for c in result["cities"]] == ["sofia"]
 
@@ -303,7 +317,7 @@ async def test_get_unaudited_website_none_pending(fresh_db: asyncpg.Connection) 
 async def test_submit_audit_stores_results(fresh_db: asyncpg.Connection) -> None:
     # Create a website to audit
     ws = await report_website(
-        url="https://test-audit.example.com",
+        url="https://test-audit-example.com",
         name="Audit Test Agency",
         source="overture",
         source_id="test-2",
@@ -360,7 +374,7 @@ async def test_submit_audit_nonexistent_website(fresh_db: asyncpg.Connection) ->
 async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None:
     """Score can be negative for unsuitable sites."""
     ws = await report_website(
-        url="https://test-negative.example.com",
+        url="https://test-negative-example.com",
         name="Bad Site Agency",
         source="overture",
         source_id="test-3",
@@ -410,7 +424,7 @@ async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> Non
 async def test_get_stats_reflects_audit(fresh_db: asyncpg.Connection) -> None:
     # Report and audit a website
     ws = await report_website(
-        url="https://test-stats.example.com",
+        url="https://test-stats-example.com",
         name="Stats Agency",
         source="overture",
         source_id="test-4",
@@ -446,7 +460,7 @@ async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
     # 2. Report a website for that city
     city_slug = city["slug"]
     ws = await report_website(
-        url="https://test-pipeline.example.com",
+        url="https://test-pipeline-example.com",
         name="Pipeline Agency",
         city=city_slug,
         source="google",
@@ -456,7 +470,7 @@ async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
 
     # 3. Get unaudited website
     unaudited = await get_unaudited_website()
-    assert unaudited["url"] == "https://test-pipeline.example.com"
+    assert unaudited["url"] == "https://test-pipeline-example.com"
 
     # 4. Submit audit
     audit = await submit_audit(
@@ -539,14 +553,14 @@ async def test_get_unaudited_website_skips_locked_row(
     """
     # Seed two pending websites.
     a = await report_website(
-        url="https://test-claim-a.example.com",
+        url="https://test-claim-a-example.com",
         name="Claim A",
         source="overture",
         source_id="test-6",
         city="sofia",
     )
     b = await report_website(
-        url="https://test-claim-b.example.com",
+        url="https://test-claim-b-example.com",
         name="Claim B",
         source="overture",
         source_id="test-7",
