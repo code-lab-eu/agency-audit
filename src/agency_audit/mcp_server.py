@@ -114,6 +114,8 @@ async def report_website(
         return {"error": f"unknown source: {source} (one of {', '.join(PLACE_SOURCES)})"}
     if not source_id:
         return {"error": "source_id is empty"}
+    if confidence is not None and not 0 <= confidence <= 1:
+        return {"error": f"confidence must be between 0 and 1: {confidence}"}
 
     pool = await get_pool()
     async with pool.acquire() as conn:

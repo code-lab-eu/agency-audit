@@ -155,3 +155,9 @@ async def test_places_are_unique_on_source_and_source_id(db_at_012: asyncpg.Conn
         await conn.execute("INSERT INTO places (source, source_id) VALUES ('osm', 'node/1')")
     with pytest.raises(asyncpg.CheckViolationError):
         await conn.execute("INSERT INTO places (source, source_id) VALUES ('foursquare', 'x')")
+    for confidence in ("90", "-0.1", "'NaN'"):
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "INSERT INTO places (source, source_id, confidence) "
+                f"VALUES ('osm', 'node/2', {confidence})"
+            )

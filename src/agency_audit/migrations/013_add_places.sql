@@ -28,7 +28,7 @@ CREATE TABLE places (
     phone      TEXT,
     lat        DOUBLE PRECISION,
     lng        DOUBLE PRECISION,
-    confidence DOUBLE PRECISION,
+    confidence DOUBLE PRECISION CHECK (confidence BETWEEN 0 AND 1),
     city_id    INTEGER REFERENCES cities(id) ON DELETE SET NULL,
     raw        JSONB NOT NULL DEFAULT '{}'::jsonb,
     first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),

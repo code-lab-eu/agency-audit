@@ -21,6 +21,7 @@ import asyncio
 import json
 
 import asyncpg
+import pytest
 
 from agency_audit.mcp_server import (
     get_next_city,
@@ -222,6 +223,22 @@ async def test_report_website_empty_source_id(fresh_db: asyncpg.Connection) -> N
         source_id="",
     )
     assert "error" in result
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+
+
+@pytest.mark.parametrize("confidence", [90.0, -0.1, float("nan")])
+async def test_report_website_confidence_out_of_range(
+    fresh_db: asyncpg.Connection, confidence: float
+) -> None:
+    result = await report_website(
+        url="https://test-confidence.example.com",
+        name="Confidence Agency",
+        city="sofia",
+        source="overture",
+        source_id="confidence",
+        confidence=confidence,
+    )
+    assert "confidence" in result["error"]
     assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
 
 
