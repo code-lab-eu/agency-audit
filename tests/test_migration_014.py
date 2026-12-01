@@ -167,6 +167,7 @@ async def test_branch_websites_merge_into_their_registrable_domain(
     )
     assert gone == 0
 
+
 async def test_split_by_country_domain_merges_per_country(db_at_013: asyncpg.Connection) -> None:
     conn = db_at_013
     madrid = await _website(conn, "https://www.engelvoelkers.com/madrid", audited_days_ago=3)
