@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import httpx
@@ -22,7 +22,8 @@ from agency_audit.claims import claim_next_city
 from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.discovery_geo import Rectangle, is_saturated, subdivide
-from agency_audit.urls import clean_website_url, website_key
+from agency_audit.places import Place, log_found, record_place
+from agency_audit.urls import clean_website_url
 
 logger = logging.getLogger(__name__)
 
@@ -695,49 +696,22 @@ class DiscoveryPipeline:
         pool = await self._get_pool()
         for place in found_places:
             raw_url = place.website or f"https://maps.google.com/?cid={place.place_id}"
-            url = clean_website_url(raw_url)
+            record = Place(
+                source="google",
+                source_id=place.place_id,
+                url=raw_url,
+                name=place.name,
+                address=place.formatted_address,
+                phone=place.phone,
+                lat=place.latitude,
+                lng=place.longitude,
+                city_id=city_id,
+                raw=asdict(place),
+            )
             async with pool.acquire() as conn:
-                # Insert or find website
-                existing = await conn.fetchrow(
-                    "SELECT id FROM websites WHERE maps_place_id = $1", place.place_id
-                )
-                if existing:
-                    website_id = existing["id"]
-                else:
-                    website_id = await conn.fetchval(
-                        """INSERT INTO websites (url, url_key, label, maps_place_id, address,
-                                                 phone)
-                           VALUES ($1, $2, $3, $4, $5, $6)
-                           ON CONFLICT (url_key) DO UPDATE SET label = EXCLUDED.label
-                           RETURNING id""",
-                        url,
-                        website_key(raw_url),
-                        place.name,
-                        place.place_id,
-                        place.formatted_address,
-                        place.phone,
-                    )
-
-                # Link website to city
-                await conn.execute(
-                    """INSERT INTO website_cities (website_id, city_id, discovered_via)
-                       VALUES ($1, $2, $3)
-                       ON CONFLICT DO NOTHING""",
-                    website_id,
-                    city_id,
-                    "google_maps",
-                )
-
-                # Log discovery
-                await conn.execute(
-                    """INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-                       VALUES ($1, $2, $3, $4, 'found')""",
-                    city_id,
-                    website_id,
-                    "google_maps",
-                    f"{place.name} @ {url}",
-                )
-
+                recorded = await record_place(conn, record)
+                search_query = f"{place.name} @ {clean_website_url(raw_url)}"
+                await log_found(conn, record, recorded, search_query)
                 reported += 1
 
         # Log discovery
@@ -751,7 +725,7 @@ class DiscoveryPipeline:
                 """INSERT INTO discovery_log (city_id, agent, search_query, status)
                    VALUES ($1, $2, $3, 'searched')""",
                 city_id,
-                "google_maps_places_api",
+                "google",
                 ",".join(queries),
             )
 

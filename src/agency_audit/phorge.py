@@ -162,7 +162,6 @@ def task_description(
         if lines:
             blocks.append(f"== {heading} ==\n\n" + "\n".join(lines))
 
-    place_id = website.get("maps_place_id")
     section(
         "Website",
         [
@@ -170,10 +169,6 @@ def task_description(
             ("Dashboard", dashboard_url),
             ("Address", website.get("address")),
             ("Phone", website.get("phone")),
-            (
-                "Google Maps",
-                f"https://www.google.com/maps/place/?q=place_id:{place_id}" if place_id else None,
-            ),
         ],
     )
 

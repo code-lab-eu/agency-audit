@@ -45,7 +45,6 @@ def _website(**overrides: Any) -> dict[str, Any]:
         "score": 64,
         "audit_status": "audited",
         "last_audited_at": datetime(2026, 11, 18, 9, 30),
-        "maps_place_id": "ChIJplace",
         "address": "1 Vitosha Blvd, Sofia",
         "phone": "+359 2 123 456",
         "audit_data": FULL_AUDIT,
@@ -93,7 +92,6 @@ def test_description_contains_all_facts() -> None:
         "- Dashboard: http://dash/website/7",
         "- Address: 1 Vitosha Blvd, Sofia",
         "- Phone: +359 2 123 456",
-        "- Google Maps: https://www.google.com/maps/place/?q=place_id:ChIJplace",
         "- Sofia, Bulgaria",
         "- Plovdiv, Bulgaria",
         "- Score: 64",
@@ -120,7 +118,6 @@ def test_description_leaves_out_empty_fields() -> None:
     website = _website(
         address=None,
         phone="",
-        maps_place_id=None,
         last_audited_at=None,
         audit_data={
             "robots_txt_allows": True,
@@ -138,7 +135,6 @@ def test_description_leaves_out_empty_fields() -> None:
     for absent in [
         "Address",
         "Phone",
-        "Google Maps",
         "Cities",
         "Last audit",
         "Language",

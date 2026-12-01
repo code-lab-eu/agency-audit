@@ -14,6 +14,7 @@ and exact-count assertions are safe.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
@@ -92,6 +93,17 @@ async def _seed_test_city(
     )
     assert result is not None
     return result
+
+
+async def _website_of_place(conn: asyncpg.Connection, place_id: str) -> asyncpg.Record | None:
+    """The website of the Google place with this place ID: id, url, label, url_key."""
+    row: asyncpg.Record | None = await conn.fetchrow(
+        "SELECT w.id, w.url, w.label, w.url_key FROM websites w "
+        "JOIN places p ON p.url_key = w.url_key "
+        "WHERE p.source = 'google' AND p.source_id = $1",
+        place_id,
+    )
+    return row
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -248,18 +260,12 @@ class TestDiscoveryPipelineDB:
         assert result["results"]["BG"]["cities"] == 1
         assert result["results"]["BG"]["agencies"] == 2
 
-        w1 = await fresh_db.fetchrow(
-            "SELECT id, url, label, maps_place_id FROM websites WHERE maps_place_id = $1",
-            "pid1",
-        )
+        w1 = await _website_of_place(fresh_db, "pid1")
         assert w1 is not None
         assert w1["url"] == "https://test-a1.example.com"
         assert w1["label"] == "Agency One"
 
-        w2 = await fresh_db.fetchrow(
-            "SELECT id, url, label, maps_place_id FROM websites WHERE maps_place_id = $1",
-            "pid2",
-        )
+        w2 = await _website_of_place(fresh_db, "pid2")
         assert w2 is not None
         assert w2["url"] == "https://test-a2.example.com"
         assert w2["label"] == "Agency Two"
@@ -421,9 +427,9 @@ class TestDiscoveryPipelineDB:
         assert result["results"]["BG"]["cities"] == 1
         assert result["results"]["RO"]["cities"] == 1
 
-        bg_web = await fresh_db.fetchrow("SELECT id FROM websites WHERE maps_place_id = 'bg-pid'")
+        bg_web = await _website_of_place(fresh_db, "bg-pid")
         assert bg_web is not None
-        ro_web = await fresh_db.fetchrow("SELECT id FROM websites WHERE maps_place_id = 'ro-pid'")
+        ro_web = await _website_of_place(fresh_db, "ro-pid")
         assert ro_web is not None
 
         for cid in (bg_id, ro_id):
@@ -628,7 +634,7 @@ class TestDiscoveryPipelineDB:
         self,
         fresh_db: asyncpg.Connection,
     ) -> None:
-        """New agency triggers INSERT INTO websites, website_cities, discovery_log."""
+        """New agency triggers INSERT INTO places, websites, discovery_log."""
         city_id = await _seed_test_city(fresh_db, "test-upsert-new")
 
         place = _make_place("new-place-id", "New Agency", "https://test-new.example.com")
@@ -640,41 +646,51 @@ class TestDiscoveryPipelineDB:
         pipeline.search_tiled = AsyncMock(return_value=[place])
         await pipeline.run_for_countries(country_codes=["BG"], max_cities_per_country=1)
 
-        web = await fresh_db.fetchrow(
-            "SELECT id, url, label, maps_place_id FROM websites "
-            "WHERE maps_place_id = 'new-place-id'"
-        )
+        web = await _website_of_place(fresh_db, "new-place-id")
         assert web is not None
         assert web["url"] == "https://test-new.example.com"
         assert web["label"] == "New Agency"
 
-        link = await fresh_db.fetchrow(
-            "SELECT city_id, discovered_via FROM website_cities WHERE website_id = $1",
-            web["id"],
+        stored = await fresh_db.fetchrow(
+            "SELECT id, url, url_key, name, address, phone, lat, lng, city_id, raw, retired_at"
+            " FROM places WHERE source = 'google' AND source_id = 'new-place-id'"
         )
-        assert link is not None
-        assert link["discovered_via"] == "google_maps"
-        assert link["city_id"] == city_id
+        assert stored is not None
+        assert stored["url"] == "https://test-new.example.com"
+        assert stored["url_key"] == web["url_key"]
+        assert stored["name"] == "New Agency"
+        assert stored["address"] == "123 Test St"
+        assert stored["phone"] == "+359 2 123 4567"
+        assert (stored["lat"], stored["lng"]) == (42.0, 23.0)
+        assert stored["city_id"] == city_id
+        assert stored["retired_at"] is None
+        assert json.loads(stored["raw"])["place_id"] == "new-place-id"
+
+        links = await fresh_db.fetch(
+            "SELECT city_id FROM website_cities WHERE website_id = $1", web["id"]
+        )
+        assert [r["city_id"] for r in links] == [city_id]
 
         found = await fresh_db.fetchrow(
-            "SELECT status FROM discovery_log "
+            "SELECT agent, place_id FROM discovery_log "
             "WHERE website_id = $1 AND city_id = $2 AND status = 'found'",
             web["id"],
             city_id,
         )
         assert found is not None
+        assert found["agent"] == "google"
+        assert found["place_id"] == stored["id"]
 
     async def test_reuse_existing_website(
         self,
         fresh_db: asyncpg.Connection,
     ) -> None:
-        """When website already exists by maps_place_id, reuse its id."""
+        """When a website already has the url_key of the place URL, reuse its id."""
         _city_id = await _seed_test_city(fresh_db, "test-reuse-existing")
         existing_id = await fresh_db.fetchval(
-            "INSERT INTO websites (url, url_key, label, maps_place_id) "
+            "INSERT INTO websites (url, url_key, label) "
             "VALUES ('https://test-existing.example.com', 'test-existing.example.com', "
-            "'Existing Agency', "
-            "'existing-pid') RETURNING id"
+            "'Existing Agency') RETURNING id"
         )
 
         place = _make_place(
@@ -693,9 +709,12 @@ class TestDiscoveryPipelineDB:
         assert result["agencies_found"] == 1
 
         count = await fresh_db.fetchval(
-            "SELECT COUNT(*) FROM websites WHERE maps_place_id = 'existing-pid'"
+            "SELECT COUNT(*) FROM websites WHERE url_key = 'test-existing.example.com'"
         )
         assert count == 1
+        web = await _website_of_place(fresh_db, "existing-pid")
+        assert web is not None
+        assert web["id"] == existing_id
 
         link = await fresh_db.fetchrow(
             "SELECT website_id FROM website_cities WHERE website_id = $1", existing_id
@@ -706,7 +725,7 @@ class TestDiscoveryPipelineDB:
         self,
         fresh_db: asyncpg.Connection,
     ) -> None:
-        """ON CONFLICT (url_key) DO UPDATE — same URL updates label, NOT maps_place_id."""
+        """Two places with the same URL share one website, displayed with the newer place."""
         _city1 = await _seed_test_city(fresh_db, "test-upsert-url-1")
         _city2 = await _seed_test_city(fresh_db, "test-upsert-url-2")
 
@@ -740,12 +759,19 @@ class TestDiscoveryPipelineDB:
         assert result2["agencies_found"] == 1
 
         rows = await fresh_db.fetch(
-            "SELECT id, label, maps_place_id FROM websites "
-            "WHERE url = 'https://test-upsert.example.com'"
+            "SELECT id, label FROM websites WHERE url = 'https://test-upsert.example.com'"
         )
         assert len(rows) == 1
-        assert rows[0]["label"] == "Second Agency Updated"
-        assert rows[0]["maps_place_id"] == "pid-first"
+        assert rows[0]["label"] == "First Agency"
+        place_ids = await fresh_db.fetch(
+            "SELECT source_id FROM places WHERE url_key = 'test-upsert.example.com'"
+            " ORDER BY source_id"
+        )
+        assert [r["source_id"] for r in place_ids] == ["pid-first", "pid-second"]
+        shown = await fresh_db.fetchrow(
+            "SELECT source_id, name FROM website_place WHERE website_id = $1", rows[0]["id"]
+        )
+        assert tuple(shown) == ("pid-second", "Second Agency Updated")
 
     async def test_branches_with_tracking_links_share_one_website(
         self,
@@ -830,9 +856,7 @@ class TestDiscoveryPipelineDB:
         assert result["agencies_found"] == 1
         places_client.close.assert_called()
 
-        web = await fresh_db.fetchrow(
-            "SELECT id, url FROM websites WHERE maps_place_id = 'cli-pid'"
-        )
+        web = await _website_of_place(fresh_db, "cli-pid")
         assert web is not None
         assert web["url"] == "https://test-cli.example.com"
 
@@ -891,8 +915,8 @@ class TestDiscoveryPipelineDB:
         # Results from BOTH keywords must appear — 40 total, 20 per keyword
         assert result["agencies_found"] == 40
 
-        rows = await fresh_db.fetch("SELECT maps_place_id FROM websites")
-        place_ids = {row["maps_place_id"] for row in rows}
+        rows = await fresh_db.fetch("SELECT source_id FROM places")
+        place_ids = {row["source_id"] for row in rows}
 
         assert any(pid.startswith("kw1-") for pid in place_ids), (
             "Keyword 1 places not found in database"
@@ -933,9 +957,10 @@ class TestDiscoveryPipelineDB:
         assert result["agencies_found"] == 3
 
         count = await fresh_db.fetchval(
-            "SELECT COUNT(*) FROM websites WHERE maps_place_id = 'shared-pid'"
+            "SELECT COUNT(*) FROM discovery_log d JOIN places p ON p.id = d.place_id"
+            " WHERE p.source_id = 'shared-pid'"
         )
-        assert count == 1, "Shared place_id should be inserted exactly once"
+        assert count == 1, "Shared place_id should be recorded exactly once"
 
     async def test_places_auth_failure_marks_city_failed_with_reason(
         self,

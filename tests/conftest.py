@@ -131,7 +131,7 @@ def _ensure_migrations(postgres_dsn: str) -> None:
 def _ensure_seed_data(_ensure_migrations: None, postgres_dsn: str) -> None:
     """Reset the database to a known, deterministic baseline once per session.
 
-    Clears every mutable table (discovery_log, website_cities, websites,
+    Clears every mutable table (discovery_log, places, websites,
     cities), resets country active flags, then loads the canonical seed
     data.  Uses a committed connection so the clean slate is visible to
     every test's own connections — no ambient data can leak into
@@ -141,7 +141,7 @@ def _ensure_seed_data(_ensure_migrations: None, postgres_dsn: str) -> None:
 
     * 44 countries (4 active: BE, BG, ES, RS)
     * 20 cities (all BG, all ``discovery_status = 'pending'``)
-    * 0 websites, 0 website_cities rows, 0 discovery_log rows
+    * 0 websites, 0 places, 0 discovery_log rows
     """
     ROOT = Path(__file__).resolve().parents[1]
 
@@ -153,7 +153,7 @@ def _ensure_seed_data(_ensure_migrations: None, postgres_dsn: str) -> None:
             # (not just flip active flags) so the seed INSERT below
             # creates fresh rows with the correct active values.
             await conn.execute("DELETE FROM discovery_log")
-            await conn.execute("DELETE FROM website_cities")
+            await conn.execute("DELETE FROM places")
             await conn.execute("DELETE FROM websites")
             await conn.execute("DELETE FROM cities")
             await conn.execute("DELETE FROM countries")

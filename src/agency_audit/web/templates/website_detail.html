@@ -17,7 +17,7 @@
                         <td><a href="{{ data.website.url }}" target="_blank">{{ data.website.url }} ↗</a></td>
                     </tr>
                     <tr>
-                        <td class="text-muted">Label</td>
+                        <td class="text-muted">Name</td>
                         <td>{{ data.website.label or '—' }}</td>
                     </tr>
                     <tr>
@@ -40,12 +40,6 @@
                     <tr>
                         <td class="text-muted">Phorge Task</td>
                         <td>{% with website_id = data.website.id, task_id = data.website.phorge_task_id %}{% include "_phorge_task.html" %}{% endwith %}</td>
-                    </tr>
-                    {% endif %}
-                    {% if data.website.maps_place_id %}
-                    <tr>
-                        <td class="text-muted">Maps Place ID</td>
-                        <td><code>{{ data.website.maps_place_id }}</code></td>
                     </tr>
                     {% endif %}
                     {% if data.website.address %}
@@ -201,7 +195,7 @@
             <div class="card-body p-0">
                 <table class="table table-sm mb-0">
                     <thead class="table-light">
-                        <tr><th>City</th><th>Discovered Via</th></tr>
+                        <tr><th>City</th><th>Source</th></tr>
                     </thead>
                     <tbody>
                         {% for c in data.cities %}
@@ -210,10 +204,41 @@
                                 <strong>{{ c.label }}</strong>
                                 <small class="text-muted">({{ c.country }})</small>
                             </td>
-                            <td><small>{{ c.discovered_via or '—' }}</small></td>
+                            <td><small>{{ c.sources or '—' }}</small></td>
                         </tr>
                         {% else %}
                         <tr><td colspan="2" class="text-muted text-center py-3">No cities linked</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header">📌 Places</div>
+            <div class="card-body p-0">
+                <table class="table table-sm mb-0">
+                    <thead class="table-light">
+                        <tr><th>Place</th><th>Source</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for p in data.places %}
+                        <tr{% if p.retired_at %} class="text-muted"{% endif %}>
+                            <td>
+                                <strong>{{ p.name or '—' }}</strong>
+                                {% if p.city_label %}<small class="text-muted">({{ p.city_label }})</small>{% endif %}
+                                {% if p.address %}<br><small>{{ p.address }}</small>{% endif %}
+                                {% if p.phone %}<br><small>{{ p.phone }}</small>{% endif %}
+                                {% if p.retired_at %}<br><small>retired {{ p.retired_at.strftime('%Y-%m-%d') }}</small>{% endif %}
+                            </td>
+                            <td>
+                                <small>{{ p.source }}</small>
+                                {% if p.confidence is not none %}<small class="text-muted">{{ '%.2f' | format(p.confidence) }}</small>{% endif %}
+                                <br><small><code>{{ p.source_id }}</code></small>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="2" class="text-muted text-center py-3">No places</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

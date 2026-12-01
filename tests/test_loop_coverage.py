@@ -22,6 +22,8 @@ from unittest.mock import patch
 import asyncpg
 import pytest
 
+from tests.db_helpers import link_city
+
 # ══════════════════════════════════════════════════════════════════════
 # QC — mark_for_manual_review
 # ══════════════════════════════════════════════════════════════════════
@@ -173,11 +175,7 @@ class TestReauditWithResults:
             "false, now() - INTERVAL '45 days', 0) RETURNING id"
         )
         assert website_id is not None
-        await fresh_db.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)",
-            website_id,
-            sofia_id,
-        )
+        await link_city(fresh_db, website_id, sofia_id)
 
         queue = await get_reaudit_queue(interval_days=30)
         # Pristine database: our website is the only one in the queue.
@@ -214,9 +212,7 @@ class TestReauditWithResults:
             "false, now() - INTERVAL '40 days', 0) RETURNING id"
         )
         assert w1 is not None
-        await fresh_db.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)", w1, sofia_id
-        )
+        await link_city(fresh_db, w1, sofia_id)
         w2 = await fresh_db.fetchval(
             "INSERT INTO websites (url, url_key, label, score, audit_status, "
             "needs_review, last_audited_at, audit_attempts) "
@@ -224,9 +220,7 @@ class TestReauditWithResults:
             "false, now() - INTERVAL '50 days', 0) RETURNING id"
         )
         assert w2 is not None
-        await fresh_db.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)", w2, plovdiv_id
-        )
+        await link_city(fresh_db, w2, plovdiv_id)
 
         # Non-BG control — overdue, linked to the ES city.
         w3 = await fresh_db.fetchval(
@@ -237,9 +231,7 @@ class TestReauditWithResults:
             "false, now() - INTERVAL '60 days', 0) RETURNING id"
         )
         assert w3 is not None
-        await fresh_db.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)", w3, madrid_id
-        )
+        await link_city(fresh_db, w3, madrid_id)
 
         result = await schedule_reaudits(interval_days=30, country="BG")
         assert result["queued"] == 2  # only BG, not ES
@@ -294,11 +286,7 @@ class TestRetryMarkFailed:
             "'Fail', 'audited', 1) RETURNING id"
         )
         assert website_id is not None
-        await fresh_db.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)",
-            website_id,
-            sofia_id,
-        )
+        await link_city(fresh_db, website_id, sofia_id)
 
         await mark_failed_website(website_id, "test error")
 
@@ -432,11 +420,7 @@ class TestTrackingLogFunctions:
             "'Test Audit') RETURNING id"
         )
         assert website_id is not None
-        await fresh_db.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)",
-            website_id,
-            sofia_id,
-        )
+        await link_city(fresh_db, website_id, sofia_id)
 
         log_id = await log_audit_run(website_id, 75, 1.5, success=True)
         assert isinstance(log_id, int)

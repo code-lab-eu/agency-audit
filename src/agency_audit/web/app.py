@@ -157,9 +157,11 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
 
 WEBSITES_PER_PAGE = 50
 
-# The websites of country $1, or of its city with slug $2 when $2 is not NULL.
+# The websites of country $1, or of its city with slug $2 when $2 is not NULL, with
+# their display places (wp).
 _WEBSITES_OF_PLACE = """
     FROM websites w
+    LEFT JOIN website_place wp ON wp.website_id = w.id
     WHERE EXISTS (
         SELECT 1 FROM website_cities wc
         JOIN cities ci ON ci.id = wc.city_id
@@ -207,9 +209,9 @@ async def _country_websites(
         last_page = max(1, math.ceil(total / WEBSITES_PER_PAGE))
         page = min(max(page, 1), last_page)
         rows = await conn.fetch(
-            "SELECT w.id, w.url, w.label, w.score, w.audit_status "
+            "SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status "
             + _WEBSITES_OF_PLACE
-            + "ORDER BY w.score DESC, w.label, w.id LIMIT $3 OFFSET $4",
+            + "ORDER BY w.score DESC, label, w.id LIMIT $3 OFFSET $4",
             iso.upper(),
             city_slug,
             WEBSITES_PER_PAGE,
@@ -239,8 +241,9 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> di
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT w.id, w.url, w.label, w.score, w.audit_status
+            SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status
             FROM websites w
+            LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
               AND EXISTS (
                   SELECT 1 FROM website_cities wc
@@ -375,10 +378,12 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT id, url, label, score, audit_data, audit_status,
-                   last_audited_at, created_at, maps_place_id, address, phone,
-                   phorge_task_id, phorge_task_phid
-            FROM websites WHERE id = $1
+            SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_data,
+                   w.audit_status, w.last_audited_at, w.created_at, wp.address, wp.phone,
+                   w.phorge_task_id, w.phorge_task_phid
+            FROM websites w
+            LEFT JOIN website_place wp ON wp.website_id = w.id
+            WHERE w.id = $1
             """,
             website_id,
         )
@@ -388,12 +393,29 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         cities = await conn.fetch(
             """
             SELECT c.id, c.label, c.slug, c.country, c.population,
-                   co.label AS country_label, wc.discovered_via
-            FROM website_cities wc
-            JOIN cities c ON c.id = wc.city_id
+                   co.label AS country_label,
+                   string_agg(DISTINCT p.source, ', ' ORDER BY p.source) AS sources
+            FROM websites w
+            JOIN places p ON p.url_key = w.url_key AND p.retired_at IS NULL
+            JOIN cities c ON c.id = p.city_id
             JOIN countries co ON co.iso = c.country
-            WHERE wc.website_id = $1
+            WHERE w.id = $1
+            GROUP BY c.id, co.label
             ORDER BY c.population DESC, c.label
+            """,
+            website_id,
+        )
+
+        places = await conn.fetch(
+            """
+            SELECT p.id, p.source, p.source_id, p.url, p.name, p.address, p.phone,
+                   p.confidence, p.last_seen, p.retired_at, c.label AS city_label
+            FROM websites w
+            JOIN places p ON p.url_key = w.url_key
+            LEFT JOIN cities c ON c.id = p.city_id
+            WHERE w.id = $1
+            ORDER BY p.retired_at IS NOT NULL, p.source = 'osm', p.confidence DESC NULLS LAST,
+                     p.last_seen DESC, p.id
             """,
             website_id,
         )
@@ -417,6 +439,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
     return {
         "website": {**dict(row), "audit_data": audit_data},
         "cities": [dict(c) for c in cities],
+        "places": [dict(p) for p in places],
         "discovery_logs": [dict(d) for d in discovery_logs],
     }
 
@@ -485,10 +508,11 @@ async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str
             SELECT dl.id, dl.city_id, dl.website_id, dl.agent, dl.search_query,
                    dl.status, dl.created_at,
                    ci.label AS city_label,
-                   w.label AS website_label, w.url AS website_url
+                   coalesce(wp.name, w.label) AS website_label, w.url AS website_url
             FROM discovery_log dl
             LEFT JOIN cities ci ON ci.id = dl.city_id
             LEFT JOIN websites w ON w.id = dl.website_id
+            LEFT JOIN website_place wp ON wp.website_id = w.id
             ORDER BY dl.created_at DESC
             LIMIT $1
             """,

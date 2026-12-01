@@ -19,7 +19,7 @@ from fastmcp import FastMCP
 
 from agency_audit.claims import claim_next_city, claim_websites
 from agency_audit.db import get_pool
-from agency_audit.urls import clean_website_url, website_key
+from agency_audit.places import PLACE_SOURCES, Place, log_found, record_place
 
 logger = logging.getLogger(__name__)
 
@@ -80,89 +80,80 @@ async def report_website(
     url: str,
     name: str,
     city: str,
-    place_id: str | None = None,
+    source: str,
+    source_id: str,
     address: str | None = None,
     phone: str | None = None,
-    discovered_via: str = "google_maps",
+    lat: float | None = None,
+    lng: float | None = None,
+    confidence: float | None = None,
 ) -> dict[str, Any]:
-    """Report a discovered real estate agency website.
+    """Report a place of a real estate agency, with its website, found in a city.
 
-    Inserts the website (or links it if it already exists by URL) to the
-    specified city and logs the discovery.
+    Stores the place, keyed by source and source id, creates the website of
+    its URL if no website has it yet, and logs the discovery.  A place
+    reported again is updated and keeps the city it was first reported in.
 
     Args:
-        url:           Agency website URL.
-        name:          Agency display name.
-        city:          City slug (e.g. "sofia") or city ID as string.
-        place_id:      Google Maps place ID.
-        address:       Physical address of the agency.
-        phone:         Phone number.
-        discovered_via: How the website was discovered (default "google_maps").
+        url:        Website URL of the place, as the source gives it.
+        name:       Agency display name.
+        city:       City slug (e.g. "sofia") or city ID as string.
+        source:     Source of the place: "overture", "osm" or "google".
+        source_id:  Id of the place in that source (for "google", the place ID).
+        address:    Physical address of the agency.
+        phone:      Phone number.
+        lat:        Latitude of the place.
+        lng:        Longitude of the place.
+        confidence: Confidence of the source in the place, 0 to 1.
 
     Returns:
-        {"website_id": int, "city_id": int, "created": bool}
+        {"website_id": int, "place_id": int, "city_id": int, "created": bool}
         where *created* is True if a new website row was inserted.
     """
+    if source not in PLACE_SOURCES:
+        return {"error": f"unknown source: {source} (one of {', '.join(PLACE_SOURCES)})"}
+    if not source_id:
+        return {"error": "source_id is empty"}
+
     pool = await get_pool()
-
-    # Resolve city
     async with pool.acquire() as conn:
-        city_row = None
         if city.isdigit():
-            city_row = await conn.fetchrow("SELECT id FROM cities WHERE id = $1", int(city))
+            city_id = await conn.fetchval("SELECT id FROM cities WHERE id = $1", int(city))
         else:
-            city_row = await conn.fetchrow("SELECT id FROM cities WHERE slug = $1", city)
-        if city_row is None:
+            city_id = await conn.fetchval("SELECT id FROM cities WHERE slug = $1", city)
+        if city_id is None:
             return {"error": f"city not found: {city}"}
-        city_id = city_row["id"]
 
-        # Insert or fetch website: one row per website key
-        url_key = website_key(url)
-        existing = await conn.fetchrow("SELECT id FROM websites WHERE url_key = $1", url_key)
-        created = False
-        if existing:
-            website_id = existing["id"]
-        else:
-            website_id = await conn.fetchval(
-                """
-                INSERT INTO websites (url, url_key, label, maps_place_id, address, phone)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                RETURNING id
-                """,
-                clean_website_url(url),
-                url_key,
-                name,
-                place_id,
-                address,
-                phone,
-            )
-            created = True
-
-        # Link website to city (ignore if already linked)
-        await conn.execute(
-            """
-            INSERT INTO website_cities (website_id, city_id, discovered_via)
-            VALUES ($1, $2, $3)
-            ON CONFLICT DO NOTHING
-            """,
-            website_id,
-            city_id,
-            discovered_via,
+        place = Place(
+            source=source,
+            source_id=source_id,
+            url=url,
+            name=name,
+            address=address,
+            phone=phone,
+            lat=lat,
+            lng=lng,
+            confidence=confidence,
+            city_id=city_id,
+            raw={
+                "url": url,
+                "name": name,
+                "address": address,
+                "phone": phone,
+                "lat": lat,
+                "lng": lng,
+                "confidence": confidence,
+            },
         )
+        recorded = await record_place(conn, place)
+        await log_found(conn, place, recorded, f"{name} @ {url}")
 
-        # Log discovery
-        await conn.execute(
-            """
-            INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-            VALUES ($1, $2, $3, $4, 'found')
-            """,
-            city_id,
-            website_id,
-            discovered_via,
-            f"{name} @ {url}",
-        )
-
-    return {"website_id": website_id, "city_id": city_id, "created": created}
+    return {
+        "website_id": recorded.website_id,
+        "place_id": recorded.place_id,
+        "city_id": city_id,
+        "created": recorded.website_created,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -175,8 +166,9 @@ async def get_unaudited_website() -> dict[str, Any]:
     """Return the next pending website for audit and mark it as 'auditing'.
 
     Returns:
-        Website dict with id, url, label, maps_place_id, address, phone,
-        city info — or {"error": "no pending websites"} if none available.
+        Website dict with id, url, label and the name, address and phone of
+        its display place (``website_place``), and its cities — or
+        {"error": "no pending websites"} if none available.
     """
     claimed = await claim_websites(1)
     if not claimed:
@@ -185,6 +177,9 @@ async def get_unaudited_website() -> dict[str, Any]:
 
     pool = await get_pool()
     async with pool.acquire() as conn:
+        place = await conn.fetchrow(
+            "SELECT name, address, phone FROM website_place WHERE website_id = $1", row["id"]
+        )
         cities = await conn.fetch(
             """
             SELECT c.id, c.label, c.slug, c.country
@@ -196,6 +191,9 @@ async def get_unaudited_website() -> dict[str, Any]:
         )
 
     result = dict(row)
+    result["name"] = place["name"] if place else None
+    result["address"] = place["address"] if place else None
+    result["phone"] = place["phone"] if place else None
     result["cities"] = [dict(c) for c in cities]
     return result
 

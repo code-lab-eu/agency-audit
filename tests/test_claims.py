@@ -17,6 +17,7 @@ import pytest
 from agency_audit.claims import claim_next_city, claim_websites, release_stale_claims
 from agency_audit.config import settings
 from agency_audit.urls import website_key
+from tests.db_helpers import link_city
 
 CLAIM_TIMEOUT_SECONDS = 10
 
@@ -40,12 +41,10 @@ async def _seed_website(
         audit_status,
         claimed_minutes_ago,
     )
-    await conn.execute(
-        "INSERT INTO website_cities (website_id, city_id) "
-        "SELECT $1, id FROM cities WHERE country = $2 ORDER BY population DESC LIMIT 1",
-        website_id,
-        country,
+    city_id = await conn.fetchval(
+        "SELECT id FROM cities WHERE country = $1 ORDER BY population DESC LIMIT 1", country
     )
+    await link_city(conn, website_id, city_id)
     return website_id
 
 

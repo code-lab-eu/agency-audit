@@ -6,6 +6,7 @@ import json
 import asyncpg
 
 from agency_audit.config import settings
+from agency_audit.places import Place, record_place
 from agency_audit.urls import website_key
 
 
@@ -117,11 +118,10 @@ async def main():
                 json.dumps(audit_data),
                 existing,
             )
-            wid = existing
         else:
-            wid = await conn.fetchval(
+            await conn.execute(
                 "INSERT INTO websites (url, url_key, label, score, audit_status, audit_data, "
-                "last_audited_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now()) RETURNING id",
+                "last_audited_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now())",
                 url,
                 website_key(url),
                 label,
@@ -130,19 +130,20 @@ async def main():
                 json.dumps(audit_data),
             )
 
-        # Link to Sofia (id=6) and Plovdiv (id=10) for some
-        await conn.execute(
-            "INSERT INTO website_cities (website_id, city_id, discovered_via) "
-            "VALUES ($1, 6, 'google_maps') ON CONFLICT DO NOTHING",
-            wid,
-        )
+        # Link to Sofia (id=6) and Plovdiv (id=10) or Varna (id=3) for some
+        city_ids = [6]
         if "Plovdiv" in label or "Varna" in label:
-            city_id = 10 if "Plovdiv" in label else 3
-            await conn.execute(
-                "INSERT INTO website_cities (website_id, city_id, discovered_via) "
-                "VALUES ($1, $2, 'google_maps') ON CONFLICT DO NOTHING",
-                wid,
-                city_id,
+            city_ids.append(10 if "Plovdiv" in label else 3)
+        for city_id in city_ids:
+            await record_place(
+                conn,
+                Place(
+                    source="google",
+                    source_id=f"seed-{website_key(url)}-{city_id}",
+                    url=url,
+                    name=label,
+                    city_id=city_id,
+                ),
             )
 
     # Mark some cities as done/in_progress

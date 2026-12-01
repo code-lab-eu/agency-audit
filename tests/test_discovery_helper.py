@@ -67,3 +67,39 @@ async def test_import_preserves_cwd(fresh_db: asyncpg.Connection) -> None:
     assert cwd_before == cwd_after, (
         f"cwd changed from {cwd_before!r} to {cwd_after!r} — import must not mutate cwd"
     )
+
+
+async def test_insert_agency_records_google_place(fresh_db: asyncpg.Connection) -> None:
+    """An agency found on Google Maps is a google place of its website, in its city."""
+    from agency_audit.scripts.discovery_helper import batch_insert, insert_agency
+
+    sofia = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'sofia'")
+    website_id, created = await insert_agency(
+        sofia, "Helper Agency", "https://helper.example.com", "+359 1", "Street 1", "ChIJhelper"
+    )
+    assert created is True
+    count = await batch_insert(
+        sofia,
+        "agencies sofia",
+        [
+            {"name": "Helper Agency", "website": "https://www.helper.example.com/?utm_x=1"},
+            {"name": "", "website": ""},
+        ],
+    )
+    assert count == 1
+
+    places = await fresh_db.fetch(
+        "SELECT source, source_id, phone, city_id FROM places ORDER BY id"
+    )
+    assert [tuple(p) for p in places] == [
+        ("google", "ChIJhelper", "+359 1", sofia),
+        ("google", "https://www.helper.example.com/?utm_x=1", None, sofia),
+    ]
+    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 1
+    assert (
+        await fresh_db.fetchval(
+            "SELECT count(*) FROM discovery_log WHERE website_id = $1 AND status = 'found'",
+            website_id,
+        )
+        == 2
+    )

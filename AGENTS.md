@@ -159,6 +159,7 @@ agency-audit/
     geonames.py               # Cities15000.zip import from Geonames
     mcp_server.py             # FastMCP tools (get_next_city, submit_audit, …)
     phorge.py                 # Conduit client; Phorge scraping task title and description
+    places.py                 # Place records keyed by (source, source_id); record_place, log_found
     urls.py                   # Website identity: website_key (dedup) and clean_website_url (fetch)
     audit/                    # Website audit logic (7 modules)
       __init__.py             # Public API: audit_website, audit_websites, AuditData, compute_score
@@ -181,7 +182,7 @@ agency-audit/
       tick.py                 # Daily bounded run (`agency-audit tick`)
       retry.py                # Exponential backoff retry (3 attempts)
       tracking.py             # Progress tracking via discovery_log / audit_log
-    migrations/               # SQL migrations (001_init, 002_discovery_status, 003_audit_log)
+    migrations/               # SQL migrations, applied in file name order (001_init … 013_add_places)
     seed/                     # Seed data (countries.sql)
     web/                      # FastAPI + HTMX + Jinja2 dashboard
       app.py                  # FastAPI app, routes, template filters
@@ -299,6 +300,14 @@ the changes on a fresh branch without rewriting history on the shared one.
   (loaded at runtime). The file ships inside the wheel. A repo-root copy is
   also checked for convenience during development.
   Adjust weights there — no code changes needed for tuning
+- **Places:** Discovery stores place records in `places`, one row per
+  `(source, source_id)` (`overture`, `osm`, and `google` until Google discovery
+  is removed), with the source record in `raw`. A place belongs to the website
+  with its `url_key`; `websites` holds identity and audit fields. The cities of
+  a website are the cities of its active places (view `website_cities`); its
+  display name, phone and address come from its active place with the highest
+  `confidence`, OSM records last (view `website_place`). Write places with
+  `agency_audit.places.record_place`; `website_cities` is a view
 - **MCP server:** Exposes 5 tools (`get_next_city`, `report_website`,
   `get_unaudited_website`, `submit_audit`, `get_stats`) for agent-driven
   operation.  Run with `uv run agency-audit-mcp`

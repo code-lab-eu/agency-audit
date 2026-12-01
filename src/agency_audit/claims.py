@@ -31,7 +31,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
             country are claimed.
 
     Returns:
-        The claimed rows (id, url, label, maps_place_id, address, phone), now
+        The claimed rows (id, url, label), now
         ``auditing``; empty when no pending website is left.
     """
     pool = await get_pool()
@@ -54,7 +54,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
             LIMIT $1
             FOR UPDATE SKIP LOCKED
         )
-        RETURNING id, url, label, maps_place_id, address, phone
+        RETURNING id, url, label
         """,
         limit,
         country.upper() if country else None,

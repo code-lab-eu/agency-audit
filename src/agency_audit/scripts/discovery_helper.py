@@ -18,7 +18,34 @@ import sys
 _here = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(0, os.path.join(_here, "src"))
 from agency_audit.db import get_pool  # noqa: E402  (import after sys.path setup)
-from agency_audit.urls import clean_website_url, website_key  # noqa: E402
+from agency_audit.places import Place, log_found, record_place  # noqa: E402
+
+
+def _google_place(
+    city_id: int,
+    name: str,
+    url: str,
+    phone: str | None,
+    address: str | None,
+    place_id: str | None,
+) -> Place:
+    """The place of an agency found on Google Maps; without a place ID, its URL is the id."""
+    return Place(
+        source="google",
+        source_id=place_id or url,
+        url=url,
+        name=name,
+        address=address,
+        phone=phone,
+        city_id=city_id,
+        raw={
+            "place_id": place_id,
+            "name": name,
+            "website": url,
+            "phone": phone,
+            "address": address,
+        },
+    )
 
 
 async def insert_agency(
@@ -33,47 +60,10 @@ async def insert_agency(
     """Insert a single agency into the database."""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        # Check if this website already exists
-        url_key = website_key(url)
-        existing = await conn.fetchval("SELECT id FROM websites WHERE url_key = $1", url_key)
-        if existing:
-            website_id = existing
-            created = False
-        else:
-            website_id = await conn.fetchval(
-                """INSERT INTO websites (url, url_key, label, maps_place_id, address, phone)
-                   VALUES ($1, $2, $3, $4, $5, $6)
-                   ON CONFLICT (url_key) DO UPDATE SET label = EXCLUDED.label
-                   RETURNING id""",
-                clean_website_url(url),
-                url_key,
-                name,
-                place_id,
-                address,
-                phone,
-            )
-            created = True
-
-        # Link to city
-        await conn.execute(
-            """INSERT INTO website_cities (website_id, city_id, discovered_via)
-               VALUES ($1, $2, $3) ON CONFLICT DO NOTHING""",
-            website_id,
-            city_id,
-            "google_maps_browser",
-        )
-
-        # Log discovery
-        q = search_query or f"{name} @ {url}"
-        await conn.execute(
-            """INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-               VALUES ($1, $2, $3, $4, 'found')""",
-            city_id,
-            website_id,
-            "google_maps_browser",
-            q,
-        )
-        return website_id, created
+        place = _google_place(city_id, name, url, phone, address, place_id)
+        recorded = await record_place(conn, place)
+        await log_found(conn, place, recorded, search_query or f"{name} @ {url}")
+        return recorded.website_id, recorded.website_created
 
 
 async def batch_insert(city_id: int, search_query: str, agencies: list[dict]):
@@ -98,41 +88,11 @@ async def batch_insert(city_id: int, search_query: str, agencies: list[dict]):
                 if not url:
                     continue
 
-            url_key = website_key(url)
-            existing = await conn.fetchval("SELECT id FROM websites WHERE url_key = $1", url_key)
-            if existing:
-                website_id = existing
-            else:
-                website_id = await conn.fetchval(
-                    """INSERT INTO websites (url, url_key, label, maps_place_id, address, phone)
-                       VALUES ($1, $2, $3, $4, $5, $6)
-                       ON CONFLICT (url_key) DO UPDATE SET label = EXCLUDED.label
-                       RETURNING id""",
-                    clean_website_url(url),
-                    url_key,
-                    name,
-                    place_id or None,
-                    address or None,
-                    phone or None,
-                )
-
-            await conn.execute(
-                """INSERT INTO website_cities (website_id, city_id, discovered_via)
-                   VALUES ($1, $2, $3) ON CONFLICT DO NOTHING""",
-                website_id,
-                city_id,
-                "google_maps_browser",
+            place = _google_place(
+                city_id, name, url, phone or None, address or None, place_id or None
             )
-
-            log_query = f"{name} @ {url}"
-            await conn.execute(
-                """INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-                   VALUES ($1, $2, $3, $4, 'found')""",
-                city_id,
-                website_id,
-                "google_maps_browser",
-                log_query,
-            )
+            recorded = await record_place(conn, place)
+            await log_found(conn, place, recorded, f"{name} @ {url}")
             count += 1
 
         return count
@@ -153,7 +113,7 @@ async def mark_city(city_id: int, status: str, note: str | None = None):
                 """INSERT INTO discovery_log (city_id, agent, search_query, status)
                    VALUES ($1, $2, $3, $4)""",
                 city_id,
-                "google_maps_browser",
+                "google",
                 note,
                 log_status,
             )
