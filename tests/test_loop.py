@@ -28,8 +28,12 @@ from tests.db_helpers import link_city
 # Test data helpers
 # ──────────────────────────────────────────────────────────────────────
 
-TEST_URL_PREFIX = "https://test-loop.example.com/"
 TEST_COUNTRY = "XB"  # Non-existent ISO code — walled-off test-only country
+
+
+def _test_url(name: str) -> str:
+    """The URL of the test website *name*; each name is its own registrable domain."""
+    return f"https://test-loop-{name}-example.com/"
 
 
 @pytest.fixture
@@ -60,7 +64,7 @@ async def _seed_website(
     Writes directly on *conn* (the ``fresh_db`` connection) so the row is
     committed and visible to production functions that use ``get_pool()``.
     """
-    url = f"{TEST_URL_PREFIX}{url_suffix}"
+    url = _test_url(url_suffix)
     defaults: dict = {
         "url": url,
         "score": 0,
@@ -375,7 +379,7 @@ class TestQC:
             "RETURNING id",
             TEST_COUNTRY,
         )
-        url = f"{TEST_URL_PREFIX}duplicate-agency"
+        url = _test_url("duplicate-agency")
         wid = await fresh_db.fetchval(
             """INSERT INTO websites (url, url_key, label, audit_status)
                VALUES ($1, $2, 'Dup Agency', 'audited')
@@ -532,7 +536,7 @@ class TestReaudit:
             TEST_COUNTRY,
         )
         old_date = datetime.now(UTC) - timedelta(days=45)
-        url = f"{TEST_URL_PREFIX}multi-city-agency"
+        url = _test_url("multi-city-agency")
         wid = await fresh_db.fetchval(
             """INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
                VALUES ($1, $3, 'Multi-City Agency', 80, 'audited', $2)

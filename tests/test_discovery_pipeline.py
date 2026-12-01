@@ -47,7 +47,7 @@ def _make_viewport() -> Rectangle:
 def _make_place(
     place_id: str = "pid1",
     name: str = "Test Agency",
-    website: str = "https://test-place.example.com",
+    website: str | None = "https://test-place-example.com",
 ) -> PlaceResult:
     """Create a PlaceResult with sensible defaults."""
     return PlaceResult(
@@ -241,8 +241,8 @@ class TestDiscoveryPipelineDB:
         city_id = await _seed_test_city(fresh_db, "test-two-agencies")
 
         places = [
-            _make_place("pid1", "Agency One", "https://test-a1.example.com"),
-            _make_place("pid2", "Agency Two", "https://test-a2.example.com"),
+            _make_place("pid1", "Agency One", "https://test-a1-example.com"),
+            _make_place("pid2", "Agency Two", "https://test-a2-example.com"),
         ]
 
         places_client = PlacesAPIClient(api_key="test")
@@ -262,12 +262,12 @@ class TestDiscoveryPipelineDB:
 
         w1 = await _website_of_place(fresh_db, "pid1")
         assert w1 is not None
-        assert w1["url"] == "https://test-a1.example.com"
+        assert w1["url"] == "https://test-a1-example.com"
         assert w1["label"] == "Agency One"
 
         w2 = await _website_of_place(fresh_db, "pid2")
         assert w2 is not None
-        assert w2["url"] == "https://test-a2.example.com"
+        assert w2["url"] == "https://test-a2-example.com"
         assert w2["label"] == "Agency Two"
 
         links = await fresh_db.fetch(
@@ -406,8 +406,8 @@ class TestDiscoveryPipelineDB:
         bg_id = await _seed_test_city(fresh_db, "test-multi-bg", country="BG")
         ro_id = await _seed_test_city(fresh_db, "test-multi-ro", country="RO")
 
-        bg_place = _make_place("bg-pid", "BG Agency", "https://test-bg.example.com")
-        ro_place = _make_place("ro-pid", "RO Agency", "https://test-ro.example.com")
+        bg_place = _make_place("bg-pid", "BG Agency", "https://test-bg-example.com")
+        ro_place = _make_place("ro-pid", "RO Agency", "https://test-ro-example.com")
 
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
@@ -462,7 +462,7 @@ class TestDiscoveryPipelineDB:
         # Country with a pending city
         ro_id = await _seed_test_city(fresh_db, "test-one-pending", country="RO")
 
-        ro_place = _make_place("ro-pid", "RO Agency", "https://test-ro.example.com")
+        ro_place = _make_place("ro-pid", "RO Agency", "https://test-ro-example.com")
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
 
@@ -495,8 +495,8 @@ class TestDiscoveryPipelineDB:
         bg_id = await _seed_test_city(fresh_db, "test-auto-bg", country="BG")
         ro_id = await _seed_test_city(fresh_db, "test-auto-ro", country="RO")
 
-        bg_place = _make_place("bg-pid", "BG Agency", "https://test-bg.example.com")
-        ro_place = _make_place("ro-pid", "RO Agency", "https://test-ro.example.com")
+        bg_place = _make_place("bg-pid", "BG Agency", "https://test-bg-example.com")
+        ro_place = _make_place("ro-pid", "RO Agency", "https://test-ro-example.com")
 
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
@@ -637,7 +637,7 @@ class TestDiscoveryPipelineDB:
         """New agency triggers INSERT INTO places, websites, discovery_log."""
         city_id = await _seed_test_city(fresh_db, "test-upsert-new")
 
-        place = _make_place("new-place-id", "New Agency", "https://test-new.example.com")
+        place = _make_place("new-place-id", "New Agency", "https://test-new-example.com")
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
 
@@ -648,7 +648,7 @@ class TestDiscoveryPipelineDB:
 
         web = await _website_of_place(fresh_db, "new-place-id")
         assert web is not None
-        assert web["url"] == "https://test-new.example.com"
+        assert web["url"] == "https://test-new-example.com"
         assert web["label"] == "New Agency"
 
         stored = await fresh_db.fetchrow(
@@ -656,7 +656,7 @@ class TestDiscoveryPipelineDB:
             " FROM places WHERE source = 'google' AND source_id = 'new-place-id'"
         )
         assert stored is not None
-        assert stored["url"] == "https://test-new.example.com"
+        assert stored["url"] == "https://test-new-example.com"
         assert stored["url_key"] == web["url_key"]
         assert stored["name"] == "New Agency"
         assert stored["address"] == "123 Test St"
@@ -689,14 +689,14 @@ class TestDiscoveryPipelineDB:
         _city_id = await _seed_test_city(fresh_db, "test-reuse-existing")
         existing_id = await fresh_db.fetchval(
             "INSERT INTO websites (url, url_key, label) "
-            "VALUES ('https://test-existing.example.com', 'test-existing.example.com', "
+            "VALUES ('https://test-existing-example.com', 'test-existing-example.com', "
             "'Existing Agency') RETURNING id"
         )
 
         place = _make_place(
             "existing-pid",
             "Existing Agency Updated",
-            "https://test-existing.example.com",
+            "https://test-existing-example.com",
         )
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
@@ -709,7 +709,7 @@ class TestDiscoveryPipelineDB:
         assert result["agencies_found"] == 1
 
         count = await fresh_db.fetchval(
-            "SELECT COUNT(*) FROM websites WHERE url_key = 'test-existing.example.com'"
+            "SELECT COUNT(*) FROM websites WHERE url_key = 'test-existing-example.com'"
         )
         assert count == 1
         web = await _website_of_place(fresh_db, "existing-pid")
@@ -730,7 +730,7 @@ class TestDiscoveryPipelineDB:
         _city2 = await _seed_test_city(fresh_db, "test-upsert-url-2")
 
         # First run: insert with pid-first
-        place1 = _make_place("pid-first", "First Agency", "https://test-upsert.example.com")
+        place1 = _make_place("pid-first", "First Agency", "https://test-upsert-example.com")
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
 
@@ -751,7 +751,7 @@ class TestDiscoveryPipelineDB:
                 _make_place(
                     "pid-second",
                     "Second Agency Updated",
-                    "https://test-upsert.example.com",
+                    "https://test-upsert-example.com",
                 )
             ]
         )
@@ -759,12 +759,12 @@ class TestDiscoveryPipelineDB:
         assert result2["agencies_found"] == 1
 
         rows = await fresh_db.fetch(
-            "SELECT id, label FROM websites WHERE url = 'https://test-upsert.example.com'"
+            "SELECT id, label FROM websites WHERE url = 'https://test-upsert-example.com'"
         )
         assert len(rows) == 1
         assert rows[0]["label"] == "First Agency"
         place_ids = await fresh_db.fetch(
-            "SELECT source_id FROM places WHERE url_key = 'test-upsert.example.com'"
+            "SELECT source_id FROM places WHERE url_key = 'test-upsert-example.com'"
             " ORDER BY source_id"
         )
         assert [r["source_id"] for r in place_ids] == ["pid-first", "pid-second"]
@@ -780,7 +780,7 @@ class TestDiscoveryPipelineDB:
         """Two branches whose links differ only by utm_* parameters → one website row."""
         antwerpen = await _seed_test_city(fresh_db, "test-branch-1", population=9_999_999)
         hasselt = await _seed_test_city(fresh_db, "test-branch-2", population=9_999_998)
-        link = "https://www.test-heylen.example.com/?utm_source=organic&utm_campaign=gmb+{}"
+        link = "https://www.test-heylen-example.com/?utm_source=organic&utm_campaign=gmb+{}"
 
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
@@ -796,15 +796,41 @@ class TestDiscoveryPipelineDB:
         assert result["agencies_found"] == 2
 
         rows = await fresh_db.fetch(
-            "SELECT id, url FROM websites WHERE url_key = 'test-heylen.example.com'"
+            "SELECT id, url FROM websites WHERE url_key = 'test-heylen-example.com'"
         )
         assert len(rows) == 1
-        assert rows[0]["url"] == "https://www.test-heylen.example.com/"
+        assert rows[0]["url"] == "https://www.test-heylen-example.com/"
         cities = await fresh_db.fetch(
             "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id",
             rows[0]["id"],
         )
         assert [r["city_id"] for r in cities] == sorted([antwerpen, hasselt])
+
+    async def test_places_on_excluded_domains_are_left_out(
+        self,
+        fresh_db: asyncpg.Connection,
+    ) -> None:
+        """A place without a website or on a portal is neither stored nor counted."""
+        await _seed_test_city(fresh_db, "test-excluded", population=9_999_999)
+        places = [
+            _make_place("pid-fb", "Facebook Agency", "https://www.facebook.com/agency"),
+            _make_place("pid-agency", "Real Agency", "https://test-real-example.com"),
+            # A place without a website is no scraping candidate.
+            _make_place("pid-none", "Offline Agency", None),
+        ]
+        places_client = PlacesAPIClient(api_key="test")
+        places_client.close = AsyncMock()
+        pipeline = DiscoveryPipeline(places_client=places_client)
+        pipeline.resolve_city_viewport = AsyncMock(return_value=_make_viewport())
+        pipeline.search_tiled = AsyncMock(return_value=places)
+
+        result = await pipeline.run_for_countries(country_codes=["BG"], max_cities_per_country=1)
+
+        assert result["agencies_found"] == 1
+        assert await fresh_db.fetchval("SELECT count(*) FROM places") == 1
+        assert [r["url_key"] for r in await fresh_db.fetch("SELECT url_key FROM websites")] == [
+            "test-real-example.com"
+        ]
 
     # ── Status lifecycle ─────────────────────────────────────────────
 
@@ -837,7 +863,7 @@ class TestDiscoveryPipelineDB:
         """run_discovery() with API key and real DB works end-to-end."""
         _city_id = await _seed_test_city(fresh_db, "test-cli-helper")
 
-        place = _make_place("cli-pid", "CLI Agency", "https://test-cli.example.com")
+        place = _make_place("cli-pid", "CLI Agency", "https://test-cli-example.com")
 
         with (
             patch("agency_audit.discovery.PlacesAPIClient") as mock_client_cls,
@@ -858,7 +884,7 @@ class TestDiscoveryPipelineDB:
 
         web = await _website_of_place(fresh_db, "cli-pid")
         assert web is not None
-        assert web["url"] == "https://test-cli.example.com"
+        assert web["url"] == "https://test-cli-example.com"
 
     async def test_run_discovery_cli_helper_no_cities(
         self,
@@ -890,11 +916,11 @@ class TestDiscoveryPipelineDB:
 
         # 20 distinct places for keyword 1, 20 for keyword 2
         kw1 = [
-            _make_place(f"kw1-{i}", f"KW1 Agency {i}", f"https://kw1-{i}.example.com")
+            _make_place(f"kw1-{i}", f"KW1 Agency {i}", f"https://kw1-{i}-example.com")
             for i in range(20)
         ]
         kw2 = [
-            _make_place(f"kw2-{i}", f"KW2 Agency {i}", f"https://kw2-{i}.example.com")
+            _make_place(f"kw2-{i}", f"KW2 Agency {i}", f"https://kw2-{i}-example.com")
             for i in range(20)
         ]
 
@@ -932,9 +958,9 @@ class TestDiscoveryPipelineDB:
         """Same place_id from different keywords is only inserted once."""
         _city_id = await _seed_test_city(fresh_db, "test-dedup-keywords")
 
-        shared = _make_place("shared-pid", "Shared Agency", "https://shared.example.com")
-        unique_kw1 = _make_place("unique-1", "Unique One", "https://unique-1.example.com")
-        unique_kw2 = _make_place("unique-2", "Unique Two", "https://unique-2.example.com")
+        shared = _make_place("shared-pid", "Shared Agency", "https://shared-example.com")
+        unique_kw1 = _make_place("unique-1", "Unique One", "https://unique-1-example.com")
+        unique_kw2 = _make_place("unique-2", "Unique Two", "https://unique-2-example.com")
 
         # Keyword 1: shared + unique-1; Keyword 2: shared + unique-2
         places_client = PlacesAPIClient(api_key="test")

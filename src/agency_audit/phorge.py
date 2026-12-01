@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -90,14 +89,24 @@ def task_url(task_id: int) -> str:
     return f"{settings.phorge_url.rstrip('/')}/T{task_id}"
 
 
-def website_host(url: str) -> str:
-    """Host of *url*, lowercase, without ``www.``."""
-    host = (urlsplit(url.strip()).hostname or "").lower()
-    return host.removeprefix("www.")
+def website_name(website: Mapping[str, Any]) -> str:
+    """The identity of *website* without its country: its ``url_key`` up to ``|``.
+
+    ``tecnocasa.es`` for a website on ``madrid68.tecnocasa.es``, ``foo.webnode.es``
+    for a ``split_by_subdomain`` platform, ``engelvoelkers.com`` for
+    ``engelvoelkers.com|ES``.  A task names the website by it, whatever branch
+    page or subdomain its URL is on.
+    """
+    key: str = website["url_key"]
+    return key.split("|", 1)[0]
 
 
 async def find_tasks(client: ConduitClient, host: str) -> list[PhorgeTask]:
-    """Tasks of the scraper project whose title or description contains *host*."""
+    """Tasks of the scraper project whose title or description contains *host*.
+
+    *host* is a website name (:func:`website_name`); a task whose URL is on a
+    subdomain of it contains it too.
+    """
     found = await client.maniphest_search(
         {"projects": [settings.phorge_project_phid], "query": host}
     )
@@ -131,7 +140,7 @@ def _main_city(cities: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
 
 
 def task_title(website: Mapping[str, Any], cities: Sequence[Mapping[str, Any]]) -> str:
-    name = website.get("label") or website_host(website["url"])
+    name = website.get("label") or website_name(website)
     city = _main_city(cities)
     if city is None:
         return f"Scrape {name}"

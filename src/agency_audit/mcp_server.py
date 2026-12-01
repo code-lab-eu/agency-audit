@@ -108,7 +108,9 @@ async def report_website(
 
     Returns:
         {"website_id": int, "place_id": int, "city_id": int, "created": bool}
-        where *created* is True if a new website row was inserted.
+        where *created* is True if a new website row was inserted — or
+        {"error": ...} when nothing was stored, e.g. because the URL is on a
+        portal or social network domain (``website_identity.yaml``).
     """
     if source not in PLACE_SOURCES:
         return {"error": f"unknown source: {source} (one of {', '.join(PLACE_SOURCES)})"}
@@ -148,6 +150,8 @@ async def report_website(
             },
         )
         recorded = await record_place(conn, place)
+        if recorded is None:
+            return {"error": f"excluded domain, not an agency website: {url}"}
         await log_found(conn, place, recorded, f"{name} @ {url}")
 
     return {

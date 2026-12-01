@@ -31,7 +31,7 @@ async def _seed_website(
     claimed_minutes_ago: int | None = None,
 ) -> int:
     """Insert a website linked to the largest city of *country*; return its id."""
-    url = f"https://{name}.example.com/"
+    url = f"https://{name}-example.com/"
     website_id: int = await conn.fetchval(
         "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at) "
         "VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5)) RETURNING id",

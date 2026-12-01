@@ -47,12 +47,18 @@ def main(
 
 @app.command("db-init")
 def db_init():
-    """Apply pending migrations to the database, new or existing."""
+    """Apply pending migrations and rebuild the websites by the identity rules."""
     _migrate_database()
 
 
 def _migrate_database() -> None:
-    """Apply the migrations that the database does not have yet."""
+    """Apply the migrations that the database does not have yet, then rebuild the websites.
+
+    The rebuild (:func:`agency_audit.places.rebuild_websites`) makes the stored
+    keys follow the website identity rules of the installed version, which change
+    with ``website_identity.yaml`` and with a ``tldextract`` upgrade.
+    """
+    from agency_audit.places import rebuild_websites
 
     async def _run():
         conn = await asyncpg.connect(dsn=settings.dsn)
@@ -62,6 +68,14 @@ def _migrate_database() -> None:
             console.print(f"[green]Applied {len(applied)} migrations:[/]")
             for m in applied:
                 console.print(f"  - {m}")
+            rebuilt = await rebuild_websites(conn)
+            console.print(
+                f"[green]Rebuilt websites:[/] {rebuilt.places_rekeyed} places re-keyed, "
+                f"{rebuilt.places_deleted} places on excluded domains deleted, "
+                f"{rebuilt.websites_moved} websites with a Phorge task moved, "
+                f"{rebuilt.websites_deleted} websites deleted, "
+                f"{rebuilt.websites_created} created"
+            )
         finally:
             await conn.close()
 

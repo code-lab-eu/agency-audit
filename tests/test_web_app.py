@@ -1407,6 +1407,30 @@ async def test_phorge_task_one_match_is_stored(
     assert await _phorge_task(fresh_db, _seed_bg_website) == (1426, "PHID-TASK-1426")
 
 
+async def test_phorge_task_on_a_branch_subdomain_finds_the_domain_task(
+    client: TestClient,
+    fresh_db: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    await fresh_db.execute(
+        "UPDATE websites SET url = 'https://madrid68.tecnocasa.es/', url_key = 'tecnocasa.es' "
+        "WHERE id = $1",
+        _seed_bg_website,
+    )
+    conduit.maniphest_search.return_value = [_hit(1426, "Scrape tecnocasa.es")]
+
+    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert f'href="{settings.phorge_url}/T1426"' in response.text
+    conduit.maniphest_search.assert_awaited_once_with(
+        {"projects": [settings.phorge_project_phid], "query": "tecnocasa.es"}
+    )
+    conduit.maniphest_edit.assert_not_awaited()
+    assert await _phorge_task(fresh_db, _seed_bg_website) == (1426, "PHID-TASK-1426")
+
+
 async def test_phorge_task_several_matches_store_and_create_nothing(
     client: TestClient,
     fresh_db: asyncpg.Connection,

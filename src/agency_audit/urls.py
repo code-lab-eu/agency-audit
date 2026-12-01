@@ -1,27 +1,53 @@
 """Website URL identity: when two discovered URLs are the same website.
 
-Google Maps gives each branch of an agency its own link to the agency website,
-with its own tracking parameters, so the same website arrives under many URLs.
-Two values are kept per website:
+One website is one scraping candidate.  Discovery sources give each branch of an
+agency its own link to the agency website, with its own path, subdomain or
+tracking parameters, so the same website arrives under many URLs.  Two values
+are kept per website:
 
-- the *address* (:func:`clean_website_url`): the discovered URL without
-  tracking parameters. The auditor fetches it, so it stays as discovered
-  otherwise: the scheme and ``www.`` decide whether the site answers, and the
-  SSL check reads the scheme.
-- the *key* (:func:`website_key`): the identity used to match websites. It
-  ignores the scheme, ``www.``, a default port, a trailing slash, the fragment
-  and the order of the query parameters. It keeps the path and the other
-  parameters, because one domain can host several websites
-  (``engelvoelkers.com/be/nl`` is not ``engelvoelkers.com``) and a maps-only
-  place is identified by its ``cid`` parameter.
+- the *address* (:func:`website_url`): the home page of the discovered host,
+  e.g. ``https://www.redpiso.es/`` for the branch page
+  ``https://www.redpiso.es/oficina/madrid-retiro``.  The auditor fetches it
+  as the home page, so the scheme and host stay as discovered: the scheme and
+  ``www.`` decide whether the site answers, and the SSL check reads the
+  scheme.  Of the places of a website, one on the registrable domain itself
+  (:func:`is_home_host`) gives the address rather than a branch subdomain.
+- the *key* (:func:`website_key`): the identity used to match websites. It is
+  the registrable domain (eTLD+1) of the host by the Public Suffix List,
+  private section included: ``madrid68.tecnocasa.es/x`` and
+  ``www.tecnocasa.es`` are both ``tecnocasa.es``, while ``foo.wixsite.com``
+  stays ``foo.wixsite.com`` because ``wixsite.com`` is a public suffix.
 
-Query segments are compared raw (never decoded or re-encoded), so that
-migration ``007_add_website_url_key.sql`` computes the same key in SQL.
+The path, the query and the subdomain no longer count: a chain publishes its
+branches as paths (``redpiso.es/oficina/...``) or subdomains
+(``madrid68.tecnocasa.es``) of one website, and keying them apart made one
+scraping candidate out of every branch.  International groups mostly use one
+domain per country (``jll.es``), which stays separate.  The exceptions live in
+``website_identity.yaml`` (:func:`identity_rules`):
+
+- ``excluded_domains``: portals and social networks, never an agency website
+  (:func:`is_excluded`);
+- ``split_by_subdomain``: hosting platforms missing from the Public Suffix
+  List, where each subdomain is a separate website;
+- ``split_by_country``: groups whose country entities share one domain; the
+  key is the domain and the country of the place, e.g. ``engelvoelkers.com|ES``.
+
+The Public Suffix List is the snapshot bundled with ``tldextract``, so computing
+a key needs no network access.
 """
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit, urlunsplit
+import re
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from urllib.parse import SplitResult, urlsplit, urlunsplit
+
+import tldextract
+import yaml
+
+IDENTITY_RULES_PATH = Path(__file__).parent / "website_identity.yaml"
 
 #: Query parameters that track the visitor and do not change the page.
 #: Compared lowercase; any name starting with ``utm_`` is also a tracker.
@@ -42,8 +68,6 @@ TRACKING_PARAMETERS = frozenset(
     }
 )
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
 
 def _is_tracking(segment: str) -> bool:
     name = segment.split("=", 1)[0].lower()
@@ -61,30 +85,133 @@ def clean_website_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
-def website_key(url: str) -> str:
-    """Return the identity of the website at *url*.
+def website_url(url: str) -> str:
+    """Return the address of the website of a place at *url*: the home page of its host.
 
-    Example: ``https://www.heylenvastgoed.be/?utm_campaign=gmb+hasselt`` and
-    ``http://heylenvastgoed.be`` both give ``heylenvastgoed.be``.
+    The scheme and host (with ``www.`` and port) stay as discovered; the path
+    becomes ``/`` (an empty one stays empty) and the query and fragment go,
+    since a place URL is often a branch page.  A URL without a scheme is read
+    as a host and a path, as :func:`website_key` reads it, and stays without
+    one: ``www.redpiso.es/oficina/madrid-retiro`` gives ``www.redpiso.es/``.
+    As :func:`clean_website_url` returns them, without tracking parameters,
+    stay: a URL on a ``split_by_country`` domain (its path is the country
+    entity, e.g. ``engelvoelkers.com/es/madrid``) and a URL without a host.
     """
-    parts = urlsplit(url.strip())
-    host = (parts.hostname or "").lower()
-    if host.startswith("www."):
-        host = host[4:]
-    try:
-        port = parts.port
-    except ValueError:  # non-numeric or out-of-range port: keep it as written
-        port = None
-        host = parts.netloc.rsplit("@", 1)[-1].lower().removeprefix("www.")
-    if port is not None and port != _DEFAULT_PORTS.get(parts.scheme.lower()):
-        host = f"{host}:{port}"
-    path = parts.path.rstrip("/")
-    segments = sorted(_kept_segments(parts.query))
-    query = "?" + "&".join(segments) if segments else ""
-    return f"{host}{path}{query}"
+    cleaned = clean_website_url(url)
+    domain = registrable_domain(url)
+    if not domain or domain in identity_rules().split_by_country:
+        return cleaned
+    schemeless = not _has_scheme(cleaned)
+    parts = _split(cleaned)
+    home = "/" if parts.path else ""
+    if schemeless:
+        return parts.netloc + home
+    return urlunsplit((parts.scheme, parts.netloc, home, "", ""))
 
 
-def is_maps_only_url(url: str) -> bool:
-    """Return whether *url* is the placeholder stored for a place without a website."""
-    parts = urlsplit(url)
-    return (parts.hostname or "").lower() == "maps.google.com" and parts.query.startswith("cid=")
+def is_home_host(url: str) -> bool:
+    """Return whether the host of *url* is its registrable domain, with or without ``www.``.
+
+    ``https://www.tecnocasa.es/x`` is on the home host, ``https://madrid68.tecnocasa.es/``
+    on a branch subdomain.
+    """
+    host = _host(url)
+    return bool(host) and host == registrable_domain(url)
+
+
+@dataclass(frozen=True)
+class IdentityRules:
+    """The overrides of ``website_identity.yaml``, registrable domains in lowercase."""
+
+    excluded_domains: frozenset[str] = frozenset()
+    split_by_subdomain: frozenset[str] = frozenset()
+    split_by_country: frozenset[str] = frozenset()
+
+
+def load_identity_rules(path: Path = IDENTITY_RULES_PATH) -> IdentityRules:
+    """Read the identity overrides from *path*; a missing list is empty."""
+    with path.open(encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+
+    def domains(name: str) -> frozenset[str]:
+        return frozenset(str(d).strip().lower() for d in data.get(name) or ())
+
+    return IdentityRules(
+        excluded_domains=domains("excluded_domains"),
+        split_by_subdomain=domains("split_by_subdomain"),
+        split_by_country=domains("split_by_country"),
+    )
+
+
+@cache
+def identity_rules() -> IdentityRules:
+    """The identity overrides shipped with the package, read once."""
+    return load_identity_rules()
+
+
+@cache
+def _extractor() -> tldextract.TLDExtract:
+    # The bundled snapshot only: no download, no cache directory.
+    return tldextract.TLDExtract(
+        suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
+    )
+
+
+# A scheme (RFC 3986) and an authority, or a network-path reference, at the
+# start of the URL: a "://" further on, in a path or query, is no scheme.
+_SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
+
+
+def _has_scheme(url: str) -> bool:
+    return _SCHEME.match(url) is not None
+
+
+def _split(url: str) -> SplitResult:
+    """Split *url*, reading a URL without a scheme, such as ``example.com/x``, as host and path."""
+    url = url.strip()
+    return urlsplit(url if _has_scheme(url) else "//" + url)
+
+
+def _host(url: str) -> str:
+    """The lowercase host of *url* without port, trailing dot and ``www.``.
+
+    A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
+    """
+    host = (_split(url).hostname or "").rstrip(".")
+    return host.removeprefix("www.")
+
+
+def registrable_domain(url: str) -> str:
+    """Return the registrable domain (eTLD+1) of the host of *url*.
+
+    A host without one, such as an IP address or ``localhost``, is returned as
+    it is; an empty string means *url* has no host.
+    """
+    host = _host(url)
+    return _extractor()(host).top_domain_under_public_suffix or host
+
+
+def website_key(url: str, country: str | None = None) -> str:
+    """Return the identity of the website at *url*, for a place in *country*.
+
+    Examples: ``https://madrid68.tecnocasa.es/x`` gives ``tecnocasa.es``;
+    ``https://foo.webnode.es`` gives ``foo.webnode.es`` (``split_by_subdomain``);
+    ``https://www.engelvoelkers.com/es/madrid`` in country ``ES`` gives
+    ``engelvoelkers.com|ES`` (``split_by_country``; without a country, the
+    domain alone).  A URL without a host is its own key, as
+    :func:`clean_website_url` returns it.
+    """
+    domain = registrable_domain(url)
+    if not domain:
+        return clean_website_url(url)
+    rules = identity_rules()
+    if domain in rules.split_by_subdomain:
+        return _host(url)
+    if domain in rules.split_by_country and country:
+        return f"{domain}|{country.upper()}"
+    return domain
+
+
+def is_excluded(url: str) -> bool:
+    """Return whether *url* is on a domain that is never an agency website (a portal)."""
+    return registrable_domain(url) in identity_rules().excluded_domains

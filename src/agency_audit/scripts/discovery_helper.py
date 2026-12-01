@@ -66,6 +66,8 @@ async def insert_agency(
     async with pool.acquire() as conn:
         place = _google_place(city_id, name, url, phone, address, place_id)
         recorded = await record_place(conn, place)
+        if recorded is None:  # a portal or social network, not an agency website
+            return None, False
         await log_found(conn, place, recorded, search_query or f"{name} @ {url}")
         return recorded.website_id, recorded.website_created
 
@@ -82,20 +84,15 @@ async def batch_insert(city_id: int, search_query: str, agencies: list[dict]):
             address = a.get("address", "")
             place_id = a.get("place_id", "")
 
-            if not name or not url:
-                # Skip entries without website URL, use maps URL as fallback
-                if not url and place_id:
-                    url = f"https://www.google.com/maps/place/?q=place_id:{place_id}"
-                if not url and name:
-                    query = f"{name.replace(' ', '+')}+{address.replace(' ', '+')}"
-                    url = f"https://www.google.com/search?q={query}".strip()
-                if not url:
-                    continue
+            if not url:  # no website to scrape
+                continue
 
             place = _google_place(
                 city_id, name, url, phone or None, address or None, place_id or None
             )
             recorded = await record_place(conn, place)
+            if recorded is None:  # a portal or social network, not an agency website
+                continue
             await log_found(conn, place, recorded, f"{name} @ {url}")
             count += 1
 
