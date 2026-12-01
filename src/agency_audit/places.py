@@ -13,12 +13,16 @@ The cities of a website are the cities of its active places (the
 ``website_cities`` view); its display name, phone and address come from its
 active place with the highest confidence, OpenStreetMap records last (the
 ``website_place`` view).
+
+Websites are derived from places: :func:`rebuild_websites` recomputes the keys
+when the identity rules change and rebuilds the websites from the places.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -161,6 +165,95 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
                 )
     assert website_id is not None
     return RecordedPlace(place_id=place_id, website_id=website_id, website_created=created)
+
+
+@dataclass(frozen=True)
+class RebuildResult:
+    """The rows :func:`rebuild_websites` changed."""
+
+    places_rekeyed: int
+    places_deleted: int
+    websites_deleted: int
+    websites_created: int
+
+
+def _home_page(urls: Sequence[str]) -> str:
+    """The URL of a website with place URLs *urls*, as :func:`record_place` sets it.
+
+    The home page of the first URL on the registrable domain itself, else of the first URL.
+    """
+    home: str = website_url(next((u for u in urls if is_home_host(u)), urls[0]))
+    return home
+
+
+async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
+    """Make places and websites follow the website identity rules installed now.
+
+    The key of a place depends on ``website_identity.yaml`` and on the Public
+    Suffix List snapshot of ``tldextract``.  This recomputes the key of every
+    place, deletes the places on an excluded domain, deletes the websites whose
+    key no place has, with their audits, and creates the websites of the keys
+    without one, as :func:`record_place` creates them.  A website whose key
+    is unchanged stays as it is.  Nothing of a deleted website is carried over:
+    discovery and audits regenerate all of it.
+    """
+    async with conn.transaction():
+        places = await conn.fetch(
+            """
+            SELECT p.id, p.url, p.url_key, p.name, c.country
+            FROM places p
+            LEFT JOIN cities c ON c.id = p.city_id
+            WHERE p.url IS NOT NULL
+            ORDER BY p.id
+            """
+        )
+        excluded: list[int] = []
+        rekeyed: dict[int, str] = {}
+        by_key: dict[str, list[asyncpg.Record]] = defaultdict(list)
+        for place in places:
+            if is_excluded(place["url"]):
+                excluded.append(place["id"])
+                continue
+            key = website_key(place["url"], place["country"])
+            if key != place["url_key"]:
+                rekeyed[place["id"]] = key
+            by_key[key].append(place)
+
+        await conn.execute("DELETE FROM places WHERE id = ANY($1::int[])", excluded)
+        await conn.execute(
+            """
+            UPDATE places p SET url_key = k.url_key
+            FROM unnest($1::int[], $2::text[]) AS k(id, url_key)
+            WHERE p.id = k.id
+            """,
+            list(rekeyed),
+            list(rekeyed.values()),
+        )
+        websites_deleted: int = await conn.fetchval(
+            """
+            WITH deleted AS (
+                DELETE FROM websites w
+                WHERE NOT EXISTS (SELECT 1 FROM places p WHERE p.url_key = w.url_key)
+                RETURNING 1
+            )
+            SELECT count(*) FROM deleted
+            """
+        )
+        existing = {r["url_key"] for r in await conn.fetch("SELECT url_key FROM websites")}
+        created = [
+            (_home_page([p["url"] for p in group]), key, group[0]["name"])
+            for key, group in by_key.items()
+            if key not in existing
+        ]
+        await conn.executemany(
+            "INSERT INTO websites (url, url_key, label) VALUES ($1, $2, $3)", created
+        )
+    return RebuildResult(
+        places_rekeyed=len(rekeyed),
+        places_deleted=len(excluded),
+        websites_deleted=websites_deleted,
+        websites_created=len(created),
+    )
 
 
 async def log_found(

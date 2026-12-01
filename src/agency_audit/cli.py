@@ -47,12 +47,18 @@ def main(
 
 @app.command("db-init")
 def db_init():
-    """Apply pending migrations to the database, new or existing."""
+    """Apply pending migrations and rebuild the websites by the identity rules."""
     _migrate_database()
 
 
 def _migrate_database() -> None:
-    """Apply the migrations that the database does not have yet."""
+    """Apply the migrations that the database does not have yet, then rebuild the websites.
+
+    The rebuild (:func:`agency_audit.places.rebuild_websites`) makes the stored
+    keys follow the website identity rules of the installed version, which change
+    with ``website_identity.yaml`` and with a ``tldextract`` upgrade.
+    """
+    from agency_audit.places import rebuild_websites
 
     async def _run():
         conn = await asyncpg.connect(dsn=settings.dsn)
@@ -62,43 +68,17 @@ def _migrate_database() -> None:
             console.print(f"[green]Applied {len(applied)} migrations:[/]")
             for m in applied:
                 console.print(f"  - {m}")
+            rebuilt = await rebuild_websites(conn)
+            console.print(
+                f"[green]Rebuilt websites:[/] {rebuilt.places_rekeyed} places re-keyed, "
+                f"{rebuilt.places_deleted} places on excluded domains deleted, "
+                f"{rebuilt.websites_deleted} websites deleted, "
+                f"{rebuilt.websites_created} created"
+            )
         finally:
             await conn.close()
 
     asyncio.run(_run())
-
-
-@app.command("rekey-websites")
-def rekey_websites_cmd():
-    """Re-key websites and places by the current website identity rules.
-
-    Run it after a change to website_identity.yaml or a tldextract upgrade.
-    Websites that get the same key merge; websites and places on excluded
-    domains are deleted.  Websites with Phorge tasks that would merge or be
-    deleted stop it with a list, and nothing is changed.
-    """
-    from agency_audit.identity import WebsiteMergeConflictError, rekey_websites
-
-    async def _run():
-        conn = await asyncpg.connect(dsn=settings.dsn)
-        try:
-            return await rekey_websites(conn)
-        finally:
-            await conn.close()
-
-    try:
-        result = asyncio.run(_run())
-    except WebsiteMergeConflictError as exc:
-        console.print(f"[red]{exc}[/]")
-        raise typer.Exit(1) from exc
-    console.print(
-        f"[green]Websites:[/] {result.websites_rekeyed} re-keyed, "
-        f"{result.websites_merged} merged, {result.websites_excluded} excluded, "
-        f"{result.websites_created} created, {result.websites_readdressed} with a new URL"
-    )
-    console.print(
-        f"[green]Places:[/] {result.places_rekeyed} re-keyed, {result.places_excluded} excluded"
-    )
 
 
 @app.command("seed-countries")

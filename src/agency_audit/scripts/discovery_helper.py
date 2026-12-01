@@ -84,15 +84,8 @@ async def batch_insert(city_id: int, search_query: str, agencies: list[dict]):
             address = a.get("address", "")
             place_id = a.get("place_id", "")
 
-            if not name or not url:
-                # Skip entries without website URL, use maps URL as fallback
-                if not url and place_id:
-                    url = f"https://www.google.com/maps/place/?q=place_id:{place_id}"
-                if not url and name:
-                    query = f"{name.replace(' ', '+')}+{address.replace(' ', '+')}"
-                    url = f"https://www.google.com/search?q={query}".strip()
-                if not url:
-                    continue
+            if not url:  # no website to scrape
+                continue
 
             place = _google_place(
                 city_id, name, url, phone or None, address or None, place_id or None

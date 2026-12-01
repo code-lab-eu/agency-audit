@@ -128,7 +128,6 @@ def test_a_url_without_host_is_its_own_key() -> None:
         "https://www.instagram.com/agency/",
         "https://linktr.ee/agency",
         "https://www.fotocasa.es/es/inmobiliaria-x/",
-        "https://maps.google.com/?cid=1",
         "facebook.com/sharer.php?u=https://agency.bg",
     ],
 )
@@ -142,7 +141,7 @@ def test_agency_websites_are_not_excluded() -> None:
 
 def test_shipped_identity_rules() -> None:
     rules = identity_rules()
-    assert {"idealista.com", "facebook.com", "linktr.ee", "google.com"} <= rules.excluded_domains
+    assert {"idealista.com", "facebook.com", "linktr.ee"} <= rules.excluded_domains
     assert rules.split_by_subdomain == {"webnode.es", "ueniweb.com"}
     assert rules.split_by_country == {"engelvoelkers.com"}
 

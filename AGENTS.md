@@ -122,10 +122,6 @@ uv run --extra dev mypy src/                       # Type check
 uv run --extra dev ruff check --fix src/ tests/
 uv run --extra dev ruff format src/ tests/
 
-# Re-key websites and places after a change to website_identity.yaml or a
-# tldextract upgrade (merges websites that get the same key)
-uv run agency-audit rekey-websites
-
 # Start the web dashboard (FastAPI + HTMX, binds 127.0.0.1:8000 by default)
 uv run agency-audit serve
 
@@ -163,8 +159,7 @@ agency-audit/
     geonames.py               # Cities15000.zip import from Geonames
     mcp_server.py             # FastMCP tools (get_next_city, submit_audit, …)
     phorge.py                 # Conduit client; Phorge scraping task title and description
-    identity.py               # rekey_websites: recompute url_key of websites and places by the identity rules
-    places.py                 # Place records keyed by (source, source_id); record_place, log_found
+    places.py                 # Place records keyed by (source, source_id); record_place, log_found, rebuild_websites
     urls.py                   # Website identity: website_key (registrable domain) and website_url (home page to fetch)
     website_identity.yaml     # Identity overrides: excluded, split_by_subdomain, split_by_country
     audit/                    # Website audit logic (7 modules)
@@ -188,7 +183,7 @@ agency-audit/
       tick.py                 # Daily bounded run (`agency-audit tick`)
       retry.py                # Exponential backoff retry (3 attempts)
       tracking.py             # Progress tracking via discovery_log / audit_log
-    migrations/               # Migrations in file name order: SQL files, or Python files with migrate(conn) (001_init … 014_website_key_registrable_domain)
+    migrations/               # SQL migrations, applied in file name order (001_init … 014_drop_google_placeholder_places)
     seed/                     # Seed data (countries.sql)
     web/                      # FastAPI + HTMX + Jinja2 dashboard
       app.py                  # FastAPI app, routes, template filters
@@ -316,16 +311,14 @@ the changes on a fresh branch without rewriting history on the shared one.
   is the home page of a place host (`agency_audit.urls.website_url`), on the
   registrable domain itself when a place is there rather than on a branch
   subdomain; a `split_by_country` domain keeps the path.  Overrides live
-  in `src/agency_audit/website_identity.yaml`: `excluded_domains` (portals,
-  social networks and google.com, never recorded), `split_by_subdomain` (hosting platforms
+  in `src/agency_audit/website_identity.yaml`: `excluded_domains` (portals and
+  social networks, never recorded), `split_by_subdomain` (hosting platforms
   missing from the PSL) and `split_by_country` (key `domain|CC` by the country
-  of the place's city); a new case is a change of that file.  Existing rows
-  keep their keys until `uv run agency-audit rekey-websites` recomputes them
-  (`agency_audit.identity.rekey_websites`, also run by migration 014): run it
-  after every change to that file and every `tldextract` upgrade, which ships
-  a new PSL snapshot.  It merges websites that get the same key, deletes those
-  on excluded domains, and stops with a list when websites with Phorge tasks
-  would merge or be deleted. The cities of
+  of the place's city); a new case is a change of that file.  Websites are
+  derived from places: after the migrations, `db-init` and `serve` run
+  `agency_audit.places.rebuild_websites`, which recomputes the place keys by the
+  installed rules and PSL snapshot, deletes the websites whose key no place has
+  and creates the missing ones. The cities of
   a website are the cities of its active places (view `website_cities`); its
   display name, phone and address come from its active place with the highest
   `confidence`, OSM records last (view `website_place`). Write places with

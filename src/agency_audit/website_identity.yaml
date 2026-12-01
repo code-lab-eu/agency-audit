@@ -4,14 +4,13 @@
 # List, private section included (e.g. madrid68.tecnocasa.es -> tecnocasa.es,
 # foo.wixsite.com -> foo.wixsite.com).  The lists below hold registrable domains.
 #
-# The keys stored in the database do not follow an edit of this file, nor a
-# tldextract upgrade (a new Public Suffix List snapshot), by themselves: run
-# `agency-audit rekey-websites` after either.
+# The stored keys follow an edit of this file, or a tldextract upgrade (a new
+# Public Suffix List snapshot), when `agency-audit db-init` or `agency-audit serve`
+# next starts: it rebuilds the websites from the places by these rules.
 
-# Domains that are never an agency website: portals, social networks and Google.
+# Domains that are never an agency website: portals and social networks.
 # Places with such a website are left out of discovery.
 excluded_domains:
-  - google.com
   - idealista.com
   - fotocasa.es
   - habitaclia.com
