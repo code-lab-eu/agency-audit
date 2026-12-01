@@ -68,6 +68,39 @@ def _migrate_database() -> None:
     asyncio.run(_run())
 
 
+@app.command("rekey-websites")
+def rekey_websites_cmd():
+    """Re-key websites and places by the current website identity rules.
+
+    Run it after a change to website_identity.yaml or a tldextract upgrade.
+    Websites that get the same key merge; websites and places on excluded
+    domains are deleted.  Websites with Phorge tasks that would merge or be
+    deleted stop it with a list, and nothing is changed.
+    """
+    from agency_audit.identity import WebsiteMergeConflictError, rekey_websites
+
+    async def _run():
+        conn = await asyncpg.connect(dsn=settings.dsn)
+        try:
+            return await rekey_websites(conn)
+        finally:
+            await conn.close()
+
+    try:
+        result = asyncio.run(_run())
+    except WebsiteMergeConflictError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    console.print(
+        f"[green]Websites:[/] {result.websites_rekeyed} re-keyed, "
+        f"{result.websites_merged} merged, {result.websites_excluded} excluded, "
+        f"{result.websites_created} created"
+    )
+    console.print(
+        f"[green]Places:[/] {result.places_rekeyed} re-keyed, {result.places_excluded} excluded"
+    )
+
+
 @app.command("seed-countries")
 def seed_countries():
     """Seed the countries table with the 44-country whitelist."""

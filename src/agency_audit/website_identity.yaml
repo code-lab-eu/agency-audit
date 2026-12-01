@@ -3,6 +3,10 @@
 # The key of a website is the registrable domain of its URL by the Public Suffix
 # List, private section included (e.g. madrid68.tecnocasa.es -> tecnocasa.es,
 # foo.wixsite.com -> foo.wixsite.com).  The lists below hold registrable domains.
+#
+# The keys stored in the database do not follow an edit of this file, nor a
+# tldextract upgrade (a new Public Suffix List snapshot), by themselves: run
+# `agency-audit rekey-websites` after either.
 
 # Domains that are never an agency website: portals and social networks.
 # Places with such a website are left out of discovery.
