@@ -160,7 +160,7 @@ def _host(url: str) -> str:
     A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
     """
     url = url.strip()
-    if "//" not in url:
+    if "://" not in url and not url.startswith("//"):
         url = "//" + url
     host = (urlsplit(url).hostname or "").rstrip(".")
     return host.removeprefix("www.")

@@ -63,6 +63,8 @@ def test_spelling_variants_give_one_key(variant: str) -> None:
         ("https://www.x.be:abc/", "x.be"),
         ("https://WWW.Tecnocasa.ES./", "tecnocasa.es"),
         ("tecnocasa.es/madrid", "tecnocasa.es"),
+        ("tecnocasa.es/madrid//centro", "tecnocasa.es"),
+        ("//madrid68.tecnocasa.es/", "tecnocasa.es"),
     ],
 )
 def test_key_is_the_registrable_domain(url: str, key: str) -> None:
