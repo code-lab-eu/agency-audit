@@ -1,0 +1,144 @@
+"""Place records: one ``places`` row per (source, source id).
+
+A discovery source (Overture Maps Places, OpenStreetMap, and the Google Places
+pipeline until it is removed) delivers place records with its own ids.  A place
+belongs to the website whose ``url_key`` it carries (:func:`agency_audit.urls.website_key`
+of the place URL); the ``websites`` row holds the identity and the audit.
+
+The cities of a website are the cities of its active places (the
+``website_cities`` view); its display name, phone and address come from its
+active place with the highest confidence, OpenStreetMap records last (the
+``website_place`` view).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import asyncpg
+
+from agency_audit.urls import clean_website_url, website_key
+
+PLACE_SOURCES = ("overture", "osm", "google")
+"""The values of ``places.source``, as its CHECK constraint allows them."""
+
+
+@dataclass(frozen=True)
+class Place:
+    """A place record as a source delivers it.
+
+    ``url`` is the URL as the source gives it, e.g. the branch URL
+    ``https://www.redpiso.es/oficina/madrid-retiro``; ``raw`` is the source record.
+    """
+
+    source: str
+    source_id: str
+    url: str
+    name: str | None = None
+    address: str | None = None
+    phone: str | None = None
+    lat: float | None = None
+    lng: float | None = None
+    confidence: float | None = None
+    city_id: int | None = None
+    raw: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RecordedPlace:
+    """The rows :func:`record_place` wrote."""
+
+    place_id: int
+    website_id: int
+    website_created: bool
+
+
+async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace:
+    """Store a place and make sure its website exists.
+
+    A place seen before is updated with the new record, marked seen now and
+    active again; it keeps the city it was first recorded with, so a place
+    found by the searches of two cities stays in the first one.  A website is
+    created, with the place name as its label, when no website has the
+    ``url_key`` of the place URL.
+
+    Raises:
+        ValueError: The source is not one of :data:`PLACE_SOURCES`, or the
+            source id is empty.
+    """
+    if place.source not in PLACE_SOURCES:
+        raise ValueError(f"unknown place source: {place.source!r}")
+    if not place.source_id:
+        raise ValueError("empty place source id")
+
+    url_key = website_key(place.url)
+    async with conn.transaction():
+        place_id: int = await conn.fetchval(
+            """
+            INSERT INTO places (source, source_id, url, url_key, name, address, phone,
+                                lat, lng, confidence, city_id, raw)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+            ON CONFLICT (source, source_id) DO UPDATE SET
+                url        = EXCLUDED.url,
+                url_key    = EXCLUDED.url_key,
+                name       = EXCLUDED.name,
+                address    = EXCLUDED.address,
+                phone      = EXCLUDED.phone,
+                lat        = EXCLUDED.lat,
+                lng        = EXCLUDED.lng,
+                confidence = EXCLUDED.confidence,
+                city_id    = coalesce(places.city_id, EXCLUDED.city_id),
+                raw        = EXCLUDED.raw,
+                last_seen  = now(),
+                retired_at = NULL
+            RETURNING id
+            """,
+            place.source,
+            place.source_id,
+            place.url,
+            url_key,
+            place.name,
+            place.address,
+            place.phone,
+            place.lat,
+            place.lng,
+            place.confidence,
+            place.city_id,
+            json.dumps(dict(place.raw), default=str),
+        )
+        website_id: int | None = await conn.fetchval(
+            """
+            INSERT INTO websites (url, url_key, label)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (url_key) DO NOTHING
+            RETURNING id
+            """,
+            clean_website_url(place.url),
+            url_key,
+            place.name,
+        )
+        created = website_id is not None
+        if website_id is None:
+            website_id = await conn.fetchval("SELECT id FROM websites WHERE url_key = $1", url_key)
+    assert website_id is not None
+    return RecordedPlace(place_id=place_id, website_id=website_id, website_created=created)
+
+
+async def log_found(
+    conn: asyncpg.Connection, place: Place, recorded: RecordedPlace, search_query: str
+) -> None:
+    """Add the ``found`` row of a recorded place to ``discovery_log``; its agent is the source."""
+    await conn.execute(
+        """
+        INSERT INTO discovery_log (city_id, website_id, place_id, agent, search_query, status)
+        VALUES ($1, $2, $3, $4, $5, 'found')
+        """,
+        place.city_id,
+        recorded.website_id,
+        recorded.place_id,
+        place.source,
+        search_query,
+    )

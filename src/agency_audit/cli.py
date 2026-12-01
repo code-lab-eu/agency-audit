@@ -489,8 +489,8 @@ def discover(
     An API key is required; discovery exits with an error if none is set.
 
     Each city's discovery_status is updated to 'done' when finished.
-    Agencies are inserted into the websites table and linked via
-    website_cities. All operations are logged in discovery_log.
+    Agencies are stored as places with their websites; the cities of a
+    website are those of its places. All operations are logged in discovery_log.
     """
 
     # Fail fast if no API key is configured

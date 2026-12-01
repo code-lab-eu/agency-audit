@@ -67,3 +67,56 @@ async def test_import_preserves_cwd(fresh_db: asyncpg.Connection) -> None:
     assert cwd_before == cwd_after, (
         f"cwd changed from {cwd_before!r} to {cwd_after!r} — import must not mutate cwd"
     )
+
+
+async def test_insert_agency_records_google_place(fresh_db: asyncpg.Connection) -> None:
+    """An agency found on Google Maps is a google place of its website, in its city."""
+    from agency_audit.scripts.discovery_helper import batch_insert, insert_agency
+
+    sofia = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'sofia'")
+    website_id, created = await insert_agency(
+        sofia, "Helper Agency", "https://helper.example.com", "+359 1", "Street 1", "ChIJhelper"
+    )
+    assert created is True
+    count = await batch_insert(
+        sofia,
+        "agencies sofia",
+        [
+            {"name": "Helper Agency", "website": "https://www.helper.example.com/?utm_x=1"},
+            {"name": "", "website": ""},
+        ],
+    )
+    assert count == 1
+
+    places = await fresh_db.fetch(
+        "SELECT source, source_id, phone, city_id FROM places ORDER BY id"
+    )
+    assert [tuple(p) for p in places] == [
+        ("google", "ChIJhelper", "+359 1", sofia),
+        ("google", f"https://www.helper.example.com/?utm_x=1#city-{sofia}", None, sofia),
+    ]
+    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 1
+    assert (
+        await fresh_db.fetchval(
+            "SELECT count(*) FROM discovery_log WHERE website_id = $1 AND status = 'found'",
+            website_id,
+        )
+        == 2
+    )
+
+
+async def test_batch_insert_same_url_in_two_cities(fresh_db: asyncpg.Connection) -> None:
+    """A website found without a place ID in two cities keeps both cities."""
+    from agency_audit.scripts.discovery_helper import batch_insert
+
+    sofia = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'sofia'")
+    plovdiv = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'plovdiv'")
+    agency = {"name": "Chain Agency", "website": "https://chain.example.com"}
+    assert await batch_insert(sofia, "agencies sofia", [agency]) == 1
+    assert await batch_insert(plovdiv, "agencies plovdiv", [agency]) == 1
+
+    website_id = await fresh_db.fetchval("SELECT id FROM websites")
+    cities = await fresh_db.fetch(
+        "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id", website_id
+    )
+    assert sorted(c["city_id"] for c in cities) == sorted([sofia, plovdiv])

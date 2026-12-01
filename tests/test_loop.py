@@ -22,6 +22,7 @@ import asyncpg
 import pytest
 
 from agency_audit.urls import website_key
+from tests.db_helpers import link_city
 
 # ──────────────────────────────────────────────────────────────────────
 # Test data helpers
@@ -97,13 +98,7 @@ async def _seed_website(
     city_id = await conn.fetchval(
         "SELECT id FROM cities WHERE country = $1 ORDER BY id LIMIT 1", country
     )
-    await conn.execute(
-        """INSERT INTO website_cities (website_id, city_id)
-           VALUES ($1, $2)
-           ON CONFLICT (website_id, city_id) DO NOTHING""",
-        website_id,
-        city_id,
-    )
+    await link_city(conn, website_id, city_id)
 
     return {"id": website_id, "url": url, "city_id": city_id}
 
@@ -395,14 +390,8 @@ class TestQC:
             TEST_COUNTRY,
         )
         # Link to both test cities
-        await fresh_db.execute(
-            """INSERT INTO website_cities (website_id, city_id)
-               VALUES ($1, $2), ($1, $3)
-               ON CONFLICT (website_id, city_id) DO NOTHING""",
-            wid,
-            city1_id,
-            city2_id,
-        )
+        await link_city(fresh_db, wid, city1_id)
+        await link_city(fresh_db, wid, city2_id)
 
         findings = await detect_duplicates(country=TEST_COUNTRY)
 
@@ -563,14 +552,8 @@ class TestReaudit:
             TEST_COUNTRY,
         )
         # Link to both cities
-        await fresh_db.execute(
-            """INSERT INTO website_cities (website_id, city_id)
-               VALUES ($1, $2), ($1, $3)
-               ON CONFLICT (website_id, city_id) DO NOTHING""",
-            wid,
-            city1_id,
-            city2_id,
-        )
+        await link_city(fresh_db, wid, city1_id)
+        await link_city(fresh_db, wid, city2_id)
 
         result = await schedule_reaudits(interval_days=30, limit=10, country=TEST_COUNTRY)
 
@@ -616,7 +599,7 @@ class TestTracking:
         """get_progress should return reference counts on a pristine database.
 
         The database is seeded with 44 countries (4 active) and 20 BG cities.
-        Mutable tables (websites, website_cities, discovery_log) are empty, so
+        Mutable tables (websites, places, discovery_log) are empty, so
         website counts are exactly zero.
         """
         from agency_audit.loop.tracking import get_progress

@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.web.app import WebsitesPage, _score_color, _status_badge, app
+from tests.db_helpers import link_city
 
 # ──────────────────────────────────────────────────────────────────────
 # Client fixture — the FastAPI app runs against the per-test database
@@ -104,12 +105,16 @@ async def _test_website_with_listing_fields(
         json.dumps(audit_data),
     )
     website_id: int = row["id"]
-    await fresh_db.execute(
-        "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)",
-        website_id,
-        sofia_city_id,
-    )
+    await link_city(fresh_db, website_id, sofia_city_id)
     return website_id
+
+
+async def _bg_city_id(conn: asyncpg.Connection, slug: str) -> int:
+    """The id of the seeded BG city with this slug."""
+    city_id: int = await conn.fetchval(
+        "SELECT id FROM cities WHERE country = 'BG' AND slug = $1", slug
+    )
+    return city_id
 
 
 @pytest.fixture
@@ -128,11 +133,7 @@ async def _seed_bg_website(fresh_db: asyncpg.Connection) -> int:
         """
     )
     website_id: int = row["id"]
-    await fresh_db.execute(
-        "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)",
-        website_id,
-        city_id,
-    )
+    await link_city(fresh_db, website_id, city_id)
     return website_id
 
 
@@ -304,11 +305,7 @@ async def _seed_plovdiv_website(fresh_db: asyncpg.Connection) -> int:
         RETURNING id\
         """
     )
-    await fresh_db.execute(
-        "INSERT INTO website_cities (website_id, city_id) "
-        "SELECT $1, id FROM cities WHERE country = 'BG' AND slug = 'plovdiv'",
-        website_id,
-    )
+    await link_city(fresh_db, website_id, await _bg_city_id(fresh_db, "plovdiv"))
     return website_id
 
 
@@ -330,11 +327,7 @@ async def test_city_page_shows_website_of_several_cities_on_each(
     client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """A website linked to two cities shows on the page of each."""
-    await fresh_db.execute(
-        "INSERT INTO website_cities (website_id, city_id) "
-        "SELECT $1, id FROM cities WHERE country = 'BG' AND slug = 'plovdiv'",
-        _seed_bg_website,
-    )
+    await link_city(fresh_db, _seed_bg_website, await _bg_city_id(fresh_db, "plovdiv"))
     # One event loop for both requests: the app's pool is bound to the loop it was created on.
     with client:
         for slug in ("sofia", "plovdiv"):
@@ -381,6 +374,67 @@ def test_website_detail_route_found(client: TestClient, _test_website: int) -> N
     """Website detail page for an existing website."""
     response = client.get(f"/website/{_test_website}")
     assert response.status_code == 200
+
+
+async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
+    """Give the website of ``_seed_bg_website`` an Overture, an OSM and a retired place."""
+    await conn.execute(
+        """\
+        INSERT INTO places (source, source_id, url, url_key, name, address, phone, confidence,
+                            retired_at)
+        VALUES ('overture', 'ov-retiro', 'https://test-bg.example.com/retiro',
+                'test-bg.example.com', 'Agencia Retiro', 'Calle Retiro 1', '+34 91 000', 0.8,
+                NULL),
+               ('osm', 'node/42', 'https://test-bg.example.com', 'test-bg.example.com',
+                'OSM Name', NULL, '+34 osm', NULL, NULL),
+               ('overture', 'ov-closed', 'https://test-bg.example.com', 'test-bg.example.com',
+                'Closed Name', NULL, '+34 closed', 1.0, now())\
+        """
+    )
+
+
+async def test_website_page_shows_name_and_phone_of_most_confident_place(
+    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    """The name, phone and address come from the active place with the highest confidence;
+    every place of the website is listed."""
+    await _add_places_to_bg_website(fresh_db)
+
+    html = client.get(f"/website/{_seed_bg_website}").text
+
+    assert '<h2 class="mb-0">🌐 Agencia Retiro</h2>' in html
+    assert "<td>+34 91 000</td>" in html
+    assert "<td>Calle Retiro 1</td>" in html
+    for listed in ("OSM Name", "node/42", "Closed Name", "retired", "Example BG Agency"):
+        assert listed in html, listed
+    assert "<td>+34 closed</td>" not in html
+
+
+async def test_websites_table_shows_name_of_most_confident_place(
+    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    await _add_places_to_bg_website(fresh_db)
+
+    html = client.get("/htmx/country/BG/websites").text
+
+    assert ">Agencia Retiro</a>" in html
+    assert "Example BG Agency" not in html
+
+
+async def test_website_page_lists_cities_with_sources(
+    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    """A city is listed once, with the sources of the active places of the website there."""
+    await fresh_db.execute(
+        "INSERT INTO places (source, source_id, url_key, city_id) "
+        "VALUES ('osm', 'node/7', 'test-bg.example.com', $1)",
+        await _bg_city_id(fresh_db, "sofia"),
+    )
+
+    html = client.get(f"/website/{_seed_bg_website}").text
+
+    assert html.count("<strong>Sofia</strong>") == 1
+    assert "<small>google, osm</small>" in html
 
 
 def test_website_detail_route_not_found(client: TestClient) -> None:
@@ -580,11 +634,7 @@ async def test_htmx_country_websites_lists_multi_city_website_once(
     client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """A website linked to two cities of one country is one row, not one per city."""
-    await fresh_db.execute(
-        "INSERT INTO website_cities (website_id, city_id) "
-        "SELECT $1, id FROM cities WHERE country = 'BG' AND slug = 'plovdiv'",
-        _seed_bg_website,
-    )
+    await link_city(fresh_db, _seed_bg_website, await _bg_city_id(fresh_db, "plovdiv"))
     response = client.get("/htmx/country/BG/websites")
     assert response.status_code == 200
     assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
@@ -606,10 +656,11 @@ async def _seed_120_sofia_websites(fresh_db: asyncpg.Connection) -> None:
             SELECT 'https://agency-' || n || '.example.com', 'agency-' || n || '.example.com',
                    'Agency ' || lpad(n::text, 3, '0'), 50, 'audited'
             FROM generate_series(1, 120) AS n
-            RETURNING id
+            RETURNING id, url, url_key, label
         )
-        INSERT INTO website_cities (website_id, city_id)
-        SELECT new.id, ci.id FROM new, cities ci WHERE ci.country = 'BG' AND ci.slug = 'sofia'\
+        INSERT INTO places (source, source_id, url, url_key, name, city_id)
+        SELECT 'google', 'test-' || new.id, new.url, new.url_key, new.label, ci.id
+        FROM new, cities ci WHERE ci.country = 'BG' AND ci.slug = 'sofia'\
         """
     )
 
@@ -1004,11 +1055,7 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
             """
         )
         website_id = row["id"]
-        await conn.execute(
-            "INSERT INTO website_cities (website_id, city_id) VALUES ($1, $2)",
-            website_id,
-            sofia_id,
-        )
+        await link_city(conn, website_id, sofia_id)
 
     result = await _country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
@@ -1057,12 +1104,7 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
             """
         )
         website_id = row["id"]
-        await conn.execute(
-            "INSERT INTO website_cities (website_id, city_id, discovered_via) "
-            "VALUES ($1, $2, 'google_maps')",
-            website_id,
-            sofia_id,
-        )
+        await link_city(conn, website_id, sofia_id)
 
     result = await _website_detail(_app_pool, website_id)
     assert result is not None
@@ -1074,7 +1116,7 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
     assert "cities" in result
     assert len(result["cities"]) == 1
     assert result["cities"][0]["label"] == "Sofia"
-    assert result["cities"][0]["discovered_via"] == "google_maps"
+    assert result["cities"][0]["sources"] == "google"
     assert "discovery_logs" in result
 
 
