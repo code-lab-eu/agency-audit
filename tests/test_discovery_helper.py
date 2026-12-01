@@ -93,7 +93,7 @@ async def test_insert_agency_records_google_place(fresh_db: asyncpg.Connection) 
     )
     assert [tuple(p) for p in places] == [
         ("google", "ChIJhelper", "+359 1", sofia),
-        ("google", "https://www.helper.example.com/?utm_x=1", None, sofia),
+        ("google", f"https://www.helper.example.com/?utm_x=1#city-{sofia}", None, sofia),
     ]
     assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 1
     assert (
@@ -103,3 +103,20 @@ async def test_insert_agency_records_google_place(fresh_db: asyncpg.Connection) 
         )
         == 2
     )
+
+
+async def test_batch_insert_same_url_in_two_cities(fresh_db: asyncpg.Connection) -> None:
+    """A website found without a place ID in two cities keeps both cities."""
+    from agency_audit.scripts.discovery_helper import batch_insert
+
+    sofia = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'sofia'")
+    plovdiv = await fresh_db.fetchval("SELECT id FROM cities WHERE slug = 'plovdiv'")
+    agency = {"name": "Chain Agency", "website": "https://chain.example.com"}
+    assert await batch_insert(sofia, "agencies sofia", [agency]) == 1
+    assert await batch_insert(plovdiv, "agencies plovdiv", [agency]) == 1
+
+    website_id = await fresh_db.fetchval("SELECT id FROM websites")
+    cities = await fresh_db.fetch(
+        "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id", website_id
+    )
+    assert sorted(c["city_id"] for c in cities) == sorted([sofia, plovdiv])

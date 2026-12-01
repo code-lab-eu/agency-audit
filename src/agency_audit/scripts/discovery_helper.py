@@ -29,10 +29,14 @@ def _google_place(
     address: str | None,
     place_id: str | None,
 ) -> Place:
-    """The place of an agency found on Google Maps; without a place ID, its URL is the id."""
+    """The place of an agency found on Google Maps.
+
+    Without a place ID, the id is the URL and the city: a URL identifies a website, and
+    one website found in two cities is two places, so that the website keeps both cities.
+    """
     return Place(
         source="google",
-        source_id=place_id or url,
+        source_id=place_id or f"{url}#city-{city_id}",
         url=url,
         name=name,
         address=address,
