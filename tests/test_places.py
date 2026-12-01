@@ -217,9 +217,17 @@ async def test_record_place_leaves_out_excluded_domains(db_conn: asyncpg.Connect
 
 
 async def _stored(
-    conn: asyncpg.Connection, source_id: str, url: str, url_key: str, city_id: int | None
-) -> None:
-    """A place and its website as stored under other identity rules, the website audited."""
+    conn: asyncpg.Connection,
+    source_id: str,
+    url: str,
+    url_key: str,
+    city_id: int | None,
+    task: int | None = None,
+) -> int:
+    """A place and its website as stored under other identity rules, the website audited.
+
+    Returns the id of the website; *task* is its Phorge task.
+    """
     await conn.execute(
         "INSERT INTO places (source, source_id, url, url_key, name, city_id)"
         " VALUES ('overture', $1, $2, $3, $1, $4)",
@@ -229,12 +237,24 @@ async def _stored(
         city_id,
     )
     await conn.execute(
-        "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)"
-        " VALUES ($1, $2, $3, 80, 'audited', now()) ON CONFLICT (url_key) DO NOTHING",
+        "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at,"
+        " phorge_task_id, phorge_task_phid)"
+        " VALUES ($1, $2, $3, 80, 'audited', now(), $4::int, 'PHID-TASK-' || $4::int)"
+        " ON CONFLICT (url_key) DO NOTHING",
         url,
         url_key,
         source_id,
+        task,
     )
+    website_id: int = await conn.fetchval("SELECT id FROM websites WHERE url_key = $1", url_key)
+    return website_id
+
+
+async def _websites(conn: asyncpg.Connection) -> list[tuple[object, ...]]:
+    rows = await conn.fetch(
+        "SELECT id, url, url_key, audit_status, phorge_task_id FROM websites ORDER BY url_key"
+    )
+    return [tuple(r) for r in rows]
 
 
 def _with_rules(monkeypatch: pytest.MonkeyPatch, **lists: frozenset[str]) -> None:
@@ -258,7 +278,7 @@ async def test_rebuild_websites_replaces_the_websites_whose_key_changed(
     result = await rebuild_websites(db_conn)
 
     assert result == RebuildResult(
-        places_rekeyed=2, places_deleted=0, websites_deleted=2, websites_created=1
+        places_rekeyed=2, places_deleted=0, websites_moved=0, websites_deleted=2, websites_created=1
     )
     places = await db_conn.fetch("SELECT url_key FROM places ORDER BY id")
     assert [p["url_key"] for p in places] == ["tecnocasa.es", "tecnocasa.es", "heylen-example.be"]
@@ -335,8 +355,93 @@ async def test_rebuild_websites_with_unchanged_rules_changes_nothing(
 
     result = await rebuild_websites(db_conn)
 
-    assert result == RebuildResult(0, 0, 0, 0)
+    assert result == RebuildResult(0, 0, 0, 0, 0)
     assert await db_conn.fetch("SELECT * FROM websites ORDER BY id") == before
+
+
+async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    linked = await _stored(
+        db_conn, "tc-68", "https://madrid68.tecnocasa.es/x", "madrid68.tecnocasa.es/x", sofia, 7
+    )
+    await _stored(
+        db_conn, "tc-12", "https://madrid12.tecnocasa.es/", "madrid12.tecnocasa.es", sofia
+    )
+    # A website without a task already on the new key gives way.
+    await _stored(db_conn, "tc-www", "https://www.tecnocasa.es/", "tecnocasa.es", sofia)
+
+    result = await rebuild_websites(db_conn)
+
+    assert (result.websites_moved, result.websites_deleted, result.websites_created) == (1, 1, 0)
+    assert await _websites(db_conn) == [
+        (linked, "https://www.tecnocasa.es/", "tecnocasa.es", "pending", 7)
+    ]
+
+
+async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_places(
+    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    plovdiv = await _city_id(db_conn, "plovdiv")
+    await db_conn.execute(
+        "INSERT INTO cities (country, label, slug, population) "
+        "VALUES ('ES', 'Madrid', 'madrid-test', 3000000)"
+    )
+    madrid = await db_conn.fetchval("SELECT id FROM cities WHERE slug = 'madrid-test'")
+    url = "https://www.sothebys-test.com/"
+    for source_id, city in [("s-bg1", sofia), ("s-bg2", plovdiv), ("s-es", madrid)]:
+        await record_place(db_conn, _place(source_id, url=url, city_id=city))
+    linked = await db_conn.fetchval("SELECT id FROM websites")
+    await db_conn.execute("UPDATE websites SET phorge_task_id = 7 WHERE id = $1", linked)
+    _with_rules(monkeypatch, split_by_country=frozenset({"sothebys-test.com"}))
+
+    await rebuild_websites(db_conn)
+
+    websites = await _websites(db_conn)
+    assert websites[0] == (linked, url, "sothebys-test.com|BG", "pending", 7)
+    assert websites[1][2:] == ("sothebys-test.com|ES", "pending", None)
+
+
+async def test_rebuild_websites_deletes_a_duplicate_phorge_task_website_with_a_warning(
+    db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    unchanged = await _stored(
+        db_conn, "tc-www", "https://www.tecnocasa.es/", "tecnocasa.es", sofia, 9
+    )
+    await _stored(
+        db_conn, "tc-68", "https://madrid68.tecnocasa.es/", "madrid68.tecnocasa.es", sofia, 3
+    )
+    first = await _stored(db_conn, "rp-1", "https://www.redpiso.es/a", "redpiso.es/a", sofia, 4)
+    await _stored(db_conn, "rp-2", "https://www.redpiso.es/b", "redpiso.es/b", sofia, 5)
+
+    result = await rebuild_websites(db_conn)
+
+    assert (result.websites_moved, result.websites_deleted) == (1, 2)
+    assert await _websites(db_conn) == [
+        (first, "https://www.redpiso.es/", "redpiso.es", "pending", 4),
+        (unchanged, "https://www.tecnocasa.es/", "tecnocasa.es", "audited", 9),
+    ]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("T3 becomes tecnocasa.es" in w for w in warnings)
+    assert any("T5 becomes redpiso.es" in w for w in warnings)
+
+
+async def test_rebuild_websites_warns_when_a_phorge_task_website_loses_its_places(
+    db_conn: asyncpg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await _stored(db_conn, "portal", "https://portal-test.es/", "portal-test.es", sofia, 7)
+    _with_rules(monkeypatch, excluded_domains=frozenset({"portal-test.es"}))
+
+    await rebuild_websites(db_conn)
+
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
+    assert any("T7 has no place left" in r.getMessage() for r in caplog.records)
 
 
 async def test_db_init_rebuilds_the_websites(fresh_db: asyncpg.Connection) -> None:

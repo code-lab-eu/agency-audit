@@ -318,7 +318,8 @@ the changes on a fresh branch without rewriting history on the shared one.
   derived from places: after the migrations, `db-init` and `serve` run
   `agency_audit.places.rebuild_websites`, which recomputes the place keys by the
   installed rules and PSL snapshot, deletes the websites whose key no place has
-  and creates the missing ones. The cities of
+  and creates the missing ones; a website with a Phorge task keeps its row and
+  takes the new key of its places. The cities of
   a website are the cities of its active places (view `website_cities`); its
   display name, phone and address come from its active place with the highest
   `confidence`, OSM records last (view `website_place`). Write places with

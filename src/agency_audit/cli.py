@@ -72,6 +72,7 @@ def _migrate_database() -> None:
             console.print(
                 f"[green]Rebuilt websites:[/] {rebuilt.places_rekeyed} places re-keyed, "
                 f"{rebuilt.places_deleted} places on excluded domains deleted, "
+                f"{rebuilt.websites_moved} websites with a Phorge task moved, "
                 f"{rebuilt.websites_deleted} websites deleted, "
                 f"{rebuilt.websites_created} created"
             )

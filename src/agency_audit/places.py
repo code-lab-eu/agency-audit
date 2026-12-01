@@ -15,13 +15,15 @@ active place with the highest confidence, OpenStreetMap records last (the
 ``website_place`` view).
 
 Websites are derived from places: :func:`rebuild_websites` recomputes the keys
-when the identity rules change and rebuilds the websites from the places.
+when the identity rules change and rebuilds the websites from the places,
+keeping each website's link to its Phorge scraping task.
 """
 
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+import logging
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,6 +31,8 @@ from typing import Any
 import asyncpg
 
 from agency_audit.urls import is_excluded, is_home_host, website_key, website_url
+
+logger = logging.getLogger(__name__)
 
 PLACE_SOURCES = ("overture", "osm", "google")
 """The values of ``places.source``, as its CHECK constraint allows them."""
@@ -173,6 +177,7 @@ class RebuildResult:
 
     places_rekeyed: int
     places_deleted: int
+    websites_moved: int
     websites_deleted: int
     websites_created: int
 
@@ -196,6 +201,15 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     without one, as :func:`record_place` creates them.  A website whose key
     is unchanged stays as it is.  Nothing of a deleted website is carried over:
     discovery and audits regenerate all of it.
+
+    The exception is the link to a Phorge scraping task, a person's decision
+    that nothing regenerates.  A website with a task keeps its row, and so its
+    id, which the task description links to: it takes the new key most of its
+    places have, the home page of that key as its URL, and waits for a new
+    audit.  A website without a task that holds that key gives way.  When the
+    key is taken by another website with a task, one whose key is unchanged or
+    one with a lower task id, or when no place of the website is left, the
+    website is deleted and a warning names its task.
     """
     async with conn.transaction():
         places = await conn.fetch(
@@ -210,6 +224,7 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
         excluded: list[int] = []
         rekeyed: dict[int, str] = {}
         by_key: dict[str, list[asyncpg.Record]] = defaultdict(list)
+        new_keys: dict[str | None, Counter[str]] = defaultdict(Counter)
         for place in places:
             if is_excluded(place["url"]):
                 excluded.append(place["id"])
@@ -218,6 +233,9 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
             if key != place["url_key"]:
                 rekeyed[place["id"]] = key
             by_key[key].append(place)
+            new_keys[place["url_key"]][key] += 1
+
+        moves = await _move_linked_websites(conn, by_key, new_keys)
 
         await conn.execute("DELETE FROM places WHERE id = ANY($1::int[])", excluded)
         await conn.execute(
@@ -251,9 +269,70 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     return RebuildResult(
         places_rekeyed=len(rekeyed),
         places_deleted=len(excluded),
+        websites_moved=moves,
         websites_deleted=websites_deleted,
         websites_created=len(created),
     )
+
+
+async def _move_linked_websites(
+    conn: asyncpg.Connection,
+    by_key: Mapping[str, Sequence[asyncpg.Record]],
+    new_keys: Mapping[str | None, Counter[str]],
+) -> int:
+    """Give each website with a Phorge task whose key changed the new key of its places.
+
+    *by_key* holds the places of each new key, *new_keys* the new keys of the
+    places of each old key.  Returns the number of websites moved.
+    """
+    linked = await conn.fetch(
+        "SELECT id, url, url_key, phorge_task_id FROM websites"
+        " WHERE phorge_task_id IS NOT NULL ORDER BY phorge_task_id, id"
+    )
+    held = {w["url_key"] for w in linked if w["url_key"] in by_key}
+    moves: dict[int, str] = {}
+    for website in linked:
+        if website["url_key"] in by_key:
+            continue
+        counts = new_keys.get(website["url_key"])
+        if not counts:
+            logger.warning(
+                "Website %d (%s) of Phorge task T%d has no place left and is deleted",
+                website["id"],
+                website["url"],
+                website["phorge_task_id"],
+            )
+            continue
+        key = min(counts, key=lambda k: (-counts[k], k))
+        if key in held:
+            logger.warning(
+                "Website %d (%s) of Phorge task T%d becomes %s, which has another Phorge task;"
+                " it is deleted: close the duplicate task in Phorge",
+                website["id"],
+                website["url"],
+                website["phorge_task_id"],
+                key,
+            )
+            continue
+        held.add(key)
+        moves[website["id"]] = key
+
+    await conn.execute(
+        "DELETE FROM websites WHERE url_key = ANY($1::text[]) AND phorge_task_id IS NULL",
+        list(moves.values()),
+    )
+    await conn.execute(
+        """
+        UPDATE websites w
+        SET url_key = m.url_key, url = m.url, audit_status = 'pending'
+        FROM unnest($1::int[], $2::text[], $3::text[]) AS m(id, url_key, url)
+        WHERE w.id = m.id
+        """,
+        list(moves),
+        list(moves.values()),
+        [_home_page([p["url"] for p in by_key[key]]) for key in moves.values()],
+    )
+    return len(moves)
 
 
 async def log_found(
