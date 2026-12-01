@@ -148,6 +148,24 @@ async def test_website_url_moves_from_a_branch_subdomain_to_the_home_host(
     assert await db_conn.fetchval(url, first.website_id) == "http://www.tecnocasa.es/"
 
 
+async def test_website_url_moves_to_the_home_page_of_a_schemeless_home_host_place(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    first = await record_place(
+        db_conn, _place("tc-68", url="https://madrid68.tecnocasa.es/", city_id=sofia)
+    )
+    assert first is not None
+
+    second = await record_place(db_conn, _place("tc-mad", url="tecnocasa.es/madrid", city_id=sofia))
+
+    assert second is not None and second.website_id == first.website_id
+    url = "SELECT url FROM websites WHERE id = $1"
+    assert await db_conn.fetchval(url, first.website_id) == "tecnocasa.es/"
+    place_url = "SELECT url FROM places WHERE source_id = 'tc-mad'"
+    assert await db_conn.fetchval(place_url) == "tecnocasa.es/madrid"
+
+
 async def test_split_by_country_place_is_keyed_by_the_country_of_its_city(
     db_conn: asyncpg.Connection,
 ) -> None:

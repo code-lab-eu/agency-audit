@@ -182,7 +182,12 @@ def test_clean_url_removes_only_tracking_and_fragment() -> None:
             "https://www.engelvoelkers.com/es/madrid?utm_source=x",
             "https://www.engelvoelkers.com/es/madrid",
         ),
-        ("agency.bg/x", "agency.bg/x"),
+        # A URL without a scheme is a host and a path, and stays without a scheme.
+        ("agency.bg/x?utm_source=x", "agency.bg/"),
+        ("www.redpiso.es/oficina/madrid-retiro", "www.redpiso.es/"),
+        ("agency.bg", "agency.bg"),
+        ("engelvoelkers.com/es/madrid", "engelvoelkers.com/es/madrid"),
+        ("", ""),
     ],
 )
 def test_website_url_is_the_home_page_of_the_host(url: str, address: str) -> None:
@@ -195,3 +200,5 @@ def test_is_home_host() -> None:
     assert not is_home_host("https://madrid68.tecnocasa.es/")
     assert not is_home_host("https://foo.webnode.es/")
     assert not is_home_host("")
+    assert is_home_host("tecnocasa.es/madrid")
+    assert not is_home_host("madrid68.tecnocasa.es/x")

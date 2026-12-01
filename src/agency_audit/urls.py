@@ -41,7 +41,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import tldextract
 import yaml
@@ -89,17 +89,23 @@ def website_url(url: str) -> str:
 
     The scheme and host (with ``www.`` and port) stay as discovered; the path
     becomes ``/`` (an empty one stays empty) and the query and fragment go,
-    since a place URL is often a branch page.  As
-    :func:`clean_website_url` returns them, without tracking parameters, stay:
-    a URL on a ``split_by_country`` domain (its path is the country entity,
-    e.g. ``engelvoelkers.com/es/madrid``) and a URL without a host.
+    since a place URL is often a branch page.  A URL without a scheme is read
+    as a host and a path, as :func:`website_key` reads it, and stays without
+    one: ``www.redpiso.es/oficina/madrid-retiro`` gives ``www.redpiso.es/``.
+    As :func:`clean_website_url` returns them, without tracking parameters,
+    stay: a URL on a ``split_by_country`` domain (its path is the country
+    entity, e.g. ``engelvoelkers.com/es/madrid``) and a URL without a host.
     """
     cleaned = clean_website_url(url)
-    parts = urlsplit(cleaned)
     domain = registrable_domain(url)
-    if not parts.netloc or not domain or domain in identity_rules().split_by_country:
+    if not domain or domain in identity_rules().split_by_country:
         return cleaned
-    return urlunsplit((parts.scheme, parts.netloc, "/" if parts.path else "", "", ""))
+    schemeless = not _has_scheme(cleaned)
+    parts = _split(cleaned)
+    home = "/" if parts.path else ""
+    if schemeless:
+        return parts.netloc + home
+    return urlunsplit((parts.scheme, parts.netloc, home, "", ""))
 
 
 def is_home_host(url: str) -> bool:
@@ -150,15 +156,22 @@ def _extractor() -> tldextract.TLDExtract:
     )
 
 
+def _has_scheme(url: str) -> bool:
+    return "://" in url or url.startswith("//")
+
+
+def _split(url: str) -> SplitResult:
+    """Split *url*, reading a URL without a scheme, such as ``example.com/x``, as host and path."""
+    url = url.strip()
+    return urlsplit(url if _has_scheme(url) else "//" + url)
+
+
 def _host(url: str) -> str:
     """The lowercase host of *url* without port, trailing dot and ``www.``.
 
     A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
     """
-    url = url.strip()
-    if "://" not in url and not url.startswith("//"):
-        url = "//" + url
-    host = (urlsplit(url).hostname or "").rstrip(".")
+    host = (_split(url).hostname or "").rstrip(".")
     return host.removeprefix("www.")
 
 
