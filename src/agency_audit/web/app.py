@@ -378,9 +378,9 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_data,
-                   w.audit_status, w.last_audited_at, w.created_at, wp.address, wp.phone,
-                   w.phorge_task_id, w.phorge_task_phid
+            SELECT w.id, w.url, w.url_key, coalesce(wp.name, w.label) AS label, w.score,
+                   w.audit_data, w.audit_status, w.last_audited_at, w.created_at, wp.address,
+                   wp.phone, w.phorge_task_id, w.phorge_task_phid
             FROM websites w
             LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
@@ -842,7 +842,7 @@ async def htmx_phorge_task(request: Request, website_id: int):
 
     client = phorge.conduit_client()
     try:
-        matches = await phorge.find_tasks(client, phorge.website_host(website["url"]))
+        matches = await phorge.find_tasks(client, phorge.website_name(website))
         if len(matches) > 1:
             return render(matches=[m.id for m in matches])
         if matches:

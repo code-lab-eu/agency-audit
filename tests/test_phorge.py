@@ -41,6 +41,7 @@ def _website(**overrides: Any) -> dict[str, Any]:
     website: dict[str, Any] = {
         "id": 7,
         "url": "https://www.agency.bg/?utm_source=gmb",
+        "url_key": "agency.bg",
         "label": "Agency BG",
         "score": 64,
         "audit_status": "audited",
@@ -60,8 +61,13 @@ def test_title_with_label() -> None:
     assert phorge.task_title(_website(), [SOFIA]) == "Scrape Agency BG (Sofia, Bulgaria)"
 
 
-def test_title_without_label_uses_host() -> None:
+def test_title_without_label_uses_website_name() -> None:
     assert phorge.task_title(_website(label=None), [SOFIA]) == "Scrape agency.bg (Sofia, Bulgaria)"
+
+
+def test_title_without_label_names_the_domain_not_the_branch() -> None:
+    website = _website(label=None, url="https://madrid68.tecnocasa.es/", url_key="tecnocasa.es")
+    assert phorge.task_title(website, []) == "Scrape tecnocasa.es"
 
 
 def test_title_with_several_cities_uses_largest_population() -> None:
@@ -235,8 +241,17 @@ def _search_hit(task_id: int, name: str, description: str = "") -> dict[str, Any
     }
 
 
-def test_website_host_strips_www() -> None:
-    assert phorge.website_host("https://WWW.Agency.bg/x?y=1") == "agency.bg"
+@pytest.mark.parametrize(
+    ("url_key", "name"),
+    [
+        ("tecnocasa.es", "tecnocasa.es"),
+        ("foo.webnode.es", "foo.webnode.es"),
+        ("engelvoelkers.com|ES", "engelvoelkers.com"),
+    ],
+)
+def test_website_name_is_the_key_without_country(url_key: str, name: str) -> None:
+    website = _website(url="https://madrid68.tecnocasa.es/x", url_key=url_key)
+    assert phorge.website_name(website) == name
 
 
 async def test_find_tasks_keeps_hits_mentioning_host() -> None:
