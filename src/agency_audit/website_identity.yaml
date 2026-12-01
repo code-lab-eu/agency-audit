@@ -8,9 +8,10 @@
 # tldextract upgrade (a new Public Suffix List snapshot), by themselves: run
 # `agency-audit rekey-websites` after either.
 
-# Domains that are never an agency website: portals and social networks.
+# Domains that are never an agency website: portals, social networks and Google.
 # Places with such a website are left out of discovery.
 excluded_domains:
+  - google.com
   - idealista.com
   - fotocasa.es
   - habitaclia.com

@@ -12,9 +12,7 @@ from agency_audit.urls import (
     identity_rules,
     is_excluded,
     is_home_host,
-    is_maps_only_url,
     load_identity_rules,
-    path_key,
     registrable_domain,
     website_key,
     website_url,
@@ -103,11 +101,6 @@ def test_split_by_country_domain_is_keyed_by_the_country_of_the_place() -> None:
 @pytest.mark.parametrize(
     ("first", "second"),
     [
-        ("https://maps.google.com/?cid=A", "https://maps.google.com/?cid=B"),
-        (
-            "https://www.google.com/maps/place/?q=place_id:A",
-            "https://www.google.com/maps/place/?q=place_id:B",
-        ),
         ("https://foo.wixsite.com/", "https://bar.wixsite.com/"),
         ("https://jll.es/", "https://jll.fr/"),
     ],
@@ -116,29 +109,13 @@ def test_different_websites_keep_different_keys(first: str, second: str) -> None
     assert website_key(first) != website_key(second)
 
 
-def test_placeholder_urls_of_places_without_website_keep_the_path_key() -> None:
-    url = "https://maps.google.com/?cid=123&utm_source=x"
-    assert website_key(url) == path_key(url) == "maps.google.com?cid=123"
-
-
 def test_hosts_without_registrable_domain_are_kept() -> None:
     assert website_key("http://127.0.0.1:8000/x") == "127.0.0.1"
     assert website_key("http://localhost/") == "localhost"
 
 
-def test_path_key_keeps_path_case_and_other_parameters_sorted() -> None:
-    assert path_key("https://www.era.be/fr/ERA-Chatelain/?utm_campaign=x&b=2&a=1") == (
-        "era.be/fr/ERA-Chatelain?a=1&b=2"
-    )
-    assert path_key("https://x.be/?b=2&a=1") == path_key("https://x.be/?a=1&b=2")
-
-
-def test_path_key_does_not_decode_query_segments() -> None:
-    assert path_key("https://x.be/?q=a%20b") == "x.be?q=a%20b"
-
-
-def test_path_key_survives_an_invalid_port() -> None:
-    assert path_key("https://www.x.be:abc/") == "x.be:abc"
+def test_a_url_without_host_is_its_own_key() -> None:
+    assert website_key("/contact?utm_source=gmb") == "/contact"
 
 
 @pytest.mark.parametrize(
@@ -149,6 +126,7 @@ def test_path_key_survives_an_invalid_port() -> None:
         "https://www.instagram.com/agency/",
         "https://linktr.ee/agency",
         "https://www.fotocasa.es/es/inmobiliaria-x/",
+        "https://maps.google.com/?cid=1",
     ],
 )
 def test_portals_and_social_networks_are_excluded(url: str) -> None:
@@ -157,12 +135,11 @@ def test_portals_and_social_networks_are_excluded(url: str) -> None:
 
 def test_agency_websites_are_not_excluded() -> None:
     assert not is_excluded("https://madrid68.tecnocasa.es/")
-    assert not is_excluded("https://maps.google.com/?cid=1")
 
 
 def test_shipped_identity_rules() -> None:
     rules = identity_rules()
-    assert {"idealista.com", "facebook.com", "linktr.ee"} <= rules.excluded_domains
+    assert {"idealista.com", "facebook.com", "linktr.ee", "google.com"} <= rules.excluded_domains
     assert rules.split_by_subdomain == {"webnode.es", "ueniweb.com"}
     assert rules.split_by_country == {"engelvoelkers.com"}
 
@@ -189,15 +166,7 @@ def test_clean_url_removes_only_tracking_and_fragment() -> None:
         clean_website_url("http://www.era.be/fr/era-chatelain?utm_campaign=x&lang=fr#top")
         == "http://www.era.be/fr/era-chatelain?lang=fr"
     )
-    assert clean_website_url("https://maps.google.com/?cid=123") == (
-        "https://maps.google.com/?cid=123"
-    )
-
-
-def test_is_maps_only_url() -> None:
-    assert is_maps_only_url("https://maps.google.com/?cid=ChIJoR3C94XDw0cRxbuBuURXuwo")
-    assert not is_maps_only_url("https://www.heylenvastgoed.be/")
-    assert not is_maps_only_url("https://maps.google.com/maps/place/x")
+    assert clean_website_url("https://x.be/?id=123") == "https://x.be/?id=123"
 
 
 @pytest.mark.parametrize(
@@ -213,8 +182,6 @@ def test_is_maps_only_url() -> None:
             "https://www.engelvoelkers.com/es/madrid?utm_source=x",
             "https://www.engelvoelkers.com/es/madrid",
         ),
-        # The query of a placeholder names the place.
-        ("https://maps.google.com/?cid=123", "https://maps.google.com/?cid=123"),
         ("agency.bg/x", "agency.bg/x"),
     ],
 )

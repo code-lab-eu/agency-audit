@@ -2,8 +2,7 @@
 
 The test builds a private database at migration 006, stores the website rows
 found on /country/BE, applies 007 and checks the merge.  The key the migration
-computes in SQL must equal :func:`agency_audit.urls.path_key`, the website key of
-that time, for every row.
+computes in SQL is host + path + kept query, the website key of that time.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ import asyncpg
 import pytest
 
 from agency_audit.migrations import run_migrations
-from agency_audit.urls import clean_website_url, path_key
+from agency_audit.urls import clean_website_url
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "src" / "agency_audit" / "migrations"
 MIGRATION_007 = MIGRATIONS / "007_add_website_url_key.sql"
@@ -35,15 +34,20 @@ HEYLEN_HASSELT = (
     "https://www.heylenvastgoed.be/?utm_source=organic&utm_medium=google+my+business"
     "&utm_campaign=gmb+hasselt&utm_id=google"
 )
-DISTINCT = [
-    "https://www.engelvoelkers.com/be/nl/shops/antwerpen-centrum",
-    "https://www.engelvoelkers.com",
-    "https://www.era.be/fr/era-chatelain?utm_campaign=era-chatelain-gmb&utm_source=gmb",
-    "http://www.era.be/stadsgoed",
-    "https://maps.google.com/?cid=ChIJoR3C94XDw0cRxbuBuURXuwo",
-    "https://maps.google.com/?cid=ChIJS0GbT-QgwUcRj17w7me9PI4",
-    "HTTPS://Example.BE:8443/Path/?b=2&a=1&fbclid=x#top",
-]
+#: URL -> the key migration 007 gives it.
+DISTINCT = {
+    "https://www.engelvoelkers.com/be/nl/shops/antwerpen-centrum": (
+        "engelvoelkers.com/be/nl/shops/antwerpen-centrum"
+    ),
+    "https://www.engelvoelkers.com": "engelvoelkers.com",
+    "https://www.era.be/fr/era-chatelain?utm_campaign=era-chatelain-gmb&utm_source=gmb": (
+        "era.be/fr/era-chatelain"
+    ),
+    "http://www.era.be/stadsgoed": "era.be/stadsgoed",
+    "https://www.example.be/?id=A": "example.be?id=A",
+    "https://www.example.be/?id=B": "example.be?id=B",
+    "HTTPS://Example.BE:8443/Path/?b=2&a=1&fbclid=x#top": "example.be:8443/Path?a=1&b=2",
+}
 
 
 def _with_db(dsn: str, name: str) -> str:
@@ -132,7 +136,7 @@ async def test_migration_merges_tracking_variants_and_keeps_distinct_sites(
     assert len(remaining) == len(DISTINCT) + 1
     for original, website_id in distinct_ids.items():
         row = remaining[website_id]
-        assert row["url_key"] == path_key(original), original
+        assert row["url_key"] == DISTINCT[original], original
         assert row["url"] == clean_website_url(original), original
 
 

@@ -18,8 +18,9 @@ that the existing rows follow the new rules.
   (:func:`agency_audit.urls.website_url`); of its own URL, those of the merged
   websites and those of its places, the first on the registrable domain
   itself gives it, rather than a branch subdomain.
-* Websites and places on an excluded domain (portals, social networks) are
-  deleted: they are not agency websites.
+* Websites and places on an excluded domain (portals, social networks, and
+  google.com, e.g. the ``maps.google.com/?cid=...`` URLs once stored for
+  Google places without a website) are deleted: they are not agency websites.
 * A place whose new key has no website gets one, as
   :func:`agency_audit.places.record_place` would create it, e.g. the
   ``engelvoelkers.com|DE`` branch of a website keyed ``engelvoelkers.com|ES``.

@@ -47,7 +47,7 @@ def _make_viewport() -> Rectangle:
 def _make_place(
     place_id: str = "pid1",
     name: str = "Test Agency",
-    website: str = "https://test-place-example.com",
+    website: str | None = "https://test-place-example.com",
 ) -> PlaceResult:
     """Create a PlaceResult with sensible defaults."""
     return PlaceResult(
@@ -810,11 +810,13 @@ class TestDiscoveryPipelineDB:
         self,
         fresh_db: asyncpg.Connection,
     ) -> None:
-        """A place whose website is a portal or social network is neither stored nor counted."""
+        """A place without a website or on a portal is neither stored nor counted."""
         await _seed_test_city(fresh_db, "test-excluded", population=9_999_999)
         places = [
             _make_place("pid-fb", "Facebook Agency", "https://www.facebook.com/agency"),
             _make_place("pid-agency", "Real Agency", "https://test-real-example.com"),
+            # A place without a website is no scraping candidate.
+            _make_place("pid-none", "Offline Agency", None),
         ]
         places_client = PlacesAPIClient(api_key="test")
         places_client.close = AsyncMock()
@@ -825,7 +827,7 @@ class TestDiscoveryPipelineDB:
         result = await pipeline.run_for_countries(country_codes=["BG"], max_cities_per_country=1)
 
         assert result["agencies_found"] == 1
-        assert await _website_of_place(fresh_db, "pid-fb") is None
+        assert await fresh_db.fetchval("SELECT count(*) FROM places") == 1
         assert [r["url_key"] for r in await fresh_db.fetch("SELECT url_key FROM websites")] == [
             "test-real-example.com"
         ]

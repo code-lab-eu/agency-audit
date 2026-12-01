@@ -316,8 +316,8 @@ the changes on a fresh branch without rewriting history on the shared one.
   is the home page of a place host (`agency_audit.urls.website_url`), on the
   registrable domain itself when a place is there rather than on a branch
   subdomain; a `split_by_country` domain keeps the path.  Overrides live
-  in `src/agency_audit/website_identity.yaml`: `excluded_domains` (portals and
-  social networks, never recorded), `split_by_subdomain` (hosting platforms
+  in `src/agency_audit/website_identity.yaml`: `excluded_domains` (portals,
+  social networks and google.com, never recorded), `split_by_subdomain` (hosting platforms
   missing from the PSL) and `split_by_country` (key `domain|CC` by the country
   of the place's city); a new case is a change of that file.  Existing rows
   keep their keys until `uv run agency-audit rekey-websites` recomputes them

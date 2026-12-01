@@ -12,16 +12,23 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlsplit, urlunparse
 
 import asyncpg
 import pytest
 
 from agency_audit.migrations import run_migrations
-from agency_audit.urls import path_key
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "src" / "agency_audit" / "migrations"
 MIGRATION_014 = "014_website_key_registrable_domain.py"
+
+
+def _old_key(url: str) -> str:
+    """The website key before 014, host + path + query, for the plain URLs of these tests."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").removeprefix("www.")
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{host}{parts.path.rstrip('/')}{query}"
 
 
 def _with_db(dsn: str, name: str) -> str:
@@ -78,7 +85,7 @@ async def _website(
         "INSERT INTO websites (url, url_key, label, audit_status, last_audited_at, score, "
         "phorge_task_id, phorge_task_phid) VALUES ($1, $2, $1, $3, $4, $5, $6, $7) RETURNING id",
         url,
-        path_key(url),
+        _old_key(url),
         "audited" if audited_at else "pending",
         audited_at,
         audited_days_ago or 0,
@@ -94,7 +101,7 @@ async def _place(conn: asyncpg.Connection, source_id: str, url: str, city: str) 
         "VALUES ('overture', $1, $2, $3, $1, $4) RETURNING id",
         source_id,
         url,
-        path_key(url),
+        _old_key(url),
         await _city(conn, city),
     )
     return place_id
@@ -201,8 +208,9 @@ async def test_excluded_domains_leave_websites_and_places(db_at_013: asyncpg.Con
     facebook = await _website(conn, "https://es-es.facebook.com/agency", audited_days_ago=1)
     place = await _place(conn, "fb", "https://es-es.facebook.com/agency", "madrid")
     await _found(conn, facebook, place)
-    maps_a = await _website(conn, "https://maps.google.com/?cid=A")
-    maps_b = await _website(conn, "https://maps.google.com/?cid=B")
+    # The placeholder of a Google place without a website (google.com is excluded).
+    maps = await _website(conn, "https://maps.google.com/?cid=A")
+    maps_place = await _place(conn, "maps", "https://maps.google.com/?cid=A", "madrid")
 
     await _migrate(conn)
 
@@ -210,11 +218,8 @@ async def test_excluded_domains_leave_websites_and_places(db_at_013: asyncpg.Con
     assert await conn.fetchval("SELECT count(*) FROM places WHERE id = $1", place) == 0
     log = await conn.fetchrow("SELECT website_id, place_id FROM discovery_log")
     assert (log["website_id"], log["place_id"]) == (None, None)
-    # Placeholder URLs of places without a website stay apart.
-    keys = await conn.fetch(
-        "SELECT url_key FROM websites WHERE id = ANY($1::int[]) ORDER BY id", [maps_a, maps_b]
-    )
-    assert [k["url_key"] for k in keys] == ["maps.google.com?cid=A", "maps.google.com?cid=B"]
+    assert await conn.fetchval("SELECT count(*) FROM websites WHERE id = $1", maps) == 0
+    assert await conn.fetchval("SELECT count(*) FROM places WHERE id = $1", maps_place) == 0
 
 
 async def test_two_phorge_tasks_on_merging_websites_stop_the_migration(

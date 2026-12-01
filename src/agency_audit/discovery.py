@@ -695,11 +695,12 @@ class DiscoveryPipeline:
         reported = 0
         pool = await self._get_pool()
         for place in found_places:
-            raw_url = place.website or f"https://maps.google.com/?cid={place.place_id}"
+            if not place.website:  # no website to scrape
+                continue
             record = Place(
                 source="google",
                 source_id=place.place_id,
-                url=raw_url,
+                url=place.website,
                 name=place.name,
                 address=place.formatted_address,
                 phone=place.phone,
@@ -712,7 +713,7 @@ class DiscoveryPipeline:
                 recorded = await record_place(conn, record)
                 if recorded is None:  # a portal or social network, not an agency website
                     continue
-                search_query = f"{place.name} @ {clean_website_url(raw_url)}"
+                search_query = f"{place.name} @ {clean_website_url(place.website)}"
                 await log_found(conn, record, recorded, search_query)
                 reported += 1
 
