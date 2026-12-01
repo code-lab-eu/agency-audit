@@ -65,6 +65,8 @@ def test_spelling_variants_give_one_key(variant: str) -> None:
         ("tecnocasa.es/madrid", "tecnocasa.es"),
         ("tecnocasa.es/madrid//centro", "tecnocasa.es"),
         ("//madrid68.tecnocasa.es/", "tecnocasa.es"),
+        # A URL in the query is no scheme of the URL.
+        ("agency.bg/?ref=https://x.com", "agency.bg"),
     ],
 )
 def test_key_is_the_registrable_domain(url: str, key: str) -> None:
@@ -127,6 +129,7 @@ def test_a_url_without_host_is_its_own_key() -> None:
         "https://linktr.ee/agency",
         "https://www.fotocasa.es/es/inmobiliaria-x/",
         "https://maps.google.com/?cid=1",
+        "facebook.com/sharer.php?u=https://agency.bg",
     ],
 )
 def test_portals_and_social_networks_are_excluded(url: str) -> None:
@@ -185,6 +188,7 @@ def test_clean_url_removes_only_tracking_and_fragment() -> None:
         # A URL without a scheme is a host and a path, and stays without a scheme.
         ("agency.bg/x?utm_source=x", "agency.bg/"),
         ("www.redpiso.es/oficina/madrid-retiro", "www.redpiso.es/"),
+        ("www.redpiso.es/oficina?next=https://x.com/", "www.redpiso.es/"),
         ("agency.bg", "agency.bg"),
         ("engelvoelkers.com/es/madrid", "engelvoelkers.com/es/madrid"),
         ("", ""),

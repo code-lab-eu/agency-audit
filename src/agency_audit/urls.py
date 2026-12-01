@@ -38,6 +38,7 @@ a key needs no network access.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -156,8 +157,13 @@ def _extractor() -> tldextract.TLDExtract:
     )
 
 
+# A scheme (RFC 3986) and an authority, or a network-path reference, at the
+# start of the URL: a "://" further on, in a path or query, is no scheme.
+_SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
+
+
 def _has_scheme(url: str) -> bool:
-    return "://" in url or url.startswith("//")
+    return _SCHEME.match(url) is not None
 
 
 def _split(url: str) -> SplitResult:
