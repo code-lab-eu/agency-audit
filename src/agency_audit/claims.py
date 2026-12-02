@@ -79,6 +79,10 @@ async def claim_next_city(
 ) -> asyncpg.Record | None:
     """Claim the largest pending city for discovery.
 
+    Only a city with at least ``AGENCY_AUDIT_CITY_MIN_POPULATION`` people is
+    claimed: the import takes every locality of a country, and Google
+    discovery keeps to the large cities, one Places search each.
+
     Args:
         country: ISO code; when omitted, the largest pending city of any
             country is claimed.
@@ -88,7 +92,7 @@ async def claim_next_city(
     Returns:
         The claimed row (id, country, label, slug, population and the
         ``bbox_*`` columns of its area), now ``in_progress``; ``None`` when no
-        pending city is left.
+        pending city at or above the threshold is left.
     """
     pool = await get_pool()
     return await pool.fetchrow(
@@ -99,6 +103,7 @@ async def claim_next_city(
             SELECT c.id
             FROM cities c
             WHERE c.discovery_status = 'pending'
+              AND c.population >= $3
               AND ($1::text IS NULL OR c.country = $1)
               AND ($2::int IS NULL OR c.id IN (
                   SELECT l.id
@@ -107,7 +112,7 @@ async def claim_next_city(
                   ORDER BY l.population DESC NULLS LAST, l.id
                   LIMIT $2
               ))
-            ORDER BY c.population DESC NULLS LAST, c.id
+            ORDER BY c.population DESC, c.id
             LIMIT 1
             FOR UPDATE OF c SKIP LOCKED
         )
@@ -116,6 +121,7 @@ async def claim_next_city(
         """,
         country.upper() if country else None,
         among_largest,
+        settings.city_min_population,
     )
 
 

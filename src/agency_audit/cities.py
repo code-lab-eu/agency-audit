@@ -16,8 +16,8 @@ The point-in-polygon test runs in DuckDB ``spatial``, the engine the Overture
 data is read with: PostgreSQL stores the polygons as WKB and needs no PostGIS.
 
 Every locality is imported, whatever its population; ``city_min_population``
-only selects the cities that come first in the audit order and that the
-dashboard lists.
+only selects the cities that come first in the audit order, that the dashboard
+lists and that Google discovery claims.
 """
 
 from __future__ import annotations

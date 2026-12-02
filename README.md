@@ -152,7 +152,7 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_PG_USER` | `agency_audit` | PostgreSQL user |
 | `AGENCY_AUDIT_PG_PASSWORD` | *(empty)* | PostgreSQL password |
 | `AGENCY_AUDIT_PG_DATABASE` | `agency_audit` | PostgreSQL database |
-| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `50000` | Cities of at least this population are audited first and listed on the dashboard |
+| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `50000` | Cities of at least this population are audited first, listed on the dashboard and searched by Google discovery |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
 | `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` | *(empty)* | Google Maps API key (Places), **required** for the `discover` command |
 
@@ -203,7 +203,8 @@ agency-audit import-cities --countries ES,BG --release 2026-11-18.0
 Every locality is imported, whatever its population (Spain: 8,653 localities,
 57 s to read on release 2026-11-18.0). The cities of at least
 `AGENCY_AUDIT_CITY_MIN_POPULATION` (50,000) inhabitants are audited first and
-make the city list of a country on the dashboard.
+make the city list of a country on the dashboard; Google discovery searches
+only these cities.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it, tested with DuckDB `spatial`. Overture files some administrative areas as

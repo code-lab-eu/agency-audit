@@ -47,7 +47,8 @@ class Settings(BaseSettings):
 
     # -- Cities (Overture Maps divisions) -------------------------------------
     # Every locality of a country is imported; the cities of at least this
-    # population come first in the audit order and make the dashboard city list.
+    # population come first in the audit order, make the dashboard city list
+    # and are the only ones Google discovery claims.
     city_min_population: int = 50000
     # Overture release read by `agency-audit import-cities`, e.g. "2026-11-18.0";
     # empty for the latest release of the STAC catalog.

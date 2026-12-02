@@ -344,8 +344,9 @@ the changes on a fresh branch without rewriting history on the shared one.
   `population` is NULL for most small localities, so order by it with
   `NULLS LAST`.  A place gets its city by point-in-polygon in DuckDB `spatial`
   (`assign_place_cities`); PostgreSQL has no PostGIS.  Every locality is
-  imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` only orders the audits and
-  selects the cities of the dashboard list.  Tests insert cities with
+  imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` orders the audits, selects
+  the cities of the dashboard list and limits Google discovery
+  (`claim_next_city`).  Tests insert cities with
   `tests.db_helpers.insert_city`
 - **MCP server:** Exposes 5 tools (`get_next_city`, `report_website`,
   `get_unaudited_website`, `submit_audit`, `get_stats`) for agent-driven

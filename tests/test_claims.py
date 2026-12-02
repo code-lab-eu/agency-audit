@@ -222,15 +222,23 @@ class TestClaimNextCity:
         assert (city["bbox_xmin"], city["bbox_ymin"]) == (23.2719, 42.6477)
         assert (city["bbox_xmax"], city["bbox_ymax"]) == (23.3719, 42.7477)
 
-    async def test_cities_without_population_come_last(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_cities_below_the_threshold_are_not_claimed(
+        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only cities at or above the threshold go to Google discovery."""
         await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
         await insert_city(fresh_db, "unknown")
         await insert_city(fresh_db, "small", 10)
+        await insert_city(fresh_db, "town", 40_000)
+        monkeypatch.setattr(settings, "city_min_population", 40_000)
 
         city = await claim_next_city("BG")
 
         assert city is not None
-        assert city["slug"] == "small"
+        assert city["slug"] == "town"
+        # The village and the locality without population stay pending.
+        assert await claim_next_city("BG") is None
+        assert await claim_next_city() is None
 
 
 class TestReleaseStaleClaims:
