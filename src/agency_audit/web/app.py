@@ -89,7 +89,8 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
             "SELECT COUNT(*) FROM cities WHERE discovery_status = 'in_progress'"
         )
         cities_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending'"
+            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
+            settings.city_min_population,
         )
         websites_total = await conn.fetchval("SELECT COUNT(*) FROM websites")
         websites_audited = await conn.fetchval(
@@ -145,7 +146,7 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
                 COUNT(DISTINCT CASE WHEN ci.discovery_status = 'done'
                     THEN ci.id END) AS cities_done,
                 COUNT(DISTINCT CASE WHEN ci.discovery_status = 'pending'
-                    THEN ci.id END) AS cities_pending,
+                    AND ci.population >= $1 THEN ci.id END) AS cities_pending,
                 COUNT(DISTINCT w.id) AS websites_discovered,
                 COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
                     THEN w.id END) AS websites_audited,
@@ -158,7 +159,8 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             WHERE c.active = true
             GROUP BY c.iso, c.label
             ORDER BY c.label
-            """
+            """,
+            settings.city_min_population,
         )
     return [dict(r) for r in rows]
 
@@ -462,9 +464,11 @@ async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
             FROM cities ci
             JOIN countries co ON co.iso = ci.country
             WHERE ci.discovery_status = 'pending'
-            ORDER BY ci.population DESC NULLS LAST
+              AND ci.population >= $1
+            ORDER BY ci.population DESC
             LIMIT 50
-            """
+            """,
+            settings.city_min_population,
         )
         in_progress = await conn.fetch(
             """
@@ -493,13 +497,15 @@ async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
         counts = await conn.fetchrow(
             """
             SELECT
-                SUM(CASE WHEN discovery_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN discovery_status = 'pending' AND population >= $1
+                    THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN discovery_status = 'in_progress' THEN 1 ELSE 0 END) AS in_progress,
                 SUM(CASE WHEN discovery_status = 'done' THEN 1 ELSE 0 END) AS done,
                 SUM(CASE WHEN discovery_status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
                 COUNT(*) AS total
             FROM cities
-            """
+            """,
+            settings.city_min_population,
         )
 
     return {

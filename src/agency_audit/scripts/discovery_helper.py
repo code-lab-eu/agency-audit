@@ -17,6 +17,7 @@ import sys
 
 _here = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(0, os.path.join(_here, "src"))
+from agency_audit.config import settings  # noqa: E402  (import after sys.path setup)
 from agency_audit.db import get_pool  # noqa: E402  (import after sys.path setup)
 from agency_audit.places import Place, log_found, record_place  # noqa: E402
 
@@ -129,17 +130,20 @@ async def list_pending(country_iso: str | None = None, limit: int = 5):
                 """SELECT id, label, country, population
                    FROM cities
                    WHERE discovery_status = 'pending' AND country = $1
-                   ORDER BY population DESC NULLS LAST LIMIT $2""",
+                     AND population >= $3
+                   ORDER BY population DESC LIMIT $2""",
                 country_iso,
                 limit,
+                settings.city_min_population,
             )
         else:
             rows = await conn.fetch(
                 """SELECT id, label, country, population
                    FROM cities
-                   WHERE discovery_status = 'pending'
-                   ORDER BY population DESC NULLS LAST LIMIT $1""",
+                   WHERE discovery_status = 'pending' AND population >= $2
+                   ORDER BY population DESC LIMIT $1""",
                 limit,
+                settings.city_min_population,
             )
         return [dict(r) for r in rows]
 

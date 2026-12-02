@@ -401,7 +401,11 @@ async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None
 
 
 async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> None:
-    """Stats on a pristine seed: 0 countries processed, 20 pending cities, 0 websites."""
+    """Stats on a pristine seed: 0 countries processed, 18 pending cities, 0 websites.
+
+    The seed has 20 pending cities; 2 are below ``city_min_population``, which
+    discovery never claims, so they are not pending work.
+    """
     result = await get_stats()
     assert "countries_processed" in result
     assert "cities_processed" in result
@@ -414,7 +418,7 @@ async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> Non
     assert result["countries_processed"] == 0
     assert result["cities_processed"] == 0
     assert result["cities_in_progress"] == 0
-    assert result["cities_pending"] == 20
+    assert result["cities_pending"] == 18
     assert result["websites_discovered"] == 0
     assert result["websites_audited"] == 0
     assert result["websites_pending"] == 0

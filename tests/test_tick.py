@@ -294,6 +294,27 @@ class TestDiscovery:
         assert result.city is None
         assert "All active countries are complete" in caplog.text
 
+    async def test_cities_below_the_threshold_do_not_keep_a_country_incomplete(
+        self,
+        fresh_db: asyncpg.Connection,
+        audit: AsyncMock,
+        discover: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A country with fewer than 5 cities at the threshold is complete when they are done."""
+        await _set_status(fresh_db, "BG", BG_TOP_5, "done")
+        await _add_city(fresh_db, "ES", "es-large", settings.city_min_population, "done")
+        await _add_city(fresh_db, "ES", "es-small", settings.city_min_population - 1)
+        await insert_city(fresh_db, "es-unknown", None, country="ES")
+
+        with caplog.at_level(logging.INFO, logger="agency_audit.loop.tick"):
+            result = await run_tick()
+
+        discover.assert_not_awaited()
+        assert result.city is None
+        assert "All active countries are complete" in caplog.text
+        assert "es-small" not in caplog.text
+
     async def test_failed_city_keeps_its_country_incomplete(
         self,
         fresh_db: asyncpg.Connection,

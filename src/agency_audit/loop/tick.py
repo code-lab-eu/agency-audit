@@ -206,8 +206,8 @@ async def _log_nothing_to_discover() -> None:
         CROSS JOIN LATERAL (
             SELECT label, discovery_status, population
             FROM cities
-            WHERE country = co.iso
-            ORDER BY population DESC NULLS LAST, id
+            WHERE country = co.iso AND population >= $2
+            ORDER BY population DESC, id
             LIMIT $1
         ) c
         WHERE co.active AND c.discovery_status <> 'done'
@@ -215,6 +215,7 @@ async def _log_nothing_to_discover() -> None:
         ORDER BY co.discovery_rank
         """,
         CITIES_PER_COUNTRY,
+        settings.city_min_population,
     )
     if not incomplete:
         logger.info("All active countries are complete; unlock the next country in the dashboard")

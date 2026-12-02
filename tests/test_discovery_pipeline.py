@@ -21,6 +21,7 @@ import asyncpg
 import httpx
 import pytest
 
+from agency_audit.config import settings
 from agency_audit.discovery import (
     DiscoveryPipeline,
     PlaceResult,
@@ -484,6 +485,25 @@ class TestDiscoveryPipelineDB:
                 "SELECT discovery_status FROM cities WHERE id = $1", cid
             )
             assert status == "done"
+
+    async def test_auto_discovery_skips_a_country_with_only_small_pending_cities(
+        self,
+        fresh_db: asyncpg.Connection,
+    ) -> None:
+        """A country whose pending cities are all below the threshold has no discovery work."""
+        await _seed_test_city(
+            fresh_db, "test-small-ro", country="RO", population=settings.city_min_population - 1
+        )
+
+        places_client = PlacesAPIClient(api_key="test")
+        places_client.close = AsyncMock()
+
+        pipeline = DiscoveryPipeline(places_client=places_client)
+        pipeline.search_tiled = AsyncMock(return_value=[])
+        result = await pipeline.run_for_countries(country_codes=None, max_cities_per_country=1)
+
+        assert "RO" not in result["results"]
+        assert "BG" in result["results"]
 
     # ── Places API unavailable ────────────────────────────────────────
 

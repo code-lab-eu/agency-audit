@@ -346,7 +346,8 @@ the changes on a fresh branch without rewriting history on the shared one.
   (`assign_place_cities`); PostgreSQL has no PostGIS.  Every locality is
   imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` orders the audits, selects
   the cities of the dashboard list and limits Google discovery
-  (`claim_next_city`).  Tests insert cities with
+  (`claim_next_city`); every query of pending discovery work (queue, pending
+  counts, `list-pending`, the tick log) uses the same floor.  Tests insert cities with
   `tests.db_helpers.insert_city`
 - **MCP server:** Exposes 5 tools (`get_next_city`, `report_website`,
   `get_unaudited_website`, `submit_audit`, `get_stats`) for agent-driven

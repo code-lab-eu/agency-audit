@@ -204,7 +204,8 @@ Every locality is imported, whatever its population (Spain: 8,653 localities,
 57 s to read on release 2026-11-18.0). The cities of at least
 `AGENCY_AUDIT_CITY_MIN_POPULATION` (50,000) inhabitants are audited first and
 make the city list of a country on the dashboard; Google discovery searches
-only these cities.
+only these cities, and the discovery queue, the pending counts of the dashboard
+and `get_stats` count only these.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it, tested with DuckDB `spatial`. Overture files some administrative areas as
@@ -275,10 +276,11 @@ audited:
 2. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
    of the active countries, lowest `discovery_rank` first.
 3. When no pending audit is left, discover one city: the largest pending city
-   among the 5 largest cities of the lowest-ranked active country that has
-   one. A failed city waits for the rediscover button of the dashboard. When
-   all 5 largest cities of every active country are discovered, the run logs
-   that the next country can be unlocked.
+   of at least `AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants among the 5
+   largest cities of the lowest-ranked active country that has one. A failed
+   city waits for the rediscover button of the dashboard. When those of the 5
+   largest cities of every active country are discovered, the run logs that
+   the next country can be unlocked.
 4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 ```bash

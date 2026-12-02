@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from agency_audit.config import settings
 from agency_audit.db import get_pool
 
 if TYPE_CHECKING:
@@ -223,7 +224,8 @@ async def get_progress() -> dict[str, Any]:
             "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done'"
         )
         cities_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending'"
+            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
+            settings.city_min_population,
         )
 
         # Website stats

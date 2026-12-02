@@ -619,7 +619,9 @@ class DiscoveryPipeline:
             countries = country_codes
         else:
             rows = await pool.fetch(
-                "SELECT DISTINCT country FROM cities WHERE discovery_status = 'pending'"
+                "SELECT DISTINCT country FROM cities"
+                " WHERE discovery_status = 'pending' AND population >= $1",
+                settings.city_min_population,
             )
             countries = [r["country"] for r in rows]
 
