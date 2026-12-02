@@ -1,0 +1,104 @@
+---
+name: plan-phorge-tasks
+description: >-
+  Decompose a body of work on the agency-audit project into Phorge tasks: a plan
+  file with one self-contained section per task, then one Phorge task per
+  section. Use whenever turning a goal into tracked work: features, refactors,
+  bug-fix batches, test-coverage drives, cleanup, ops, or documentation.
+---
+
+# Plan Phorge tasks for agency-audit
+
+## What you are producing
+
+A **task plan**: one markdown file that enumerates the work as discrete, fully
+specified tasks, one `## [task]` section each. Each section becomes **exactly one
+Phorge task**, its body copied verbatim into the task description. You do the
+decomposition here; the plan is finished work, not raw material for further
+splitting.
+
+Save it to `docs/prompts/<slug>.md`, where `<slug>` is a short kebab-case name for
+the work (e.g. `docs/prompts/remove-bbox-fallback.md`), with the plan title as the
+top-level `# heading`. Keep the file to the plan itself.
+
+Read `AGENTS.md` first. It is the source of truth for commands, layout, the merge
+gate, how tasks are filed ("Contribution workflow": project, repository field,
+priority, subtasks, "Blocked by") and what may happen to stored data ("Data is
+disposable"). Every task you write follows both sections.
+
+## Each task stands alone
+
+The implementer picks up one task cold: it sees that task's description and the
+repository, not the other sections of the plan. So each section carries:
+
+- the facts it rests on: measurements, file locations, current behaviour, each
+  verified in the code or measured, with estimates marked as such;
+- the change, with concrete locations (`file.py:lines`, a migration, a route);
+- a testable **Done when** ("a test asserts …"). A task that no single focused
+  test can prove is too big: split it.
+
+Verify every prerequisite a task relies on ("already on master") before writing
+the task as unblocked: a symbol or file existing is not proof the change landed.
+
+## How to write the plan
+
+1. **A parent task** when the work spans several tasks: the goal, why, the
+   decisions taken, the list of sub-tasks with their priority, and "Done when: all
+   sub-tasks are closed".
+2. **One `## [task]` section per unit of work**, in the format below. Give each its
+   priority. Split to the granularity at which tasks should land; leave no seams
+   for someone else to find.
+3. **Order the sections** so blockers and the highest priority come first; describe
+   genuinely independent tasks as independent.
+
+## Creating the tasks
+
+When the developer approves the plan, create the tasks with the Phorge (conduit)
+tools: the parent first, then one task per section with its priority, as a
+subtask of the parent. Replace the task titles in "Part of" and "Blocked by" with
+the T numbers as they are created.
+
+## Output format
+
+```markdown
+# <Plan title>
+
+Priority: High
+
+## [task] <first task title>
+
+Priority: High
+
+Part of <parent title>.
+
+<Facts: what the code does today, measurements, locations.>
+
+**Change**
+
+- …
+
+**Done when**
+
+- A test asserts …
+
+## [task] <second task title>
+
+Priority: Normal
+
+**Blocked by**
+
+- <first task title>.
+
+Part of <parent title>.
+
+…
+```
+
+## Checklist before you submit
+
+- [ ] Saved to `docs/prompts/<slug>.md` with the plan title as the `# heading`.
+- [ ] One `## [task]` section per Phorge task, no seams left to split.
+- [ ] Each section stands alone: facts, change with locations, a single-test **Done when**.
+- [ ] Each section has a priority; dependencies are listed under **Blocked by**.
+- [ ] Every "already on master" prerequisite has been verified.
+- [ ] No task asks to keep, archive or migrate stored data beyond what "Data is disposable" allows.

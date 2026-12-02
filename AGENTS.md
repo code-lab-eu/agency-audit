@@ -259,10 +259,11 @@ agency-audit/
 
 ## Contribution workflow
 
-Give every GitHub issue one label `priority:high`, `priority:normal` or
-`priority:low`; the body has no priority line. When an issue is split, link
-the parts as sub-issues of the parent and record each dependency as a GitHub
-`blocked by` link.
+Work is tracked as Phorge tasks in the agency-audit project, with the repository
+field `code-lab-eu/agency-audit`. Set the task's priority (High, Normal or Low);
+the description has no priority line. When a task is split, make the parts
+subtasks of the parent, start each part with "Part of T<parent>", and list each
+dependency under a "**Blocked by**" heading.
 
 Multiple agents work in parallel, so every branch must start from — and stay
 current with — the latest remote `master`. Stale branches are the main source of
