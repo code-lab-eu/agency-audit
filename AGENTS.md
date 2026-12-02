@@ -334,9 +334,11 @@ the changes on a fresh branch without rewriting history on the shared one.
   `agency_audit.places.rebuild_websites` recomputes the place keys by the
   stored overrides and the installed PSL snapshot, deletes the websites whose
   key no place has and creates the missing ones; a website with a Phorge task
-  keeps its row and takes the new key of its places.  A change of the overrides
-  (`add_identity_override`, `remove_identity_override`) runs it in the same
-  transaction, and `db-init` and `serve` run it after the migrations, for a
+  keeps its row and takes the new key of its places; when it cannot, it is
+  deleted and `RebuildResult.phorge_tasks_lost` names its task, which `/identity`
+  shows as a warning.  A change of the overrides (`add_identity_override`, which
+  stores an eTLD+1 only, and `remove_identity_override`) runs it in the same
+  transaction, unless the change is a no-op, and `db-init` and `serve` run it after the migrations, for a
   `tldextract` upgrade. The cities of
   a website are the cities of its active places (view `website_cities`); its
   display name, phone and address come from its active place with the highest

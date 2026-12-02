@@ -44,7 +44,7 @@ from agency_audit.urls import (
     is_excluded,
     is_home_host,
     load_identity_rules,
-    registrable_domain,
+    override_domain,
     website_key,
     website_url,
 )
@@ -193,13 +193,19 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
 
 @dataclass(frozen=True)
 class RebuildResult:
-    """The rows :func:`rebuild_websites` changed."""
+    """The rows :func:`rebuild_websites` changed.
+
+    *phorge_tasks_lost* holds the ids of the Phorge tasks whose website was
+    deleted, counted in *websites_deleted*: the task links to a website that is
+    gone, so a person has to close or relink it.
+    """
 
     places_rekeyed: int
     places_deleted: int
     websites_moved: int
     websites_deleted: int
     websites_created: int
+    phorge_tasks_lost: tuple[int, ...] = ()
 
 
 def _home_page(urls: Sequence[str], rules: IdentityRules) -> str:
@@ -234,7 +240,8 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     audit.  A website without a task that holds that key gives way.  When the
     key is taken by another website with a task, one whose key is unchanged or
     one with a lower task id, or when no place of the website is left, the
-    website is deleted and a warning names its task.
+    website is deleted, a warning names its task and the result lists it
+    (:attr:`RebuildResult.phorge_tasks_lost`).
     """
     async with conn.transaction():
         await _lock_identity_overrides(conn)
@@ -262,7 +269,7 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
             by_key[key].append(place)
             new_keys[place["url_key"]][key] += 1
 
-        moves = await _move_linked_websites(conn, by_key, new_keys, rules)
+        moves, tasks_lost = await _move_linked_websites(conn, by_key, new_keys, rules)
 
         await conn.execute("DELETE FROM places WHERE id = ANY($1::int[])", excluded)
         await conn.execute(
@@ -299,6 +306,7 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
         websites_moved=moves,
         websites_deleted=websites_deleted,
         websites_created=len(created),
+        phorge_tasks_lost=tasks_lost,
     )
 
 
@@ -307,11 +315,12 @@ async def _move_linked_websites(
     by_key: Mapping[str, Sequence[asyncpg.Record]],
     new_keys: Mapping[str | None, Counter[str]],
     rules: IdentityRules,
-) -> int:
+) -> tuple[int, tuple[int, ...]]:
     """Give each website with a Phorge task whose key changed the new key of its places.
 
     *by_key* holds the places of each new key, *new_keys* the new keys of the
-    places of each old key.  Returns the number of websites moved.
+    places of each old key.  Returns the number of websites moved and the ids
+    of the tasks whose website is left to be deleted.
     """
     linked = await conn.fetch(
         "SELECT id, url, url_key, phorge_task_id FROM websites"
@@ -319,6 +328,7 @@ async def _move_linked_websites(
     )
     held = {w["url_key"] for w in linked if w["url_key"] in by_key}
     moves: dict[int, str] = {}
+    lost: list[int] = []
     for website in linked:
         if website["url_key"] in by_key:
             continue
@@ -330,6 +340,7 @@ async def _move_linked_websites(
                 website["url"],
                 website["phorge_task_id"],
             )
+            lost.append(website["phorge_task_id"])
             continue
         key = min(counts, key=lambda k: (-counts[k], k))
         if key in held:
@@ -341,6 +352,7 @@ async def _move_linked_websites(
                 website["phorge_task_id"],
                 key,
             )
+            lost.append(website["phorge_task_id"])
             continue
         held.add(key)
         moves[website["id"]] = key
@@ -360,7 +372,7 @@ async def _move_linked_websites(
         list(moves.values()),
         [_home_page([p["url"] for p in by_key[key]], rules) for key in moves.values()],
     )
-    return len(moves)
+    return len(moves), tuple(lost)
 
 
 def _check_rule(rule: str) -> None:
@@ -370,32 +382,34 @@ def _check_rule(rule: str) -> None:
 
 async def add_identity_override(
     conn: asyncpg.Connection, rule: str, domain: str
-) -> tuple[str, RebuildResult]:
+) -> tuple[str, RebuildResult | None]:
     """Add *domain* to the identity override *rule* and rebuild the websites.
 
     *domain* may be a host or a URL: its registrable domain is stored, the one
     the rules match, e.g. ``https://www.sothebysrealty.com/es`` gives
-    ``sothebysrealty.com``.  A domain already listed changes nothing.
+    ``sothebysrealty.com`` (:func:`agency_audit.urls.override_domain`).
 
     Returns:
-        The domain stored and what :func:`rebuild_websites` changed.
+        The domain stored and what :func:`rebuild_websites` changed, or
+        ``None`` when the domain was already listed: nothing changed and the
+        websites were not rebuilt.
 
     Raises:
         ValueError: *rule* is not one of :data:`agency_audit.urls.OVERRIDE_RULES`,
-            or *domain* has no host.
+            or *domain* has no registrable domain.
     """
     _check_rule(rule)
-    stored = registrable_domain(domain)
-    if not stored:
-        raise ValueError(f"not a domain: {domain!r}")
+    stored = override_domain(domain)
     async with conn.transaction():
         await _lock_identity_overrides(conn)
-        await conn.execute(
+        status = await conn.execute(
             "INSERT INTO website_identity_overrides (rule, domain) VALUES ($1, $2)"
             " ON CONFLICT DO NOTHING",
             rule,
             stored,
         )
+        if status == "INSERT 0 0":
+            return stored, None
         rebuilt = await rebuild_websites(conn)
     logger.info("Identity override added: %s %s; %s", rule, stored, rebuilt)
     return stored, rebuilt
@@ -403,22 +417,29 @@ async def add_identity_override(
 
 async def remove_identity_override(
     conn: asyncpg.Connection, rule: str, domain: str
-) -> RebuildResult:
+) -> RebuildResult | None:
     """Remove *domain* from the identity override *rule* and rebuild the websites.
 
-    *domain* is the domain as stored; one not listed changes nothing.
+    *domain* is the domain as stored, in any case.
+
+    Returns:
+        What :func:`rebuild_websites` changed, or ``None`` when the domain was
+        not listed: nothing changed and the websites were not rebuilt.
 
     Raises:
         ValueError: *rule* is not one of :data:`agency_audit.urls.OVERRIDE_RULES`.
     """
     _check_rule(rule)
+    domain = domain.strip().lower()
     async with conn.transaction():
         await _lock_identity_overrides(conn)
-        await conn.execute(
+        status = await conn.execute(
             "DELETE FROM website_identity_overrides WHERE rule = $1 AND domain = $2",
             rule,
             domain,
         )
+        if status == "DELETE 0":
+            return None
         rebuilt = await rebuild_websites(conn)
     logger.info("Identity override removed: %s %s; %s", rule, domain, rebuilt)
     return rebuilt

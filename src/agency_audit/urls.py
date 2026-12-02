@@ -193,6 +193,30 @@ def registrable_domain(url: str) -> str:
     return _extractor()(host).top_domain_under_public_suffix or host
 
 
+# Labels of letters, digits and hyphens, at least two: no space, quote or slash.
+_DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+
+
+def override_domain(url: str) -> str:
+    """Return the registrable domain of *url* as an identity override stores it.
+
+    Unlike :func:`registrable_domain`, a host without a registrable domain is
+    refused: an override on it would match no place.  Examples: a domain
+    without its TLD (``sothebysrealty``), a public suffix itself
+    (``wixsite.com``) or an IP address.
+
+    Raises:
+        ValueError: *url* has no host, or its host has no registrable domain.
+    """
+    host = _host(url)
+    if not host:
+        raise ValueError(f"not a domain: {url!r}")
+    domain: str = _extractor()(host).top_domain_under_public_suffix
+    if not domain or not _DOMAIN.fullmatch(domain):
+        raise ValueError(f"not a registrable domain: {url!r}")
+    return domain
+
+
 def website_key(url: str, country: str | None = None, *, rules: IdentityRules) -> str:
     """Return the identity of the website at *url*, for a place in *country*, by *rules*.
 

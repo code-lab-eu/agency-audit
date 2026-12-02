@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -561,6 +562,14 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
     )
 
 
+def _phorge_tasks_lost(rebuilt: RebuildResult) -> list[str]:
+    """One warning per Phorge task whose website the rebuild deleted."""
+    return [
+        f"Website of T{task} deleted: close or relink the task in Phorge."
+        for task in rebuilt.phorge_tasks_lost
+    ]
+
+
 # --- Routes --------------------------------------------------------------------
 
 
@@ -927,8 +936,15 @@ async def htmx_phorge_task(request: Request, website_id: int):
 
 
 async def _render_identity_overrides(
-    request: Request, message: str | None = None, error: str | None = None
+    request: Request,
+    message: str | None = None,
+    error: str | None = None,
+    *,
+    notice: str | None = None,
+    warnings: Sequence[str] = (),
 ) -> HTMLResponse:
+    """Re-render the overrides with a *message* of success, an *error*, a
+    *notice* that nothing changed, and *warnings* of deleted Phorge task websites."""
     pool = await get_pool()
     return templates.TemplateResponse(
         request,
@@ -938,6 +954,8 @@ async def _render_identity_overrides(
             "rule_text": OVERRIDE_RULE_TEXT,
             "message": message,
             "error": error,
+            "notice": notice,
+            "warnings": warnings,
         },
     )
 
@@ -953,8 +971,14 @@ async def htmx_add_identity_override(
             stored, rebuilt = await add_identity_override(conn, rule, domain)
     except ValueError as exc:
         return await _render_identity_overrides(request, error=str(exc))
+    if rebuilt is None:
+        return await _render_identity_overrides(
+            request, notice=f"{stored} is already listed in {rule}: nothing changed."
+        )
     return await _render_identity_overrides(
-        request, message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}"
+        request,
+        message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}",
+        warnings=_phorge_tasks_lost(rebuilt),
     )
 
 
@@ -969,8 +993,14 @@ async def htmx_remove_identity_override(
             rebuilt = await remove_identity_override(conn, rule, domain)
     except ValueError as exc:
         return await _render_identity_overrides(request, error=str(exc))
+    if rebuilt is None:
+        return await _render_identity_overrides(
+            request, notice=f"{domain} is not listed in {rule}: nothing changed."
+        )
     return await _render_identity_overrides(
-        request, message=f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}"
+        request,
+        message=f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}",
+        warnings=_phorge_tasks_lost(rebuilt),
     )
 
 

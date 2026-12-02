@@ -449,6 +449,7 @@ async def test_rebuild_websites_deletes_a_duplicate_phorge_task_website_with_a_w
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any("T3 becomes tecnocasa.es" in w for w in warnings)
     assert any("T5 becomes redpiso.es" in w for w in warnings)
+    assert result.phorge_tasks_lost == (3, 5)
 
 
 async def test_rebuild_websites_warns_when_a_phorge_task_website_loses_its_places(
@@ -458,10 +459,11 @@ async def test_rebuild_websites_warns_when_a_phorge_task_website_loses_its_place
     await _stored(db_conn, "portal", "https://portal-test.es/", "portal-test.es", sofia, 7)
     await _override(db_conn, "excluded_domains", "portal-test.es")
 
-    await rebuild_websites(db_conn)
+    result = await rebuild_websites(db_conn)
 
     assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
     assert any("T7 has no place left" in r.getMessage() for r in caplog.records)
+    assert result.phorge_tasks_lost == (7,)
 
 
 # --- identity overrides ----------------------------------------------------------
@@ -542,18 +544,25 @@ async def test_adding_an_excluded_domain_deletes_its_places_and_websites(
     assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
 
 
-async def test_adding_a_listed_domain_or_removing_an_unlisted_one_changes_nothing(
+async def test_adding_a_listed_domain_or_removing_an_unlisted_one_skips_the_rebuild(
     db_conn: asyncpg.Connection,
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
     await record_place(db_conn, _place("a", url="https://agency-test.es/", city_id=sofia))
     before = await _overrides(db_conn, "split_by_subdomain")
 
-    _, added = await add_identity_override(db_conn, "split_by_subdomain", "webnode.es")
+    stored, added = await add_identity_override(db_conn, "split_by_subdomain", "webnode.es")
     removed = await remove_identity_override(db_conn, "split_by_subdomain", "unlisted-test.es")
 
-    assert added == removed == RebuildResult(0, 0, 0, 0, 0)
+    assert (stored, added, removed) == ("webnode.es", None, None)
     assert await _overrides(db_conn, "split_by_subdomain") == before
+
+
+async def test_removing_an_override_ignores_case_and_spaces(db_conn: asyncpg.Connection) -> None:
+    rebuilt = await remove_identity_override(db_conn, "split_by_subdomain", " WebNode.ES ")
+
+    assert rebuilt == RebuildResult(0, 0, 0, 0, 0)
+    assert "webnode.es" not in await _overrides(db_conn, "split_by_subdomain")
 
 
 async def test_identity_override_rejects_an_unknown_rule_or_an_empty_domain(
@@ -566,6 +575,10 @@ async def test_identity_override_rejects_an_unknown_rule_or_an_empty_domain(
         await remove_identity_override(db_conn, "split_by_city", "agency-test.es")
     with pytest.raises(ValueError, match="not a domain"):
         await add_identity_override(db_conn, "excluded_domains", "  ")
+    # A domain without its TLD, not a host, and a public suffix match no place.
+    for domain in ("sothebysrealty", "Sotheby's Realty", "wixsite.com"):
+        with pytest.raises(ValueError, match="not a registrable domain"):
+            await add_identity_override(db_conn, "split_by_subdomain", domain)
     assert await db_conn.fetchval("SELECT count(*) FROM website_identity_overrides") == before
 
 

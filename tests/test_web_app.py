@@ -1579,10 +1579,73 @@ async def test_removing_an_override_on_the_dashboard(
     )
 
 
+def test_the_add_form_asks_for_confirmation(client: TestClient) -> None:
+    response = client.get("/identity")
+
+    assert 'hx-confirm="Add this domain? The websites are rebuilt;' in response.text
+
+
+async def test_excluding_the_domain_of_a_phorge_task_website_warns_of_the_task(
+    client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    await record_place(
+        fresh_db,
+        Place("overture", "portal", "https://www.portal-test.es/x", city_id=sofia_city_id),
+    )
+    await fresh_db.execute("UPDATE websites SET phorge_task_id = 7")
+
+    response = client.post(
+        "/htmx/identity/add", data={"rule": "excluded_domains", "domain": "portal-test.es"}
+    )
+
+    assert response.status_code == 200
+    assert "Added portal-test.es to excluded_domains" in response.text
+    assert "alert-warning" in response.text
+    assert "Website of T7 deleted: close or relink the task in Phorge." in response.text
+    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "notice"),
+    [
+        (
+            "/htmx/identity/add",
+            {"rule": "split_by_subdomain", "domain": "https://www.webnode.es/"},
+            "webnode.es is already listed in split_by_subdomain: nothing changed.",
+        ),
+        (
+            "/htmx/identity/remove",
+            {"rule": "split_by_country", "domain": "unlisted-test.es"},
+            "unlisted-test.es is not listed in split_by_country: nothing changed.",
+        ),
+    ],
+)
+async def test_an_override_change_that_changes_nothing_says_so(
+    client: TestClient,
+    fresh_db: asyncpg.Connection,
+    path: str,
+    data: dict[str, str],
+    notice: str,
+) -> None:
+    before = await fresh_db.fetch("SELECT rule, domain FROM website_identity_overrides")
+
+    response = client.post(path, data=data)
+
+    assert response.status_code == 200
+    assert notice in response.text
+    assert "alert-success" not in response.text
+    assert await fresh_db.fetch("SELECT rule, domain FROM website_identity_overrides") == before
+
+
 @pytest.mark.parametrize(
     ("path", "data", "error"),
     [
         ("/htmx/identity/add", {"rule": "excluded_domains", "domain": " "}, "not a domain"),
+        (
+            "/htmx/identity/add",
+            {"rule": "split_by_subdomain", "domain": "wixsite.com"},
+            "not a registrable domain",
+        ),
         ("/htmx/identity/add", {"rule": "split_by_city", "domain": "x.es"}, "unknown identity"),
         ("/htmx/identity/remove", {"rule": "split_by_city", "domain": "x.es"}, "unknown identity"),
     ],

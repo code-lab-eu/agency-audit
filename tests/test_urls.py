@@ -12,6 +12,7 @@ from agency_audit.urls import (
     is_excluded,
     is_home_host,
     load_identity_rules,
+    override_domain,
     registrable_domain,
     website_key,
     website_url,
@@ -133,6 +134,35 @@ def test_different_websites_keep_different_keys(first: str, second: str) -> None
 def test_hosts_without_registrable_domain_are_kept() -> None:
     assert website_key("http://127.0.0.1:8000/x", rules=RULES) == "127.0.0.1"
     assert website_key("http://localhost/", rules=RULES) == "localhost"
+
+
+@pytest.mark.parametrize(
+    ("url", "domain"),
+    [
+        ("https://www.SothebysRealty.com/es/madrid", "sothebysrealty.com"),
+        ("webnode.es", "webnode.es"),
+        ("foo.wixsite.com", "foo.wixsite.com"),
+    ],
+)
+def test_override_domain_is_the_registrable_domain(url: str, domain: str) -> None:
+    assert override_domain(url) == domain
+
+
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        ("  ", "not a domain"),
+        ("sothebysrealty", "not a registrable domain"),
+        ("Sotheby's Realty", "not a registrable domain"),
+        ("x y.com", "not a registrable domain"),
+        ("wixsite.com", "not a registrable domain"),
+        ("http://127.0.0.1/", "not a registrable domain"),
+        ("localhost", "not a registrable domain"),
+    ],
+)
+def test_override_domain_refuses_a_host_without_registrable_domain(url: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        override_domain(url)
 
 
 def test_a_url_without_host_is_its_own_key() -> None:
