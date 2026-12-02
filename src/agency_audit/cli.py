@@ -123,11 +123,11 @@ def import_cities_cmd(
     Wikidata id; its places then get their city by their coordinates, and the
     websites are rebuilt, since a website key can depend on the country.
     """
-    from agency_audit.cities import import_cities, latest_release
+    from agency_audit.cities import check_release, import_cities, latest_release
     from agency_audit.places import rebuild_websites
 
     async def _run():
-        chosen = release or settings.overture_release or await latest_release()
+        chosen = check_release(release or settings.overture_release or await latest_release())
         conn = await asyncpg.connect(dsn=settings.dsn)
         try:
             if countries:

@@ -43,6 +43,9 @@ OVERTURE_REGION = "us-west-2"
 STAC_CATALOG_URL = "https://stac.overturemaps.org/catalog.json"
 """The catalog of the Overture releases; ``latest`` names the newest one."""
 
+RELEASE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}\.\d+")
+"""The form of an Overture release name, e.g. ``2026-11-18.0``."""
+
 
 @dataclass(frozen=True)
 class Locality:
@@ -98,15 +101,32 @@ def connect_duckdb() -> duckdb.DuckDBPyConnection:
     return con
 
 
+def check_release(release: str) -> str:
+    """Return *release* if it is an Overture release name, e.g. ``2026-11-18.0``.
+
+    The release goes into the paths that DuckDB reads, so anything else, such
+    as a quote, is refused.
+
+    Raises:
+        ValueError: *release* is not of the form ``YYYY-MM-DD.N``.
+    """
+    if not RELEASE_PATTERN.fullmatch(release):
+        raise ValueError(f"Not an Overture release name (YYYY-MM-DD.N): {release!r}")
+    return release
+
+
 async def latest_release(client: httpx.AsyncClient | None = None) -> str:
-    """The newest Overture release, e.g. ``2026-11-18.0``, by the STAC catalog."""
+    """The newest Overture release, e.g. ``2026-11-18.0``, by the STAC catalog.
+
+    Raises:
+        ValueError: The catalog names a release of another form.
+    """
     if client is None:
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as own_client:
             return await latest_release(own_client)
     response = await client.get(STAC_CATALOG_URL)
     response.raise_for_status()
-    release: str = response.json()["latest"]
-    return release
+    return check_release(str(response.json()["latest"]))
 
 
 def fetch_localities(country: str, release: str, releases: str | None = None) -> list[Locality]:
@@ -119,7 +139,11 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
         country: ISO code, e.g. ``ES``.
         release: The release, e.g. ``2026-11-18.0``.
         releases: The directory of the releases; :data:`OVERTURE_RELEASES` by default.
+
+    Raises:
+        ValueError: *release* is not an Overture release name (:func:`check_release`).
     """
+    check_release(release)
     divisions = f"{releases or OVERTURE_RELEASES}/{release}/theme=divisions"
     con = connect_duckdb()
     try:

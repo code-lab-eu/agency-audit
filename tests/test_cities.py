@@ -19,6 +19,7 @@ from agency_audit.cities import (
     Locality,
     StoredCities,
     assign_place_cities,
+    check_release,
     connect_duckdb,
     fetch_localities,
     import_cities,
@@ -222,6 +223,33 @@ async def test_latest_release_reads_the_stac_catalog() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         assert await latest_release(client) == "2026-12-16.0"
+
+
+async def test_latest_release_refuses_a_release_of_another_form() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"latest": "2026-12-16.0/x', 'y"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError, match="Not an Overture release name"):
+            await latest_release(client)
+
+
+@pytest.mark.parametrize("release", ["2026-11-18.0", "2026-11-18.12"])
+def test_check_release_accepts_a_release_name(release: str) -> None:
+    assert check_release(release) == release
+
+
+@pytest.mark.parametrize(
+    "release", ["", "latest", "2026-11-18", "2026-11-18.0'", "../2026-11-18.0", "2026-11-18.0/x"]
+)
+def test_check_release_refuses_anything_else(release: str) -> None:
+    with pytest.raises(ValueError, match="Not an Overture release name"):
+        check_release(release)
+
+
+def test_fetch_localities_refuses_a_release_with_a_quote(releases: str) -> None:
+    with pytest.raises(ValueError, match="Not an Overture release name"):
+        fetch_localities("ES", "2026-11-18.0' --", releases)
 
 
 # ---------------------------------------------------------------------------
@@ -433,3 +461,15 @@ async def test_import_cities_command(
     assert "Cities from Overture" in result.output
     rows = await fresh_db.fetch("SELECT slug FROM cities WHERE country = 'ES' ORDER BY slug")
     assert [r["slug"] for r in rows] == ["aranjuez", "getafe", "madrid", "pinto"]
+
+
+async def test_import_cities_command_refuses_a_malformed_release(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    result = await asyncio.to_thread(
+        CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", "x'y"]
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert await fresh_db.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
