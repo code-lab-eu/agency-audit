@@ -53,8 +53,8 @@ to scrape that website. Every change keeps it on the same website.
 - A task is NOT complete until the corresponding pull request has been created
   and all required CI checks pass. Work committed to a branch with no PR is
   lost work — it will never be reviewed or merged.
-- Exception: in a session with the developer, a trivial change gets no pull
-  request. Commit it on a branch; the developer merges it into master.
+- Exception: in a session with the developer, a trivial change gets no branch
+  and no pull request: commit it on `master`; the developer pushes it.
 - Open the PR with `scripts/open-pr.sh --title "..." --body "..."`: it merges
   `origin/master`, runs `scripts/qa.sh`, pushes, runs `gh pr create` and waits
   for the CI checks.
