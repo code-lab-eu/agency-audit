@@ -1,0 +1,76 @@
+<div id="identity-overrides">
+    {% if message %}
+    <div class="alert alert-success" role="status">{{ message }}</div>
+    {% endif %}
+    {% if error %}
+    <div class="alert alert-danger" role="alert">{{ error }}</div>
+    {% endif %}
+    {% if notice %}
+    <div class="alert alert-info" role="status">{{ notice }}</div>
+    {% endif %}
+    {% for warning in warnings %}
+    <div class="alert alert-warning" role="alert">{{ warning }}</div>
+    {% endfor %}
+
+    <div class="card mb-4">
+        <div class="card-body">
+            <form class="row g-2 align-items-center"
+                  hx-post="/htmx/identity/add"
+                  hx-target="#identity-overrides"
+                  hx-swap="outerHTML"
+                  hx-confirm="Add this domain? The websites are rebuilt; an excluded domain loses its places, websites and audits."
+                  hx-disabled-elt="find button">
+                <div class="col-md-3">
+                    <select class="form-select" name="rule" aria-label="Override">
+                        {% for rule, text in rule_text.items() %}
+                        <option value="{{ rule }}">{{ text[0] }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-5">
+                    <input class="form-control" name="domain" required
+                           placeholder="Domain or URL, e.g. sothebysrealty.com" aria-label="Domain">
+                </div>
+                <div class="col-md-2">
+                    <button class="btn btn-primary" type="submit">
+                        Add
+                        <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        {% for rule, domains in overrides.items() %}
+        {% set title, meaning = rule_text[rule] %}
+        <div class="col-md-4">
+            <div class="card h-100">
+                <div class="card-header">
+                    <strong>{{ title }}</strong>
+                    <span class="badge bg-secondary">{{ domains | length }}</span>
+                    <div class="small text-secondary">{{ meaning }}</div>
+                </div>
+                <ul class="list-group list-group-flush" id="override-{{ rule }}">
+                    {% for domain in domains %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center">
+                        <span>{{ domain }}</span>
+                        <button class="btn btn-outline-danger btn-sm"
+                                hx-post="/htmx/identity/remove"
+                                hx-vals='{{ {"rule": rule, "domain": domain} | tojson }}'
+                                hx-target="#identity-overrides"
+                                hx-swap="outerHTML"
+                                hx-confirm="Remove {{ domain }} from {{ title }}? The websites are rebuilt."
+                                hx-disabled-elt="this">
+                            Remove
+                        </button>
+                    </li>
+                    {% else %}
+                    <li class="list-group-item text-secondary">None</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+</div>

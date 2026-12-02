@@ -23,6 +23,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
     "python-json-logger>=3.0",
+    "python-multipart>=0.0.20",
     "tldextract>=5.3",
 ]
 

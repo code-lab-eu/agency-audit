@@ -178,6 +178,7 @@ python-json-logger==4.1.0
     # via agency-audit (pyproject.toml)
 python-multipart==0.0.32
     # via
+    #   agency-audit (pyproject.toml)
     #   fastmcp-slim
     #   mcp
 pyyaml==6.0.3

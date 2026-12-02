@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, patch
 import asyncpg
 import pytest
 
-from agency_audit.urls import website_key
+from agency_audit.urls import NO_OVERRIDES, website_key
 from tests.db_helpers import link_city
 
 # ──────────────────────────────────────────────────────────────────────
@@ -95,7 +95,7 @@ async def _seed_website(
         defaults.get("needs_review", False),
         defaults.get("review_reason"),
         defaults.get("last_audited_at"),
-        website_key(defaults["url"]),
+        website_key(defaults["url"], rules=NO_OVERRIDES),
     )
 
     # Link to the first city in the requested country
@@ -386,7 +386,7 @@ class TestQC:
                ON CONFLICT (url_key) DO UPDATE SET audit_status = 'audited'
                RETURNING id""",
             url,
-            website_key(url),
+            website_key(url, rules=NO_OVERRIDES),
         )
         # Get the first test city ID
         city1_id = await fresh_db.fetchval(
@@ -545,7 +545,7 @@ class TestReaudit:
                RETURNING id""",
             url,
             old_date,
-            website_key(url),
+            website_key(url, rules=NO_OVERRIDES),
         )
         city1_id = await fresh_db.fetchval(
             "SELECT id FROM cities WHERE country = $1 AND slug = 'test-city'",

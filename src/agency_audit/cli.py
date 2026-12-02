@@ -56,7 +56,8 @@ def _migrate_database() -> None:
 
     The rebuild (:func:`agency_audit.places.rebuild_websites`) makes the stored
     keys follow the website identity rules of the installed version, which change
-    with ``website_identity.yaml`` and with a ``tldextract`` upgrade.
+    with a ``tldextract`` upgrade (a new Public Suffix List snapshot).  A change of
+    the identity overrides on the dashboard rebuilds the websites itself.
     """
     from agency_audit.places import rebuild_websites
 
