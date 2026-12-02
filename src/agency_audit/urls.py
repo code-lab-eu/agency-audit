@@ -22,8 +22,9 @@ The path, the query and the subdomain no longer count: a chain publishes its
 branches as paths (``redpiso.es/oficina/...``) or subdomains
 (``madrid68.tecnocasa.es``) of one website, and keying them apart made one
 scraping candidate out of every branch.  International groups mostly use one
-domain per country (``jll.es``), which stays separate.  The exceptions live in
-``website_identity.yaml`` (:func:`identity_rules`):
+domain per country (``jll.es``), which stays separate.  The exceptions are rows
+of the table ``website_identity_overrides`` (:class:`IdentityRules`,
+:func:`load_identity_rules`), edited on the dashboard:
 
 - ``excluded_domains``: portals and social networks, never an agency website
   (:func:`is_excluded`);
@@ -31,6 +32,8 @@ domain per country (``jll.es``), which stays separate.  The exceptions live in
   List, where each subdomain is a separate website;
 - ``split_by_country``: groups whose country entities share one domain; the
   key is the domain and the country of the place, e.g. ``engelvoelkers.com|ES``.
+
+The functions that depend on the overrides take them as *rules*.
 
 The Public Suffix List is the snapshot bundled with ``tldextract``, so computing
 a key needs no network access.
@@ -41,13 +44,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import tldextract
-import yaml
 
-IDENTITY_RULES_PATH = Path(__file__).parent / "website_identity.yaml"
+if TYPE_CHECKING:
+    import asyncpg
 
 #: Query parameters that track the visitor and do not change the page.
 #: Compared lowercase; any name starting with ``utm_`` is also a tracker.
@@ -85,7 +88,7 @@ def clean_website_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
-def website_url(url: str) -> str:
+def website_url(url: str, *, rules: IdentityRules) -> str:
     """Return the address of the website of a place at *url*: the home page of its host.
 
     The scheme and host (with ``www.`` and port) stay as discovered; the path
@@ -99,7 +102,7 @@ def website_url(url: str) -> str:
     """
     cleaned = clean_website_url(url)
     domain = registrable_domain(url)
-    if not domain or domain in identity_rules().split_by_country:
+    if not domain or domain in rules.split_by_country:
         return cleaned
     schemeless = not _has_scheme(cleaned)
     parts = _split(cleaned)
@@ -119,34 +122,33 @@ def is_home_host(url: str) -> bool:
     return bool(host) and host == registrable_domain(url)
 
 
+OVERRIDE_RULES = ("excluded_domains", "split_by_subdomain", "split_by_country")
+"""The values of ``website_identity_overrides.rule``, as its CHECK constraint allows them."""
+
+
 @dataclass(frozen=True)
 class IdentityRules:
-    """The overrides of ``website_identity.yaml``, registrable domains in lowercase."""
+    """The website identity overrides, registrable domains in lowercase.
+
+    The field names are the values of :data:`OVERRIDE_RULES`.
+    """
 
     excluded_domains: frozenset[str] = frozenset()
     split_by_subdomain: frozenset[str] = frozenset()
     split_by_country: frozenset[str] = frozenset()
 
 
-def load_identity_rules(path: Path = IDENTITY_RULES_PATH) -> IdentityRules:
-    """Read the identity overrides from *path*; a missing list is empty."""
-    with path.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
-
-    def domains(name: str) -> frozenset[str]:
-        return frozenset(str(d).strip().lower() for d in data.get(name) or ())
-
-    return IdentityRules(
-        excluded_domains=domains("excluded_domains"),
-        split_by_subdomain=domains("split_by_subdomain"),
-        split_by_country=domains("split_by_country"),
-    )
+NO_OVERRIDES = IdentityRules()
+"""No override: every website is its registrable domain."""
 
 
-@cache
-def identity_rules() -> IdentityRules:
-    """The identity overrides shipped with the package, read once."""
-    return load_identity_rules()
+async def load_identity_rules(conn: asyncpg.Connection) -> IdentityRules:
+    """Read the identity overrides stored in ``website_identity_overrides``."""
+    rows = await conn.fetch("SELECT rule, domain FROM website_identity_overrides")
+    lists: dict[str, set[str]] = {rule: set() for rule in OVERRIDE_RULES}
+    for row in rows:
+        lists[row["rule"]].add(row["domain"])
+    return IdentityRules(**{rule: frozenset(domains) for rule, domains in lists.items()})
 
 
 @cache
@@ -191,20 +193,20 @@ def registrable_domain(url: str) -> str:
     return _extractor()(host).top_domain_under_public_suffix or host
 
 
-def website_key(url: str, country: str | None = None) -> str:
-    """Return the identity of the website at *url*, for a place in *country*.
+def website_key(url: str, country: str | None = None, *, rules: IdentityRules) -> str:
+    """Return the identity of the website at *url*, for a place in *country*, by *rules*.
 
     Examples: ``https://madrid68.tecnocasa.es/x`` gives ``tecnocasa.es``;
-    ``https://foo.webnode.es`` gives ``foo.webnode.es`` (``split_by_subdomain``);
+    ``https://foo.webnode.es`` gives ``foo.webnode.es`` (``webnode.es`` in
+    ``split_by_subdomain``);
     ``https://www.engelvoelkers.com/es/madrid`` in country ``ES`` gives
-    ``engelvoelkers.com|ES`` (``split_by_country``; without a country, the
+    ``engelvoelkers.com|ES`` (in ``split_by_country``; without a country, the
     domain alone).  A URL without a host is its own key, as
     :func:`clean_website_url` returns it.
     """
     domain = registrable_domain(url)
     if not domain:
         return clean_website_url(url)
-    rules = identity_rules()
     if domain in rules.split_by_subdomain:
         return _host(url)
     if domain in rules.split_by_country and country:
@@ -212,6 +214,6 @@ def website_key(url: str, country: str | None = None) -> str:
     return domain
 
 
-def is_excluded(url: str) -> bool:
-    """Return whether *url* is on a domain that is never an agency website (a portal)."""
-    return registrable_domain(url) in identity_rules().excluded_domains
+def is_excluded(url: str, *, rules: IdentityRules) -> bool:
+    """Return whether *url* is on a domain that is never an agency website (a portal) by *rules*."""
+    return registrable_domain(url) in rules.excluded_domains
