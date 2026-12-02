@@ -136,7 +136,7 @@ async def create_task(client: ConduitClient, title: str, description: str) -> Ph
 
 def _main_city(cities: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """The linked city with the largest population."""
-    return max(cities, key=lambda c: c["population"], default=None)
+    return max(cities, key=lambda c: c["population"] or 0, default=None)
 
 
 def task_title(website: Mapping[str, Any], cities: Sequence[Mapping[str, Any]]) -> str:

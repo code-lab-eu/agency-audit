@@ -22,7 +22,7 @@ import asyncpg
 import pytest
 
 from agency_audit.urls import website_key
-from tests.db_helpers import link_city
+from tests.db_helpers import insert_city, link_city
 
 # ──────────────────────────────────────────────────────────────────────
 # Test data helpers
@@ -45,12 +45,7 @@ async def seed_test_country(fresh_db: asyncpg.Connection) -> None:
         "ON CONFLICT (iso) DO NOTHING",
         TEST_COUNTRY,
     )
-    await fresh_db.execute(
-        "INSERT INTO cities (country, label, slug, population) "
-        "VALUES ($1, 'Test City', 'test-city', 1000) "
-        "ON CONFLICT (country, slug) DO NOTHING",
-        TEST_COUNTRY,
-    )
+    await insert_city(fresh_db, "test-city", 1000, country=TEST_COUNTRY, label="Test City")
 
 
 async def _seed_website(
@@ -372,12 +367,8 @@ class TestQC:
         from agency_audit.loop.qc import detect_duplicates
 
         # Insert second test city
-        city2_id = await fresh_db.fetchval(
-            "INSERT INTO cities (country, label, slug, population) "
-            "VALUES ($1, 'Test City 2', 'test-city-2', 2000) "
-            "ON CONFLICT (country, slug) DO UPDATE SET id = cities.id "
-            "RETURNING id",
-            TEST_COUNTRY,
+        city2_id = await insert_city(
+            fresh_db, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2"
         )
         url = _test_url("duplicate-agency")
         wid = await fresh_db.fetchval(
@@ -528,13 +519,7 @@ class TestReaudit:
         from agency_audit.loop.reaudit import schedule_reaudits
 
         # Insert second test city
-        await fresh_db.fetchval(
-            "INSERT INTO cities (country, label, slug, population) "
-            "VALUES ($1, 'Test City 2', 'test-city-2', 2000) "
-            "ON CONFLICT (country, slug) DO UPDATE SET id = cities.id "
-            "RETURNING id",
-            TEST_COUNTRY,
-        )
+        await insert_city(fresh_db, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2")
         old_date = datetime.now(UTC) - timedelta(days=45)
         url = _test_url("multi-city-agency")
         wid = await fresh_db.fetchval(

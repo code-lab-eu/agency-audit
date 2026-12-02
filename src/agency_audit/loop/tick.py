@@ -201,13 +201,13 @@ async def _log_nothing_to_discover() -> None:
     incomplete = await pool.fetch(
         """
         SELECT co.iso, string_agg(c.label || ' (' || c.discovery_status || ')', ', '
-                                  ORDER BY c.population DESC) AS cities
+                                  ORDER BY c.population DESC NULLS LAST) AS cities
         FROM countries co
         CROSS JOIN LATERAL (
             SELECT label, discovery_status, population
             FROM cities
             WHERE country = co.iso
-            ORDER BY population DESC, id
+            ORDER BY population DESC NULLS LAST, id
             LIMIT $1
         ) c
         WHERE co.active AND c.discovery_status <> 'done'

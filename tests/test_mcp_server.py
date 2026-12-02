@@ -54,7 +54,7 @@ async def test_get_next_city_marks_in_progress(fresh_db: asyncpg.Connection) -> 
 
 
 async def test_get_next_city_by_country(fresh_db: asyncpg.Connection) -> None:
-    # Bulgaria has cities seeded from geonames
+    # Bulgaria has the cities of tests/fixtures/cities.sql
     result = await get_next_city(country="BG")
     assert "error" not in result
     assert result["country"] == "BG"

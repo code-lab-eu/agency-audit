@@ -64,6 +64,14 @@ def _status_badge(status: str) -> str:
 
 
 templates.env.filters["status_badge"] = _status_badge
+
+
+def _population(population: int | None) -> str:
+    """A city population with thousands separators; a dash when Overture has none."""
+    return "—" if population is None else f"{population:,}"
+
+
+templates.env.filters["population"] = _population
 templates.env.globals["phorge_task_url"] = phorge.task_url
 
 
@@ -299,17 +307,19 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
             FROM cities ci
             LEFT JOIN website_cities wc ON wc.city_id = ci.id
             LEFT JOIN websites w ON w.id = wc.website_id
-            WHERE ci.country = $1
+            WHERE ci.country = $1 AND ci.population >= $2
             GROUP BY ci.id, ci.label, ci.slug, ci.population,
                      ci.discovery_status, ci.discovery_error
             ORDER BY ci.population DESC
             """,
             iso.upper(),
+            settings.city_min_population,
         )
 
     return {
         "country": dict(country),
         "cities": [dict(r) for r in cities],
+        "min_population": settings.city_min_population,
     }
 
 
@@ -356,8 +366,7 @@ async def _run_city_discovery(city_id: int, iso: str) -> None:
     pool = await get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT id, label, slug, country, viewport_low_lat, viewport_low_lng,"
-            " viewport_high_lat, viewport_high_lng"
+            "SELECT id, label, slug, country, bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax"
             " FROM cities WHERE id = $1 AND country = $2",
             city_id,
             iso.upper(),
@@ -401,7 +410,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
             JOIN countries co ON co.iso = c.country
             WHERE w.id = $1
             GROUP BY c.id, co.label
-            ORDER BY c.population DESC, c.label
+            ORDER BY c.population DESC NULLS LAST, c.label
             """,
             website_id,
         )
@@ -453,7 +462,7 @@ async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
             FROM cities ci
             JOIN countries co ON co.iso = ci.country
             WHERE ci.discovery_status = 'pending'
-            ORDER BY ci.population DESC
+            ORDER BY ci.population DESC NULLS LAST
             LIMIT 50
             """
         )
@@ -464,7 +473,7 @@ async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
             FROM cities ci
             JOIN countries co ON co.iso = ci.country
             WHERE ci.discovery_status = 'in_progress'
-            ORDER BY ci.population DESC
+            ORDER BY ci.population DESC NULLS LAST
             """
         )
         done = await conn.fetch(
@@ -477,7 +486,7 @@ async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
             LEFT JOIN website_cities wc ON wc.city_id = ci.id
             WHERE ci.discovery_status = 'done'
             GROUP BY ci.id, co.label
-            ORDER BY ci.population DESC
+            ORDER BY ci.population DESC NULLS LAST
             LIMIT 50
             """
         )

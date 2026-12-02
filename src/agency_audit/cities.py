@@ -1,0 +1,449 @@
+"""Cities: the localities of Overture Maps divisions.
+
+A city is an Overture locality: a division of subtype ``locality`` that has an
+area (``division_area``), with the population and Wikidata id of the division,
+all from OpenStreetMap.  :func:`import_cities` reads every locality of a
+country from an Overture release on S3 with DuckDB, replaces the cities of the
+country with them, and gives the places of the country their city again.
+
+A place gets its city by its coordinates: the locality whose polygon contains
+it (:func:`assign_place_cities`).  Localities overlap: Overture files some
+administrative areas as localities too, without a class, such as the comarca
+Barcelonès around Barcelona or the districts of Sofia.  A locality with a class
+(city, town, village, hamlet) is preferred, then the smallest one.
+
+The point-in-polygon test runs in DuckDB ``spatial``, the engine the Overture
+data is read with: PostgreSQL stores the polygons as WKB and needs no PostGIS.
+
+Every locality is imported, whatever its population; ``city_min_population``
+only selects the cities that come first in the audit order and that the
+dashboard lists.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import asyncpg
+import duckdb
+import httpx
+
+logger = logging.getLogger(__name__)
+
+OVERTURE_RELEASES = "s3://overturemaps-us-west-2/release"
+"""The Overture releases bucket, readable without credentials."""
+
+OVERTURE_REGION = "us-west-2"
+
+STAC_CATALOG_URL = "https://stac.overturemaps.org/catalog.json"
+"""The catalog of the Overture releases; ``latest`` names the newest one."""
+
+
+@dataclass(frozen=True)
+class Locality:
+    """An Overture locality with its area.
+
+    ``geometry`` is the polygon or multipolygon as WKB, in longitude and
+    latitude; the bounding box is that of the geometry.  ``division_class`` is
+    the Overture class of the division (``city``, ``town``, ``village``,
+    ``hamlet``), ``None`` for an administrative area filed as a locality.
+    """
+
+    division_id: str
+    label: str
+    population: int | None
+    wikidata: str | None
+    division_class: str | None
+    geometry: bytes
+    bbox_xmin: float
+    bbox_ymin: float
+    bbox_xmax: float
+    bbox_ymax: float
+
+
+@dataclass(frozen=True)
+class StoredCities:
+    """What :func:`store_localities` changed in the cities of a country."""
+
+    created: int = 0
+    updated: int = 0
+    deleted: int = 0
+
+
+@dataclass(frozen=True)
+class CityImport:
+    """The outcome of :func:`import_cities` for one country."""
+
+    country: str
+    release: str
+    localities: int
+    stored: StoredCities
+    places_located: int
+
+
+def connect_duckdb() -> duckdb.DuckDBPyConnection:
+    """An in-memory DuckDB connection with ``httpfs`` and ``spatial`` loaded.
+
+    The image build installs both extensions (``Dockerfile``), so ``INSTALL``
+    downloads nothing there; elsewhere it downloads them once.
+    """
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs; INSTALL spatial; LOAD spatial;")
+    con.execute(f"SET s3_region = '{OVERTURE_REGION}'")
+    return con
+
+
+async def latest_release(client: httpx.AsyncClient | None = None) -> str:
+    """The newest Overture release, e.g. ``2026-11-18.0``, by the STAC catalog."""
+    if client is None:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as own_client:
+            return await latest_release(own_client)
+    response = await client.get(STAC_CATALOG_URL)
+    response.raise_for_status()
+    release: str = response.json()["latest"]
+    return release
+
+
+def fetch_localities(country: str, release: str, releases: str | None = None) -> list[Locality]:
+    """Read every locality with an area of *country* from an Overture release.
+
+    A division with several areas (a land area and a territorial one on a
+    coast) keeps its land area.  A locality without a name is left out.
+
+    Args:
+        country: ISO code, e.g. ``ES``.
+        release: The release, e.g. ``2026-11-18.0``.
+        releases: The directory of the releases; :data:`OVERTURE_RELEASES` by default.
+    """
+    divisions = f"{releases or OVERTURE_RELEASES}/{release}/theme=divisions"
+    con = connect_duckdb()
+    try:
+        rows = con.execute(
+            f"""
+            WITH area AS (
+                SELECT division_id, names."primary" AS name, geometry
+                FROM read_parquet('{divisions}/type=division_area/*', hive_partitioning = 1)
+                WHERE country = $country AND subtype = 'locality'
+                QUALIFY row_number() OVER (
+                    PARTITION BY division_id ORDER BY is_land DESC NULLS LAST, id
+                ) = 1
+            ),
+            division AS (
+                SELECT id, names."primary" AS name, population, wikidata, class
+                FROM read_parquet('{divisions}/type=division/*', hive_partitioning = 1)
+                WHERE country = $country AND subtype = 'locality'
+            )
+            SELECT a.division_id,
+                   coalesce(a.name, d.name) AS label,
+                   d.population,
+                   d.wikidata,
+                   d.class,
+                   ST_AsWKB(a.geometry) AS geometry,
+                   ST_XMin(a.geometry), ST_YMin(a.geometry),
+                   ST_XMax(a.geometry), ST_YMax(a.geometry)
+            FROM area a
+            LEFT JOIN division d ON d.id = a.division_id
+            WHERE coalesce(a.name, d.name) IS NOT NULL
+            ORDER BY a.division_id
+            """,
+            {"country": country.upper()},
+        ).fetchall()
+    finally:
+        con.close()
+    return [
+        Locality(
+            division_id=row[0],
+            label=row[1],
+            population=row[2],
+            wikidata=row[3],
+            division_class=row[4],
+            geometry=bytes(row[5]),
+            bbox_xmin=row[6],
+            bbox_ymin=row[7],
+            bbox_xmax=row[8],
+            bbox_ymax=row[9],
+        )
+        for row in rows
+    ]
+
+
+def slugify(name: str) -> str:
+    """A URL slug of a city name: lower case, words joined by ``-``.
+
+    Accents are dropped from Latin letters (``Málaga`` → ``malaga``); the
+    letters of other scripts stay as they are (``Район`` → ``район``).
+    """
+    letters = []
+    for char in unicodedata.normalize("NFC", name.lower()):
+        decomposed = unicodedata.normalize("NFKD", char)
+        base = "".join(c for c in decomposed if not unicodedata.combining(c))
+        letters.append(base if base.isascii() else char)
+    slug = re.sub(r"[^\w\s-]", "", "".join(letters))
+    return re.sub(r"[\s_-]+", "-", slug).strip("-")
+
+
+def unique_slugs(localities: Sequence[Locality]) -> dict[str, str]:
+    """The slug of each locality by division id, unique among *localities*.
+
+    The most populous locality of a name takes the plain slug; the others take
+    ``-2``, ``-3``… in order of population, then of division id.
+    """
+    ordered = sorted(
+        localities,
+        key=lambda loc: (loc.population is None, -(loc.population or 0), loc.division_id),
+    )
+    taken: set[str] = set()
+    slugs: dict[str, str] = {}
+    for locality in ordered:
+        base = slugify(locality.label) or "locality"
+        slug = base
+        number = 1
+        while slug in taken:
+            number += 1
+            slug = f"{base}-{number}"
+        taken.add(slug)
+        slugs[locality.division_id] = slug
+    return slugs
+
+
+async def store_localities(
+    conn: asyncpg.Connection, country: str, localities: Sequence[Locality]
+) -> StoredCities:
+    """Make the cities of *country* the given localities.
+
+    A city keeps its id and discovery state when its division is still there;
+    the cities of divisions no longer there are deleted (AGENTS.md, "Data is
+    disposable"), and their places lose their city.  No locality at all is
+    taken for a failed read and changes nothing.
+    """
+    country = country.upper()
+    if not localities:
+        logger.warning("No localities for %s; its cities are left as they are", country)
+        return StoredCities()
+
+    slugs = unique_slugs(localities)
+    async with conn.transaction():
+        await conn.execute(
+            """
+            CREATE TEMPORARY TABLE import_localities (
+                division_id TEXT, label TEXT, slug TEXT, population INTEGER, wikidata TEXT,
+                division_class TEXT, geometry BYTEA,
+                bbox_xmin DOUBLE PRECISION, bbox_ymin DOUBLE PRECISION,
+                bbox_xmax DOUBLE PRECISION, bbox_ymax DOUBLE PRECISION
+            ) ON COMMIT DROP
+            """
+        )
+        await conn.copy_records_to_table(
+            "import_localities",
+            records=[
+                (
+                    loc.division_id,
+                    loc.label,
+                    slugs[loc.division_id],
+                    loc.population,
+                    loc.wikidata,
+                    loc.division_class,
+                    loc.geometry,
+                    loc.bbox_xmin,
+                    loc.bbox_ymin,
+                    loc.bbox_xmax,
+                    loc.bbox_ymax,
+                )
+                for loc in localities
+            ],
+        )
+        deleted = await conn.execute(
+            """
+            DELETE FROM cities c
+            WHERE c.country = $1
+              AND NOT EXISTS (SELECT 1 FROM import_localities i
+                              WHERE i.division_id = c.division_id)
+            """,
+            country,
+        )
+        # Slugs move between localities when names or populations change; park
+        # the old ones so the upsert never meets a slug that is about to change.
+        await conn.execute(
+            "UPDATE cities SET slug = '~' || division_id WHERE country = $1", country
+        )
+        upserted = await conn.fetch(
+            """
+            INSERT INTO cities (country, division_id, label, slug, population, wikidata,
+                                division_class, geometry,
+                                bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax)
+            SELECT $1, division_id, label, slug, population, wikidata,
+                   division_class, geometry, bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
+            FROM import_localities
+            ON CONFLICT (division_id) DO UPDATE SET
+                country    = EXCLUDED.country,
+                label      = EXCLUDED.label,
+                slug       = EXCLUDED.slug,
+                population = EXCLUDED.population,
+                wikidata   = EXCLUDED.wikidata,
+                division_class = EXCLUDED.division_class,
+                geometry   = EXCLUDED.geometry,
+                bbox_xmin  = EXCLUDED.bbox_xmin,
+                bbox_ymin  = EXCLUDED.bbox_ymin,
+                bbox_xmax  = EXCLUDED.bbox_xmax,
+                bbox_ymax  = EXCLUDED.bbox_ymax
+            RETURNING (xmax = 0) AS created
+            """,
+            country,
+        )
+        # ON COMMIT DROP does not fire when the caller's transaction goes on.
+        await conn.execute("DROP TABLE import_localities")
+    created = sum(1 for row in upserted if row["created"])
+    return StoredCities(
+        created=created,
+        updated=len(upserted) - created,
+        deleted=int(deleted.rsplit(" ", 1)[-1]),
+    )
+
+
+def locate(
+    points: Sequence[tuple[int, float, float]],
+    areas: Sequence[tuple[int, bytes, bool]],
+) -> dict[int, int]:
+    """The area that contains each point, by point id.
+
+    Args:
+        points: ``(id, longitude, latitude)`` of each point.
+        areas: ``(id, WKB geometry, preferred)`` of each area.
+
+    Returns:
+        The id of the area that contains each point that one contains.  Of
+        several, a preferred area comes first, then the smallest.
+    """
+    if not points or not areas:
+        return {}
+    con = connect_duckdb()
+    try:
+        con.execute(
+            """
+            CREATE TABLE area AS
+            SELECT id, geometry, preferred, ST_Area(geometry) AS size
+            FROM (SELECT unnest($ids) AS id,
+                         ST_GeomFromWKB(unnest($wkb)) AS geometry,
+                         unnest($preferred) AS preferred)
+            """,
+            {
+                "ids": [a[0] for a in areas],
+                "wkb": [a[1] for a in areas],
+                "preferred": [a[2] for a in areas],
+            },
+        )
+        con.execute(
+            """
+            CREATE TABLE point AS
+            SELECT unnest($ids) AS id, ST_Point(unnest($lng), unnest($lat)) AS geometry
+            """,
+            {
+                "ids": [p[0] for p in points],
+                "lng": [p[1] for p in points],
+                "lat": [p[2] for p in points],
+            },
+        )
+        rows = con.execute(
+            """
+            SELECT p.id, a.id
+            FROM point p
+            JOIN area a ON ST_Contains(a.geometry, p.geometry)
+            QUALIFY row_number() OVER (
+                PARTITION BY p.id ORDER BY a.preferred DESC, a.size, a.id
+            ) = 1
+            """
+        ).fetchall()
+    finally:
+        con.close()
+    return {point_id: area_id for point_id, area_id in rows}
+
+
+async def assign_place_cities(conn: asyncpg.Connection, country: str) -> int:
+    """Give each place with coordinates in *country* the city that contains it.
+
+    The places tested are those inside the bounding box of the cities of the
+    country that have no city or a city of the country; one that no city of
+    the country contains is left without a city.
+
+    Returns:
+        The number of places whose city changed.
+    """
+    country = country.upper()
+    areas = await conn.fetch(
+        "SELECT id, geometry, division_class IS NOT NULL AS preferred FROM cities"
+        " WHERE country = $1",
+        country,
+    )
+    if not areas:
+        return 0
+    places = await conn.fetch(
+        """
+        WITH extent AS (
+            SELECT min(bbox_xmin) AS xmin, min(bbox_ymin) AS ymin,
+                   max(bbox_xmax) AS xmax, max(bbox_ymax) AS ymax
+            FROM cities
+            WHERE country = $1
+        )
+        SELECT p.id, p.lng, p.lat, p.city_id
+        FROM places p
+        CROSS JOIN extent e
+        LEFT JOIN cities c ON c.id = p.city_id
+        WHERE p.lng BETWEEN e.xmin AND e.xmax
+          AND p.lat BETWEEN e.ymin AND e.ymax
+          AND (p.city_id IS NULL OR c.country = $1)
+        """,
+        country,
+    )
+    located = await asyncio.to_thread(
+        locate,
+        [(p["id"], p["lng"], p["lat"]) for p in places],
+        [(a["id"], a["geometry"], a["preferred"]) for a in areas],
+    )
+    changes = [
+        (p["id"], located.get(p["id"])) for p in places if located.get(p["id"]) != p["city_id"]
+    ]
+    if changes:
+        await conn.execute(
+            """
+            UPDATE places p SET city_id = m.city_id
+            FROM unnest($1::int[], $2::int[]) AS m (place_id, city_id)
+            WHERE p.id = m.place_id
+            """,
+            [c[0] for c in changes],
+            [c[1] for c in changes],
+        )
+    return len(changes)
+
+
+async def import_cities(
+    conn: asyncpg.Connection,
+    country: str,
+    release: str,
+    releases: str | None = None,
+) -> CityImport:
+    """Import the localities of *country* from an Overture release as its cities.
+
+    The places of the country then get their city by their coordinates
+    (:func:`assign_place_cities`).
+    """
+    country = country.upper()
+    localities = await asyncio.to_thread(fetch_localities, country, release, releases)
+    stored = await store_localities(conn, country, localities)
+    located = await assign_place_cities(conn, country)
+    logger.info(
+        "Imported %d localities of %s from Overture %s: %d created, %d updated, %d deleted; "
+        "%d places got another city",
+        len(localities),
+        country,
+        release,
+        stored.created,
+        stored.updated,
+        stored.deleted,
+        located,
+    )
+    return CityImport(country, release, len(localities), stored, located)

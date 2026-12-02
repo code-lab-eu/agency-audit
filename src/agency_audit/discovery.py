@@ -292,99 +292,18 @@ class PlacesAPIClient:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Geocoding API Client
-# ──────────────────────────────────────────────────────────────────────
-
-
-class GeocodingClient:
-    """HTTP client for the Google Geocoding API.
-
-    Resolves place names to geographic coordinates and viewport bounding
-    boxes.  Uses the same API key as the Places API client.
-    """
-
-    BASE_URL = "https://maps.googleapis.com/maps/api/geocode/json"
-
-    def __init__(self, api_key: str | None = None):
-        self.api_key = api_key if api_key is not None else self._load_api_key()
-        self._client: httpx.AsyncClient | None = None
-        self._request_count = 0
-        self._last_request_time = 0.0
-
-    def _load_api_key(self) -> str:
-        from agency_audit.config import settings
-
-        return str(settings.google_maps_api_key)
-
-    async def _ensure_client(self) -> httpx.AsyncClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                timeout=float(settings.places_api_timeout),
-            )
-        return self._client
-
-    async def geocode(self, address: str, country_iso: str) -> dict[str, Any] | None:
-        """Geocode an address within one country via the Google Geocoding API.
-
-        The country is sent as the ``country`` component filter, which
-        restricts the results to that country.  Appending the ISO code to
-        the address instead does not: "Barcelona, ES" resolves to Barcelona
-        in the Brazilian state Espírito Santo, abbreviated ES.
-
-        Returns the parsed JSON response dict on success, or ``None`` on
-        any error (timeout, HTTP error, missing results).
-        """
-        await self._rate_limit()
-
-        client = await self._ensure_client()
-        params = {
-            "address": address,
-            "components": f"country:{country_iso}",
-            "key": self.api_key,
-        }
-
-        try:
-            resp = await client.get(self.BASE_URL, params=params)
-            resp.raise_for_status()
-        except httpx.HTTPStatusError as e:
-            logger.warning(f"Geocoding API HTTP {e.response.status_code} for '{address}'")
-            return None
-        except httpx.TimeoutException:
-            logger.warning(f"Geocoding API timeout for '{address}'")
-            return None
-
-        data: dict[str, Any] = resp.json()
-        status = data.get("status", "")
-        if status != "OK":
-            logger.info(f"Geocoding API returned status '{status}' for '{address}'")
-            return None
-
-        results = data.get("results", [])
-        if not results:
-            logger.info(f"Geocoding API returned no results for '{address}'")
-            return None
-
-        return data
-
-    async def _rate_limit(self) -> None:
-        """Simple rate limiting — max 5 QPS (shared with Places API rate)."""
-        now = time.monotonic()
-        elapsed = now - self._last_request_time
-        min_interval = 1.0 / settings.places_rate_limit_qps
-        if elapsed < min_interval:
-            await asyncio.sleep(min_interval - elapsed)
-        self._last_request_time = time.monotonic()
-        self._request_count += 1
-
-    async def close(self) -> None:
-        if self._client:
-            await self._client.aclose()
-            self._client = None
-
-
-# ──────────────────────────────────────────────────────────────────────
 # Discovery Orchestrator
 # ──────────────────────────────────────────────────────────────────────
+
+
+def city_bounds(city: Mapping[str, Any]) -> Rectangle:
+    """The bounding box of a city's area: the ``bbox_*`` columns of its ``cities`` row."""
+    return Rectangle(
+        low_lat=float(city["bbox_ymin"]),
+        low_lng=float(city["bbox_xmin"]),
+        high_lat=float(city["bbox_ymax"]),
+        high_lng=float(city["bbox_xmax"]),
+    )
 
 
 class DiscoveryPipeline:
@@ -397,11 +316,9 @@ class DiscoveryPipeline:
     def __init__(
         self,
         places_client: PlacesAPIClient | None = None,
-        geocoding_client: GeocodingClient | None = None,
         batch_size: int = 10,
     ):
         self.places = places_client or PlacesAPIClient()
-        self.geocoding = geocoding_client or GeocodingClient()
         self.batch_size = batch_size
         self._pool = None
 
@@ -410,86 +327,15 @@ class DiscoveryPipeline:
             self._pool = await get_pool()
         return self._pool
 
-    async def resolve_city_viewport(self, city: dict[str, Any]) -> Rectangle:
-        """Resolve a city's viewport bounding box, caching it on the cities row.
-
-        Strategy:
-        1. If the four ``viewport_*`` columns on *city* are already populated,
-           return a ``Rectangle`` from the cache — no API call.
-        2. Otherwise geocode ``{label}`` within ``{country}`` via the Google
-           Geocoding API, parse ``geometry.viewport`` into a ``Rectangle``, persist it
-           to the ``cities`` table, and return it.
-        3. If geocoding yields no usable viewport (any error, non-OK status,
-           empty results, or missing ``geometry.viewport``), raise a
-           ``RuntimeError`` naming the city and the reason.
-
-        Raises:
-            RuntimeError: When geocoding fails to produce a usable viewport.
-        """
-        # 1. Cache hit — all four columns populated
-        viewport_cols = [
-            "viewport_low_lat",
-            "viewport_low_lng",
-            "viewport_high_lat",
-            "viewport_high_lng",
-        ]
-        if all(city.get(col) is not None for col in viewport_cols):
-            return Rectangle(
-                low_lat=float(city["viewport_low_lat"]),
-                low_lng=float(city["viewport_low_lng"]),
-                high_lat=float(city["viewport_high_lat"]),
-                high_lng=float(city["viewport_high_lng"]),
-            )
-
-        # 2. Geocode
-        address = f"{city['label']}, {city['country']}"
-        result = await self.geocoding.geocode(city["label"], city["country"])
-        if result is None:
-            raise RuntimeError(
-                f"Geocoding failed for '{address}' (city id={city['id']}): "
-                "API returned no result (check API key, network, or address validity)"
-            )
-
-        vp = result.get("results", [{}])[0].get("geometry", {}).get("viewport")
-        if not vp:
-            raise RuntimeError(
-                f"Geocoding succeeded for '{address}' (city id={city['id']}) "
-                "but returned no geometry.viewport"
-            )
-
-        rect = Rectangle(
-            low_lat=float(vp["southwest"]["lat"]),
-            low_lng=float(vp["southwest"]["lng"]),
-            high_lat=float(vp["northeast"]["lat"]),
-            high_lng=float(vp["northeast"]["lng"]),
-        )
-        # Persist
-        pool = await self._get_pool()
-        async with pool.acquire() as conn:
-            await conn.execute(
-                """UPDATE cities
-                   SET viewport_low_lat  = $1,
-                       viewport_low_lng  = $2,
-                       viewport_high_lat = $3,
-                       viewport_high_lng = $4
-                 WHERE id = $5""",
-                rect.low_lat,
-                rect.low_lng,
-                rect.high_lat,
-                rect.high_lng,
-                city["id"],
-            )
-        return rect
-
     async def search_tiled(
         self,
         query: str,
-        city: dict[str, Any],
+        city: Mapping[str, Any],
         max_calls: int | None = None,
     ) -> list[PlaceResult]:
-        """Search the city's viewport recursively via tiled Text Search.
+        """Search the bounding box of the city's area recursively via tiled Text Search.
 
-        The city's viewport is subdivided into a quadtree.  A tile whose
+        The bounding box (:func:`city_bounds`) is subdivided into a quadtree.  A tile whose
         result count meets or exceeds ``places_tile_saturation_threshold``
         is subdivided into 4 quadrants and each is searched independently
         — up to ``places_tile_max_depth`` levels deep.  Tiles that return
@@ -500,7 +346,7 @@ class DiscoveryPipeline:
         skipped tiles are logged explicitly (not silently truncated).
         Results are deduplicated by ``place_id``.
         """
-        viewport = await self.resolve_city_viewport(city)
+        bounds = city_bounds(city)
         call_count = 0
         skipped_tiles = 0
         truncated_tiles = 0
@@ -568,7 +414,7 @@ class DiscoveryPipeline:
 
             return results
 
-        all_results = await _search_recursive(viewport, 0)
+        all_results = await _search_recursive(bounds, 0)
 
         if skipped_tiles > 0 or truncated_tiles > 0:
             parts = []
@@ -596,44 +442,22 @@ class DiscoveryPipeline:
         """Get search query templates for a country."""
         return COUNTRY_QUERIES.get(country_iso, ["real estate agent"])
 
-    async def discover_city(
-        self,
-        city_id: int,
-        city_label: str,
-        city_slug: str,
-        country_iso: str,
-        viewport_low_lat: float | None = None,
-        viewport_low_lng: float | None = None,
-        viewport_high_lat: float | None = None,
-        viewport_high_lng: float | None = None,
-    ) -> int:
+    async def discover_city(self, city: Mapping[str, Any]) -> int:
         """Discover real estate agencies for a single city.
 
-        Returns the number of agencies found and reported.
+        Args:
+            city: The ``cities`` row: id, label, country and the ``bbox_*``
+                columns of its area.
+
+        Returns:
+            The number of agencies found and reported.
         """
+        city_id = city["id"]
+        city_label = city["label"]
+        country_iso = city["country"]
         logger.info(f"Discovering agencies in {city_label}, {country_iso}")
 
         queries = await self.query_for_country(country_iso)
-        city: dict[str, Any] = {
-            "id": city_id,
-            "label": city_label,
-            "slug": city_slug,
-            "country": country_iso,
-            "viewport_low_lat": viewport_low_lat,
-            "viewport_low_lng": viewport_low_lng,
-            "viewport_high_lat": viewport_high_lat,
-            "viewport_high_lng": viewport_high_lng,
-        }
-
-        # Pre-resolve & cache the viewport once per city so every keyword
-        # hits the cache instead of re-geocoding.  resolve_city_viewport
-        # already checks the dict's viewport_* columns first; after we
-        # resolve, we inject the result so subsequent lookups are free.
-        viewport = await self.resolve_city_viewport(city)
-        city["viewport_low_lat"] = viewport.low_lat
-        city["viewport_low_lng"] = viewport.low_lng
-        city["viewport_high_lat"] = viewport.high_lat
-        city["viewport_high_lng"] = viewport.high_lng
 
         found_places: list[PlaceResult] = []
         seen_place_ids: set[str] = set()
@@ -739,8 +563,8 @@ class DiscoveryPipeline:
         """Discover a city claimed for discovery; mark it ``failed`` if that fails.
 
         Args:
-            city: The claimed ``cities`` row: id, label, slug, country and,
-                when cached, the ``viewport_*`` columns.
+            city: The claimed ``cities`` row: id, label, country and the
+                ``bbox_*`` columns of its area.
 
         Returns:
             The number of agencies found and reported.
@@ -750,16 +574,7 @@ class DiscoveryPipeline:
                 with it as ``discovery_error``.
         """
         try:
-            return await self.discover_city(
-                city_id=city["id"],
-                city_label=city["label"],
-                city_slug=city["slug"],
-                country_iso=city["country"],
-                viewport_low_lat=city.get("viewport_low_lat"),
-                viewport_low_lng=city.get("viewport_low_lng"),
-                viewport_high_lat=city.get("viewport_high_lat"),
-                viewport_high_lng=city.get("viewport_high_lng"),
-            )
+            return await self.discover_city(city)
         except Exception as e:
             logger.error(
                 "Discovery failed for city %s (id=%s): %s — marking as failed",
@@ -820,7 +635,7 @@ class DiscoveryPipeline:
                     count = await self.discover_claimed_city(row)
                 except Exception:
                     # Count the attempt toward the per-country cap so one
-                    # geocoding outage doesn't consume the entire pending queue.
+                    # Places API outage doesn't consume the entire pending queue.
                     country_summary["cities"] += 1
                     continue
 
@@ -838,8 +653,6 @@ class DiscoveryPipeline:
     async def close(self):
         if self.places:
             await self.places.close()
-        if self.geocoding:
-            await self.geocoding.close()
 
 
 # ──────────────────────────────────────────────────────────────────────

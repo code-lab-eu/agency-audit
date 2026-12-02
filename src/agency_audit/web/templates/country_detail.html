@@ -9,7 +9,7 @@
 
 <div class="row">
     <div class="col-md-7">
-        <h5>🏙️ Cities</h5>
+        <h5>🏙️ Cities <small class="text-muted">of at least {{ "{:,}".format(data.min_population) }} inhabitants</small></h5>
         <div class="card mb-4">
             <div class="card-body p-0">
                 <table id="cities-table" class="cities-table table table-sm table-hover mb-0">

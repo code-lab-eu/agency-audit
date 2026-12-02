@@ -76,6 +76,11 @@ def test_title_with_several_cities_uses_largest_population() -> None:
     )
 
 
+def test_title_city_without_population_comes_after_one_with() -> None:
+    village = {**VARNA, "label": "Bistritsa", "population": None}
+    assert phorge.task_title(_website(), [village, VARNA]) == "Scrape Agency BG (Varna, Bulgaria)"
+
+
 def test_title_without_city() -> None:
     assert phorge.task_title(_website(), []) == "Scrape Agency BG"
 

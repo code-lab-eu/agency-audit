@@ -138,10 +138,10 @@ class TestSettingsDefaults:
         assert s.pg_pool_max_size == 10
         assert s.pg_pool_command_timeout == 30
 
-    def test_geonames_defaults(self):
+    def test_city_defaults(self):
         s = Settings()
-        assert s.geonames_min_population == 50000
-        assert "geonames" in s.geonames_url
+        assert s.city_min_population == 50000
+        assert s.overture_release == ""
 
     def test_places_api_defaults(self):
         s = Settings()

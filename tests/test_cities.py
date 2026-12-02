@@ -1,0 +1,435 @@
+"""Tests for agency_audit.cities: Overture localities as cities, and the city of a place.
+
+The Overture reads run against a local release directory laid out as the S3
+bucket is (``{release}/theme=divisions/type=…/*.parquet``), written by DuckDB;
+the database tests use the real database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import asyncpg
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from agency_audit.cities import (
+    Locality,
+    StoredCities,
+    assign_place_cities,
+    connect_duckdb,
+    fetch_localities,
+    import_cities,
+    latest_release,
+    locate,
+    store_localities,
+    unique_slugs,
+)
+from agency_audit.cli import app
+from tests.db_helpers import insert_city, square_wkb
+
+RELEASE = "2026-11-18.0"
+
+
+def _square_wkt(lng: float, lat: float, half: float) -> str:
+    x0, y0, x1, y1 = lng - half, lat - half, lng + half, lat + half
+    return f"POLYGON(({x0} {y0}, {x1} {y0}, {x1} {y1}, {x0} {y1}, {x0} {y0}))"
+
+
+def _write_release(root: Path) -> Path:
+    """Write a small Overture divisions release under *root*; return *root*.
+
+    Madrid has a land area and a larger territorial one; Pinto has its name on
+    the division only; the county, the Portuguese locality and the nameless
+    locality are left out; Aranjuez has no division row.
+    """
+    divisions = root / RELEASE / "theme=divisions"
+    (divisions / "type=division_area").mkdir(parents=True)
+    (divisions / "type=division").mkdir(parents=True)
+    areas = [
+        # id, division_id, name, country, subtype, is_land, wkt
+        ("area-1", "div-madrid", "Madrid", "ES", "locality", True, _square_wkt(-3.7, 40.4, 0.1)),
+        ("area-2", "div-madrid", "Madrid", "ES", "locality", False, _square_wkt(-3.7, 40.4, 0.5)),
+        ("area-3", "div-getafe", "Getafe", "ES", "locality", True, _square_wkt(-3.73, 40.3, 0.03)),
+        ("area-4", "div-pinto", None, "ES", "locality", True, _square_wkt(-3.7, 40.24, 0.02)),
+        ("area-5", "div-county", "Comunidad", "ES", "county", True, _square_wkt(-3.7, 40.4, 1)),
+        ("area-6", "div-lisboa", "Lisboa", "PT", "locality", True, _square_wkt(-9.1, 38.7, 0.1)),
+        (
+            "area-7",
+            "div-aranjuez",
+            "Aranjuez",
+            "ES",
+            "locality",
+            True,
+            _square_wkt(-3.6, 40.0, 0.05),
+        ),
+        ("area-8", "div-nameless", None, "ES", "locality", True, _square_wkt(-3.0, 40.0, 0.01)),
+    ]
+    divisions_rows = [
+        # id, name, country, subtype, population, wikidata, class
+        ("div-madrid", "Madrid", "ES", "locality", 3477497, "Q2807", "city"),
+        ("div-getafe", "Getafe", "ES", "locality", 185180, "Q8807", "city"),
+        ("div-pinto", "Pinto", "ES", "locality", 53000, None, "town"),
+        ("div-county", "Comunidad", "ES", "county", 7000000, "Q5756", None),
+        ("div-lisboa", "Lisboa", "PT", "locality", 545000, "Q597", "city"),
+        ("div-nameless", None, "ES", "locality", None, None, "hamlet"),
+    ]
+    con = connect_duckdb()
+    try:
+        con.execute(
+            "CREATE TABLE area (id TEXT, division_id TEXT, name TEXT, country TEXT, "
+            "subtype TEXT, is_land BOOLEAN, wkt TEXT)"
+        )
+        con.executemany("INSERT INTO area VALUES (?, ?, ?, ?, ?, ?, ?)", areas)
+        con.execute(
+            "CREATE TABLE division (id TEXT, name TEXT, country TEXT, subtype TEXT, "
+            "population INTEGER, wikidata TEXT, class TEXT)"
+        )
+        con.executemany("INSERT INTO division VALUES (?, ?, ?, ?, ?, ?, ?)", divisions_rows)
+        con.execute(
+            f"""
+            COPY (SELECT id, division_id, {{'primary': name}} AS names, country, subtype,
+                         is_land, ST_GeomFromText(wkt) AS geometry
+                  FROM area)
+            TO '{divisions}/type=division_area/part-0.parquet'
+            """
+        )
+        con.execute(
+            f"""
+            COPY (SELECT id, {{'primary': name}} AS names, country, subtype, population,
+                         wikidata, class, ST_GeomFromText('POINT(0 0)') AS geometry
+                  FROM division)
+            TO '{divisions}/type=division/part-0.parquet'
+            """
+        )
+    finally:
+        con.close()
+    return root
+
+
+@pytest.fixture(scope="module")
+def releases(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return str(_write_release(tmp_path_factory.mktemp("overture")))
+
+
+def _locality(
+    division_id: str,
+    label: str,
+    population: int | None = None,
+    *,
+    lng: float = 0.0,
+    lat: float = 0.0,
+    half: float = 0.05,
+    division_class: str | None = "town",
+) -> Locality:
+    return Locality(
+        division_id=division_id,
+        label=label,
+        population=population,
+        wikidata=None,
+        division_class=division_class,
+        geometry=square_wkb(lng, lat, half),
+        bbox_xmin=lng - half,
+        bbox_ymin=lat - half,
+        bbox_xmax=lng + half,
+        bbox_ymax=lat + half,
+    )
+
+
+async def _place(
+    conn: asyncpg.Connection,
+    source_id: str,
+    lng: float | None,
+    lat: float | None,
+    city_id: int | None = None,
+) -> int:
+    place_id: int = await conn.fetchval(
+        "INSERT INTO places (source, source_id, url, url_key, lng, lat, city_id) "
+        "VALUES ('overture', $1, 'https://' || $1 || '.example.com/', $1 || '.example.com', "
+        "$2, $3, $4) RETURNING id",
+        source_id,
+        lng,
+        lat,
+        city_id,
+    )
+    return place_id
+
+
+async def _city_of(conn: asyncpg.Connection, place_id: int) -> int | None:
+    city_id: int | None = await conn.fetchval("SELECT city_id FROM places WHERE id = $1", place_id)
+    return city_id
+
+
+# ---------------------------------------------------------------------------
+# Reading Overture
+# ---------------------------------------------------------------------------
+
+
+class TestFetchLocalities:
+    def test_reads_the_localities_with_an_area_of_the_country(self, releases: str) -> None:
+        localities = fetch_localities("es", RELEASE, releases)
+
+        assert [loc.division_id for loc in localities] == [
+            "div-aranjuez",
+            "div-getafe",
+            "div-madrid",
+            "div-pinto",
+        ]
+
+    def test_takes_population_wikidata_and_class_from_the_division(self, releases: str) -> None:
+        madrid = next(
+            loc for loc in fetch_localities("ES", RELEASE, releases) if loc.label == "Madrid"
+        )
+
+        assert madrid.population == 3477497
+        assert madrid.wikidata == "Q2807"
+        assert madrid.division_class == "city"
+
+    def test_keeps_the_land_area_of_a_division(self, releases: str) -> None:
+        madrid = next(
+            loc for loc in fetch_localities("ES", RELEASE, releases) if loc.label == "Madrid"
+        )
+
+        assert (madrid.bbox_xmin, madrid.bbox_ymin) == pytest.approx((-3.8, 40.3))
+        assert (madrid.bbox_xmax, madrid.bbox_ymax) == pytest.approx((-3.6, 40.5))
+        assert madrid.geometry[:1] in (b"\x00", b"\x01")  # WKB byte order mark
+
+    def test_name_falls_back_to_the_division(self, releases: str) -> None:
+        pinto = next(
+            loc
+            for loc in fetch_localities("ES", RELEASE, releases)
+            if loc.division_id == "div-pinto"
+        )
+
+        assert pinto.label == "Pinto"
+
+    def test_locality_without_division_row_has_no_population(self, releases: str) -> None:
+        aranjuez = next(
+            loc for loc in fetch_localities("ES", RELEASE, releases) if loc.label == "Aranjuez"
+        )
+
+        assert aranjuez.population is None
+        assert aranjuez.wikidata is None
+        assert aranjuez.division_class is None
+
+
+async def test_latest_release_reads_the_stac_catalog() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://stac.overturemaps.org/catalog.json"
+        return httpx.Response(200, json={"type": "Catalog", "latest": "2026-12-16.0"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await latest_release(client) == "2026-12-16.0"
+
+
+# ---------------------------------------------------------------------------
+# Slugs
+# ---------------------------------------------------------------------------
+
+
+class TestUniqueSlugs:
+    def test_most_populous_locality_of_a_name_takes_the_plain_slug(self) -> None:
+        slugs = unique_slugs(
+            [
+                _locality("d-1", "San Juan", 900),
+                _locality("d-2", "San Juan", 25000),
+                _locality("d-3", "San Juan"),
+            ]
+        )
+
+        assert slugs == {"d-2": "san-juan", "d-1": "san-juan-2", "d-3": "san-juan-3"}
+
+    def test_numbered_slug_never_takes_a_real_one(self) -> None:
+        slugs = unique_slugs(
+            [
+                _locality("d-1", "Foo 2", 3000),
+                _locality("d-2", "Foo", 2000),
+                _locality("d-3", "Foo", 1000),
+            ]
+        )
+
+        assert slugs == {"d-1": "foo-2", "d-2": "foo", "d-3": "foo-3"}
+
+    def test_name_without_letters_gets_a_slug(self) -> None:
+        assert unique_slugs([_locality("d-1", "!!!")]) == {"d-1": "locality"}
+
+
+# ---------------------------------------------------------------------------
+# Storing localities
+# ---------------------------------------------------------------------------
+
+
+class TestStoreLocalities:
+    async def test_creates_the_cities(self, db_conn: asyncpg.Connection) -> None:
+        stored = await store_localities(
+            db_conn, "es", [_locality("d-1", "Getafe", 185180), _locality("d-2", "Pinto")]
+        )
+
+        assert stored == StoredCities(created=2)
+        rows = await db_conn.fetch(
+            "SELECT division_id, label, slug, population, division_class, bbox_xmin "
+            "FROM cities WHERE country = 'ES' ORDER BY division_id"
+        )
+        assert [tuple(r) for r in rows] == [
+            ("d-1", "Getafe", "getafe", 185180, "town", -0.05),
+            ("d-2", "Pinto", "pinto", None, "town", -0.05),
+        ]
+
+    async def test_city_keeps_its_id_and_discovery_state(self, db_conn: asyncpg.Connection) -> None:
+        await store_localities(db_conn, "ES", [_locality("d-1", "Getafe", 185180)])
+        city_id = await db_conn.fetchval("SELECT id FROM cities WHERE division_id = 'd-1'")
+        await db_conn.execute("UPDATE cities SET discovery_status = 'done' WHERE id = $1", city_id)
+
+        stored = await store_localities(db_conn, "ES", [_locality("d-1", "Getafe", 190000)])
+
+        assert stored == StoredCities(updated=1)
+        row = await db_conn.fetchrow(
+            "SELECT id, population, discovery_status FROM cities WHERE division_id = 'd-1'"
+        )
+        assert tuple(row) == (city_id, 190000, "done")
+
+    async def test_deletes_the_cities_no_longer_there(self, db_conn: asyncpg.Connection) -> None:
+        await store_localities(
+            db_conn, "ES", [_locality("d-1", "Getafe"), _locality("d-2", "Pinto")]
+        )
+        pinto = await db_conn.fetchval("SELECT id FROM cities WHERE division_id = 'd-2'")
+        place = await _place(db_conn, "in-pinto", None, None, pinto)
+
+        stored = await store_localities(db_conn, "ES", [_locality("d-1", "Getafe")])
+
+        assert stored == StoredCities(updated=1, deleted=1)
+        assert await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 1
+        assert await _city_of(db_conn, place) is None
+
+    async def test_leaves_the_cities_of_other_countries(self, db_conn: asyncpg.Connection) -> None:
+        bg_cities = await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'BG'")
+
+        await store_localities(db_conn, "ES", [_locality("d-1", "Getafe")])
+
+        assert (
+            await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'BG'") == bg_cities
+        )
+
+    async def test_slugs_can_move_between_cities(self, db_conn: asyncpg.Connection) -> None:
+        await store_localities(
+            db_conn, "ES", [_locality("d-1", "San Juan", 2000), _locality("d-2", "San Juan", 1000)]
+        )
+
+        await store_localities(
+            db_conn, "ES", [_locality("d-1", "San Juan", 1000), _locality("d-2", "San Juan", 2000)]
+        )
+
+        rows = await db_conn.fetch(
+            "SELECT division_id, slug FROM cities WHERE country = 'ES' ORDER BY division_id"
+        )
+        assert [tuple(r) for r in rows] == [("d-1", "san-juan-2"), ("d-2", "san-juan")]
+
+    async def test_no_locality_changes_nothing(self, db_conn: asyncpg.Connection) -> None:
+        before = await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'BG'")
+
+        assert await store_localities(db_conn, "BG", []) == StoredCities()
+
+        assert await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'BG'") == before
+
+
+# ---------------------------------------------------------------------------
+# The city of a place
+# ---------------------------------------------------------------------------
+
+
+class TestLocate:
+    def test_point_gets_the_area_that_contains_it(self) -> None:
+        areas = [(1, square_wkb(0, 0, 1), True), (2, square_wkb(5, 5, 1), True)]
+
+        assert locate([(10, 0.5, 0.5), (11, 5.2, 4.9), (12, 3, 3)], areas) == {10: 1, 11: 2}
+
+    def test_preferred_area_comes_before_a_smaller_one(self) -> None:
+        """A city comes before a district inside it that Overture files as a locality."""
+        areas = [(1, square_wkb(0, 0, 0.1), False), (2, square_wkb(0, 0, 1), True)]
+
+        assert locate([(10, 0.01, 0.01)], areas) == {10: 2}
+
+    def test_smallest_area_comes_first(self) -> None:
+        areas = [(1, square_wkb(0, 0, 1), True), (2, square_wkb(0, 0, 0.1), True)]
+
+        assert locate([(10, 0.01, 0.01)], areas) == {10: 2}
+
+    def test_nothing_to_locate(self) -> None:
+        assert locate([], [(1, square_wkb(0, 0, 1), True)]) == {}
+        assert locate([(10, 0.0, 0.0)], []) == {}
+
+
+class TestAssignPlaceCities:
+    async def test_place_gets_the_city_that_contains_it(self, db_conn: asyncpg.Connection) -> None:
+        getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
+        pinto = await insert_city(db_conn, "pinto", 53000, country="ES", lng=-3.6, lat=40.24)
+        in_getafe = await _place(db_conn, "getafe-agency", -3.72, 40.31)
+        moved = await _place(db_conn, "moved-agency", -3.61, 40.25, getafe)
+
+        changed = await assign_place_cities(db_conn, "es")
+
+        assert changed == 2
+        assert await _city_of(db_conn, in_getafe) == getafe
+        assert await _city_of(db_conn, moved) == pinto
+
+    async def test_place_outside_every_city_loses_its_city(
+        self, db_conn: asyncpg.Connection
+    ) -> None:
+        getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
+        await insert_city(db_conn, "pinto", 53000, country="ES", lng=-3.6, lat=40.24)
+        between = await _place(db_conn, "between", -3.665, 40.27, getafe)
+
+        assert await assign_place_cities(db_conn, "ES") == 1
+
+        assert await _city_of(db_conn, between) is None
+
+    async def test_places_without_coordinates_or_abroad_are_left(
+        self, db_conn: asyncpg.Connection
+    ) -> None:
+        getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
+        sofia = await db_conn.fetchval("SELECT id FROM cities WHERE slug = 'sofia'")
+        no_coordinates = await _place(db_conn, "no-coordinates", None, None, getafe)
+        in_sofia = await _place(db_conn, "in-sofia", 23.32, 42.69, sofia)
+
+        assert await assign_place_cities(db_conn, "ES") == 0
+
+        assert await _city_of(db_conn, no_coordinates) == getafe
+        assert await _city_of(db_conn, in_sofia) == sofia
+
+    async def test_country_without_cities(self, db_conn: asyncpg.Connection) -> None:
+        assert await assign_place_cities(db_conn, "PT") == 0
+
+
+async def test_import_cities(db_conn: asyncpg.Connection, releases: str) -> None:
+    """The localities become the cities of the country, and the places get their city."""
+    in_getafe = await _place(db_conn, "getafe-agency", -3.725, 40.305)
+
+    result = await import_cities(db_conn, "ES", RELEASE, releases)
+
+    assert result.localities == 4
+    assert result.stored == StoredCities(created=4)
+    assert result.places_located == 1
+    city = await db_conn.fetchrow(
+        "SELECT c.label, c.slug, c.population, c.wikidata FROM places p "
+        "JOIN cities c ON c.id = p.city_id WHERE p.id = $1",
+        in_getafe,
+    )
+    assert tuple(city) == ("Getafe", "getafe", 185180, "Q8807")
+
+
+async def test_import_cities_command(
+    fresh_db: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``import-cities`` imports the localities of each country it is given."""
+    monkeypatch.setattr("agency_audit.cities.OVERTURE_RELEASES", releases)
+
+    result = await asyncio.to_thread(
+        CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", RELEASE]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Cities from Overture" in result.output
+    rows = await fresh_db.fetch("SELECT slug FROM cities WHERE country = 'ES' ORDER BY slug")
+    assert [r["slug"] for r in rows] == ["aranjuez", "getafe", "madrid", "pinto"]

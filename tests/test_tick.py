@@ -20,7 +20,7 @@ from agency_audit.config import settings
 from agency_audit.discovery import DiscoveryPipeline
 from agency_audit.loop.tick import run_tick
 from agency_audit.urls import website_key
-from tests.db_helpers import link_city
+from tests.db_helpers import insert_city, link_city
 
 WEBSITES_FOUND = 7
 
@@ -58,15 +58,9 @@ def discover() -> Iterator[AsyncMock]:
 async def _add_city(
     conn: asyncpg.Connection, country: str, slug: str, population: int, status: str = "pending"
 ) -> int:
-    city_id: int = await conn.fetchval(
-        "INSERT INTO cities (country, label, slug, population, discovery_status) "
-        "VALUES ($1, $2, $2, $3, $4) RETURNING id",
-        country,
-        slug,
-        population,
-        status,
+    return await insert_city(
+        conn, slug, population, country=country, label=slug, discovery_status=status
     )
-    return city_id
 
 
 async def _set_status(conn: asyncpg.Connection, country: str, slugs: list[str], status: str):
@@ -115,7 +109,7 @@ async def _audit_status(conn: asyncpg.Connection, website_id: int) -> str:
 
 def _discovered_city(discover: AsyncMock) -> str:
     discover.assert_awaited_once()
-    label: str = discover.call_args.kwargs["city_label"]
+    label: str = discover.call_args.args[0]["label"]
     return label
 
 

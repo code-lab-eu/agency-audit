@@ -26,8 +26,8 @@ from fastapi.testclient import TestClient
 
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
-from agency_audit.web.app import WebsitesPage, _score_color, _status_badge, app
-from tests.db_helpers import link_city
+from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
+from tests.db_helpers import insert_city, link_city
 
 # ──────────────────────────────────────────────────────────────────────
 # Client fixture — the FastAPI app runs against the per-test database
@@ -140,17 +140,9 @@ async def _seed_bg_website(fresh_db: asyncpg.Connection) -> int:
 @pytest.fixture
 async def _test_brussels_city(fresh_db: asyncpg.Connection) -> int:
     """Insert a test Brussels (BE) city and return its id."""
-    city_id: int | None = await fresh_db.fetchval(
-        """\
-        INSERT INTO cities (country, label, slug, population,
-                            discovery_status)
-        VALUES ('BE', 'Brussels (test)', 'test-brussels',
-                1000000, 'pending')
-        RETURNING id
-        """
+    return await insert_city(
+        fresh_db, "test-brussels", 1000000, country="BE", label="Brussels (test)"
     )
-    assert city_id is not None, "INSERT ... RETURNING id must return a value"
-    return city_id
 
 
 @pytest.fixture
@@ -197,6 +189,11 @@ def test_score_color_secondary() -> None:
 def test_score_color_danger() -> None:
     assert _score_color(-10) == "text-danger"
     assert _score_color(-1) == "text-danger"
+
+
+def test_population_filter() -> None:
+    assert _population(1286383) == "1,286,383"
+    assert _population(None) == "—"
 
 
 def test_status_badge_known() -> None:
@@ -1073,7 +1070,24 @@ async def test_country_detail(_app_pool: asyncpg.Pool) -> None:
     assert result is not None
     assert result["country"]["iso"] == "BG"
     assert "cities" in result
-    assert len(result["cities"]) == base["total_cities"]
+    # Vidin (48,071) and Kardzhali (43,880) are below the population threshold.
+    assert len(result["cities"]) == base["total_cities"] - 2
+    assert {c["slug"] for c in result["cities"]}.isdisjoint({"vidin", "kardzhali"})
+    assert result["min_population"] == 50000
+
+
+@pytest.mark.asyncio
+async def test_country_detail_lists_the_cities_above_the_threshold(
+    _app_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agency_audit.web.app import _country_detail
+
+    monkeypatch.setattr(settings, "city_min_population", 300_000)
+
+    result = await _country_detail(_app_pool, "BG")
+
+    assert result is not None
+    assert [c["slug"] for c in result["cities"]] == ["sofia", "plovdiv", "varna"]
 
 
 @pytest.mark.asyncio
@@ -1225,7 +1239,10 @@ async def test_run_city_discovery_marks_failed_on_error(fresh_db: asyncpg.Connec
         await _run_city_discovery(sofia_id, "BG")
 
         # Discovery uses the city's stored country, not a caller-supplied ISO.
-        assert discover_city.call_args.kwargs["country_iso"] == "BG"
+        city = discover_city.call_args.args[0]
+        assert city["country"] == "BG"
+        # The bounding box of the city area bounds the search.
+        assert (city["bbox_xmin"], city["bbox_ymax"]) == (23.2719, 42.7477)
 
         # Verify the city was marked 'failed' with error stored.
         from agency_audit.db import get_pool
@@ -1260,7 +1277,7 @@ def test_htmx_city_row_shows_discovery_error(
         try:
             await conn.execute(
                 "UPDATE cities SET discovery_status = 'failed', "
-                "discovery_error = 'Geocoding API not enabled' WHERE id = $1",
+                "discovery_error = 'Places API not enabled' WHERE id = $1",
                 sofia_city_id,
             )
         finally:
@@ -1270,7 +1287,7 @@ def test_htmx_city_row_shows_discovery_error(
 
     response = client.get(f"/htmx/country/BG/cities/{sofia_city_id}/row")
     assert response.status_code == 200
-    assert "Geocoding API not enabled" in response.text
+    assert "Places API not enabled" in response.text
     assert "Failed" in response.text  # status badge
 
 

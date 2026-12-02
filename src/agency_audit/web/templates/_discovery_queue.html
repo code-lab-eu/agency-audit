@@ -11,7 +11,7 @@
                 <tr>
                     <td><strong>{{ ci.label }}</strong></td>
                     <td>{{ ci.country_label }} <small class="text-muted">({{ ci.country }})</small></td>
-                    <td class="text-end">{{ "{:,}".format(ci.population) }}</td>
+                    <td class="text-end">{{ ci.population | population }}</td>
                     <td>{{ 'in_progress' | status_badge }}</td>
                 </tr>
                 {% endfor %}
@@ -38,7 +38,7 @@
                 <tr>
                     <td><strong>{{ ci.label }}</strong></td>
                     <td>{{ ci.country_label }} <small class="text-muted">({{ ci.country }})</small></td>
-                    <td class="text-end">{{ "{:,}".format(ci.population) }}</td>
+                    <td class="text-end">{{ ci.population | population }}</td>
                     <td>
                         <button class="btn btn-xs btn-outline-primary"
                                 hx-post="/htmx/discovery/rediscover/{{ ci.id }}"
@@ -76,7 +76,7 @@
                 <tr>
                     <td><strong>{{ ci.label }}</strong></td>
                     <td>{{ ci.country_label }} <small class="text-muted">({{ ci.country }})</small></td>
-                    <td class="text-end">{{ "{:,}".format(ci.population) }}</td>
+                    <td class="text-end">{{ ci.population | population }}</td>
                     <td class="text-end">{{ ci.websites_found }}</td>
                     <td>
                         <button class="btn btn-xs btn-outline-secondary"
