@@ -219,9 +219,15 @@ async def get_progress() -> dict[str, Any]:
     async with pool.acquire() as conn:
         # Overall counts
         total_countries = await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active = true")
-        total_cities = await conn.fetchval("SELECT COUNT(*) FROM cities")
+        # Discovery progress counts only the cities that discovery claims: those at
+        # or above the population threshold, not every imported locality.
+        total_cities = await conn.fetchval(
+            "SELECT COUNT(*) FROM cities WHERE population >= $1",
+            settings.city_min_population,
+        )
         cities_done = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done'"
+            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done' AND population >= $1",
+            settings.city_min_population,
         )
         cities_pending = await conn.fetchval(
             "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
@@ -253,8 +259,10 @@ async def get_progress() -> dict[str, Any]:
             """SELECT
                    c.iso,
                    c.label,
-                   COUNT(DISTINCT ci.id) AS total_cities,
-                   COUNT(DISTINCT ci.id) FILTER (WHERE ci.discovery_status = 'done') AS cities_done,
+                   COUNT(DISTINCT ci.id) FILTER (WHERE ci.population >= $1) AS total_cities,
+                   COUNT(DISTINCT ci.id) FILTER (
+                       WHERE ci.discovery_status = 'done' AND ci.population >= $1
+                   ) AS cities_done,
                    COUNT(DISTINCT w.id) AS total_websites,
                    COUNT(DISTINCT w.id) FILTER (WHERE w.audit_status = 'audited')
                        AS websites_audited,
@@ -265,7 +273,8 @@ async def get_progress() -> dict[str, Any]:
                LEFT JOIN websites w ON w.id = wc.website_id
                WHERE c.active = true
                GROUP BY c.iso, c.label
-               ORDER BY c.label"""
+               ORDER BY c.label""",
+            settings.city_min_population,
         )
 
         # Recent runs

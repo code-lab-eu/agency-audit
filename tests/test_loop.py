@@ -587,7 +587,8 @@ class TestTracking:
     async def test_get_progress_empty_db(self, fresh_db: asyncpg.Connection):
         """get_progress should return reference counts on a pristine database.
 
-        The database is seeded with 44 countries (4 active) and 20 BG cities.
+        The database is seeded with 44 countries (4 active) and 20 BG cities, 18 of
+        them at or above the population threshold.
         Mutable tables (websites, places, discovery_log) are empty, so
         website counts are exactly zero.
         """
@@ -601,7 +602,7 @@ class TestTracking:
 
         overview = data["overview"]
         assert overview["countries"] == 4  # 4 active countries in seed data
-        assert overview["cities_total"] == 20
+        assert overview["cities_total"] == 18
         # Pristine database — no websites exist.
         assert overview["websites_total"] == 0
         assert overview["websites_audited"] == 0

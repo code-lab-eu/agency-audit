@@ -962,7 +962,11 @@ async def _baseline(pool: asyncpg.Pool) -> dict[str, int]:
     async with pool.acquire() as conn:
         return {
             "active_countries": await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active"),
-            "total_cities": await conn.fetchval("SELECT COUNT(*) FROM cities"),
+            # Cities that discovery claims: at or above the threshold.
+            "total_cities": await conn.fetchval(
+                "SELECT COUNT(*) FROM cities WHERE population >= $1",
+                settings.city_min_population,
+            ),
             "total_websites": await conn.fetchval("SELECT COUNT(*) FROM websites"),
             "audited_websites": await conn.fetchval(
                 "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
@@ -1028,7 +1032,7 @@ async def test_country_list(_app_pool: asyncpg.Pool) -> None:
     isos = {r["iso"] for r in result}
     assert isos == {"BE", "BG", "ES", "RS"}
 
-    # BG has the 20 seeded cities.
+    # BG has the 20 seeded cities, 18 of them at or above the threshold.
     bg = [r for r in result if r["iso"] == "BG"][0]
     assert bg["city_count"] == base["total_cities"]
     assert bg["websites_discovered"] == 0  # no websites yet
@@ -1074,7 +1078,7 @@ async def test_country_detail(_app_pool: asyncpg.Pool) -> None:
     assert result["country"]["iso"] == "BG"
     assert "cities" in result
     # Vidin (48,071) and Kardzhali (43,880) are below the population threshold.
-    assert len(result["cities"]) == base["total_cities"] - 2
+    assert len(result["cities"]) == base["total_cities"]
     assert {c["slug"] for c in result["cities"]}.isdisjoint({"vidin", "kardzhali"})
     assert result["min_population"] == 50000
 
@@ -1164,30 +1168,44 @@ async def test_discovery_queue(_app_pool: asyncpg.Pool) -> None:
 async def test_pending_cities_below_threshold_are_not_discovery_work(
     _app_pool: asyncpg.Pool,
 ) -> None:
-    """A pending city below the threshold, or without population, is never claimed.
+    """A city below the threshold, or without population, is never claimed.
 
-    It is neither in the discovery queue nor in a pending count.
+    It is neither in the discovery queue nor in a count of discovery progress: not
+    pending, not done and not in the total that progress divides by.
     """
+    from agency_audit.loop.tracking import get_progress
     from agency_audit.web.app import _country_list, _discovery_queue, _overview_stats
 
     base = await _baseline(_app_pool)
     async with _app_pool.acquire() as conn:
         await insert_city(conn, "tiny-village", settings.city_min_population - 1)
         await insert_city(conn, "no-population", None)
+        await insert_city(
+            conn, "done-village", settings.city_min_population - 1, discovery_status="done"
+        )
 
     queue = await _discovery_queue(_app_pool)
     slugs = {c["slug"] for c in queue["pending"]}
     assert not slugs & {"tiny-village", "no-population"}
     assert queue["counts"]["pending"] == base["pending_cities"]
-    assert queue["counts"]["total"] == base["total_cities"] + 2
+    assert queue["counts"]["total"] == base["total_cities"]
 
     stats = await _overview_stats(_app_pool)
     assert stats["cities_pending"] == base["pending_cities"]
-    assert stats["cities_total"] == base["total_cities"] + 2
+    assert stats["cities_total"] == base["total_cities"]
+    assert stats["cities_done"] == 0
 
     bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
     assert bg["cities_pending"] == base["pending_cities"]
-    assert bg["city_count"] == base["total_cities"] + 2
+    assert bg["city_count"] == base["total_cities"]
+    assert bg["cities_done"] == 0
+
+    progress = await get_progress()
+    assert progress["overview"]["cities_total"] == base["total_cities"]
+    assert progress["overview"]["cities_done"] == 0
+    bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
+    assert bg_progress["total_cities"] == base["total_cities"]
+    assert bg_progress["cities_done"] == 0
 
 
 @pytest.mark.asyncio

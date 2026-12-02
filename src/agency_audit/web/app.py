@@ -81,12 +81,20 @@ templates.env.globals["phorge_task_url"] = phorge.task_url
 async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     async with pool.acquire() as conn:
         countries = await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active")
-        cities_total = await conn.fetchval("SELECT COUNT(*) FROM cities")
+        # Discovery progress counts only the cities that discovery claims: those at
+        # or above the population threshold, not every imported locality.
+        cities_total = await conn.fetchval(
+            "SELECT COUNT(*) FROM cities WHERE population >= $1",
+            settings.city_min_population,
+        )
         cities_done = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done'"
+            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done' AND population >= $1",
+            settings.city_min_population,
         )
         cities_in_progress = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'in_progress'"
+            "SELECT COUNT(*) FROM cities"
+            " WHERE discovery_status = 'in_progress' AND population >= $1",
+            settings.city_min_population,
         )
         cities_pending = await conn.fetchval(
             "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
@@ -142,9 +150,10 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             SELECT
                 c.iso,
                 c.label,
-                COUNT(DISTINCT ci.id) AS city_count,
+                COUNT(DISTINCT CASE WHEN ci.population >= $1
+                    THEN ci.id END) AS city_count,
                 COUNT(DISTINCT CASE WHEN ci.discovery_status = 'done'
-                    THEN ci.id END) AS cities_done,
+                    AND ci.population >= $1 THEN ci.id END) AS cities_done,
                 COUNT(DISTINCT CASE WHEN ci.discovery_status = 'pending'
                     AND ci.population >= $1 THEN ci.id END) AS cities_pending,
                 COUNT(DISTINCT w.id) AS websites_discovered,
@@ -502,7 +511,7 @@ async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
                 SUM(CASE WHEN discovery_status = 'in_progress' THEN 1 ELSE 0 END) AS in_progress,
                 SUM(CASE WHEN discovery_status = 'done' THEN 1 ELSE 0 END) AS done,
                 SUM(CASE WHEN discovery_status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
-                COUNT(*) AS total
+                SUM(CASE WHEN population >= $1 THEN 1 ELSE 0 END) AS total
             FROM cities
             """,
             settings.city_min_population,
