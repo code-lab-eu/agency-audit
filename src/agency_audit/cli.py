@@ -127,7 +127,12 @@ def import_cities_cmd(
     from agency_audit.places import rebuild_websites
 
     async def _run():
-        chosen = check_release(release or settings.overture_release or await latest_release())
+        try:
+            chosen = check_release(release or settings.overture_release or await latest_release())
+        except ValueError as exc:
+            # The message holds the release as given, so no Rich markup in it.
+            console.print(str(exc), style="red", markup=False)
+            raise typer.Exit(2) from None
         conn = await asyncpg.connect(dsn=settings.dsn)
         try:
             if countries:

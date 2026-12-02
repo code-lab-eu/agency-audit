@@ -470,6 +470,7 @@ async def test_import_cities_command_refuses_a_malformed_release(
         CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", "x'y"]
     )
 
-    assert result.exit_code != 0
-    assert isinstance(result.exception, ValueError)
+    assert result.exit_code == 2
+    assert "Not an Overture release name (YYYY-MM-DD.N): \"x'y\"" in result.output
+    assert "Traceback" not in result.output
     assert await fresh_db.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
