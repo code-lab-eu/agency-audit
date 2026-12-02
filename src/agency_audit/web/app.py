@@ -10,7 +10,7 @@ from typing import Any
 
 import asyncpg
 import httpx
-from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -18,6 +18,8 @@ from markupsafe import Markup
 from agency_audit import phorge
 from agency_audit.config import settings
 from agency_audit.db import get_pool
+from agency_audit.places import RebuildResult, add_identity_override, remove_identity_override
+from agency_audit.urls import OVERRIDE_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -521,6 +523,44 @@ async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str
     return [dict(r) for r in rows]
 
 
+#: The identity overrides as the dashboard shows them: title and meaning of each rule.
+OVERRIDE_RULE_TEXT = {
+    "excluded_domains": (
+        "Excluded domains",
+        "Portals and social networks, never an agency website: their places are not recorded.",
+    ),
+    "split_by_subdomain": (
+        "Split by subdomain",
+        "Hosting platforms missing from the Public Suffix List: each subdomain is a website.",
+    ),
+    "split_by_country": (
+        "Split by country",
+        "Groups whose country entities share one domain: one website per country"
+        " of the places (key domain|CC).",
+    ),
+}
+
+
+async def _identity_overrides(pool: asyncpg.Pool) -> dict[str, list[str]]:
+    """The domains of each identity override, in the order of ``OVERRIDE_RULES``."""
+    rows = await pool.fetch(
+        "SELECT rule, domain FROM website_identity_overrides ORDER BY rule, domain"
+    )
+    overrides: dict[str, list[str]] = {rule: [] for rule in OVERRIDE_RULES}
+    for row in rows:
+        overrides[row["rule"]].append(row["domain"])
+    return overrides
+
+
+def _rebuild_summary(rebuilt: RebuildResult) -> str:
+    return (
+        f"Websites rebuilt: {rebuilt.places_rekeyed} places re-keyed, "
+        f"{rebuilt.places_deleted} places on excluded domains deleted, "
+        f"{rebuilt.websites_moved} websites with a Phorge task moved, "
+        f"{rebuilt.websites_deleted} websites deleted, {rebuilt.websites_created} created."
+    )
+
+
 # --- Routes --------------------------------------------------------------------
 
 
@@ -609,6 +649,21 @@ async def discovery_queue(request: Request):
         request,
         "discovery.html",
         {"data": data, "page": "discovery"},
+    )
+
+
+@app.get("/identity", response_class=HTMLResponse)
+async def identity_overrides(request: Request):
+    """The website identity overrides, with forms to change them."""
+    pool = await get_pool()
+    return templates.TemplateResponse(
+        request,
+        "identity.html",
+        {
+            "overrides": await _identity_overrides(pool),
+            "rule_text": OVERRIDE_RULE_TEXT,
+            "page": "identity",
+        },
     )
 
 
@@ -869,6 +924,54 @@ async def htmx_phorge_task(request: Request, website_id: int):
             task.phid,
         )
     return render(task_id=task.id)
+
+
+async def _render_identity_overrides(
+    request: Request, message: str | None = None, error: str | None = None
+) -> HTMLResponse:
+    pool = await get_pool()
+    return templates.TemplateResponse(
+        request,
+        "_identity_overrides.html",
+        {
+            "overrides": await _identity_overrides(pool),
+            "rule_text": OVERRIDE_RULE_TEXT,
+            "message": message,
+            "error": error,
+        },
+    )
+
+
+@app.post("/htmx/identity/add", response_class=HTMLResponse)
+async def htmx_add_identity_override(
+    request: Request, rule: str = Form(...), domain: str = Form(...)
+):
+    """Add a domain to an identity override, rebuild the websites, re-render the overrides."""
+    pool = await get_pool()
+    try:
+        async with pool.acquire() as conn:
+            stored, rebuilt = await add_identity_override(conn, rule, domain)
+    except ValueError as exc:
+        return await _render_identity_overrides(request, error=str(exc))
+    return await _render_identity_overrides(
+        request, message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}"
+    )
+
+
+@app.post("/htmx/identity/remove", response_class=HTMLResponse)
+async def htmx_remove_identity_override(
+    request: Request, rule: str = Form(...), domain: str = Form(...)
+):
+    """Remove a domain from an identity override, rebuild the websites, re-render the overrides."""
+    pool = await get_pool()
+    try:
+        async with pool.acquire() as conn:
+            rebuilt = await remove_identity_override(conn, rule, domain)
+    except ValueError as exc:
+        return await _render_identity_overrides(request, error=str(exc))
+    return await _render_identity_overrides(
+        request, message=f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}"
+    )
 
 
 @app.get("/htmx/recent-activity", response_class=HTMLResponse)

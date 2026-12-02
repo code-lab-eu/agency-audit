@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
+from agency_audit.places import Place, record_place
 from agency_audit.web.app import WebsitesPage, _score_color, _status_badge, app
 from tests.db_helpers import link_city
 
@@ -1520,3 +1521,84 @@ async def test_phorge_task_conduit_error_stores_nothing(
     assert "text-danger" in response.text
     assert "Create Phorge ticket" not in response.text
     assert await _phorge_task(fresh_db, _seed_bg_website) == (None, None)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Website identity overrides
+# ──────────────────────────────────────────────────────────────────────
+
+
+def test_identity_page_lists_the_overrides(client: TestClient) -> None:
+    response = client.get("/identity")
+
+    assert response.status_code == 200
+    assert 'href="/identity"' in response.text
+    for heading in ("Excluded domains", "Split by subdomain", "Split by country"):
+        assert heading in response.text
+    for domain in ("idealista.com", "webnode.es", "engelvoelkers.com"):
+        assert f"<span>{domain}</span>" in response.text
+
+
+async def test_adding_a_split_by_country_domain_on_the_dashboard_splits_its_websites(
+    client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    madrid: int = await fresh_db.fetchval(
+        "INSERT INTO cities (country, label, slug, population)"
+        " VALUES ('ES', 'Madrid', 'madrid', 3000000) RETURNING id"
+    )
+    for source_id, city_id in [("s-bg", sofia_city_id), ("s-es", madrid)]:
+        await record_place(
+            fresh_db,
+            Place("overture", source_id, "https://www.sothebysrealty.com/", city_id=city_id),
+        )
+
+    response = client.post(
+        "/htmx/identity/add", data={"rule": "split_by_country", "domain": "sothebysrealty.com"}
+    )
+
+    assert response.status_code == 200
+    assert "Added sothebysrealty.com to split_by_country" in response.text
+    assert "2 created" in response.text
+    assert "<span>sothebysrealty.com</span>" in response.text
+    keys = await fresh_db.fetch("SELECT url_key FROM websites ORDER BY url_key")
+    assert [k["url_key"] for k in keys] == ["sothebysrealty.com|BG", "sothebysrealty.com|ES"]
+
+
+async def test_removing_an_override_on_the_dashboard(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    response = client.post(
+        "/htmx/identity/remove", data={"rule": "excluded_domains", "domain": "linktr.ee"}
+    )
+
+    assert response.status_code == 200
+    assert "Removed linktr.ee from excluded_domains" in response.text
+    assert "<span>linktr.ee</span>" not in response.text
+    assert not await fresh_db.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM website_identity_overrides WHERE domain = 'linktr.ee')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "error"),
+    [
+        ("/htmx/identity/add", {"rule": "excluded_domains", "domain": " "}, "not a domain"),
+        ("/htmx/identity/add", {"rule": "split_by_city", "domain": "x.es"}, "unknown identity"),
+        ("/htmx/identity/remove", {"rule": "split_by_city", "domain": "x.es"}, "unknown identity"),
+    ],
+)
+async def test_an_invalid_override_change_shows_an_error(
+    client: TestClient,
+    fresh_db: asyncpg.Connection,
+    path: str,
+    data: dict[str, str],
+    error: str,
+) -> None:
+    before = await fresh_db.fetchval("SELECT count(*) FROM website_identity_overrides")
+
+    response = client.post(path, data=data)
+
+    assert response.status_code == 200
+    assert "alert-danger" in response.text
+    assert error in response.text
+    assert await fresh_db.fetchval("SELECT count(*) FROM website_identity_overrides") == before
