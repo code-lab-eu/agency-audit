@@ -628,14 +628,13 @@ async def test_tick_logs_its_summary(
     """tick writes its summary through the configured JSON log handler."""
     monkeypatch.setattr(settings, "log_format", "json")
     monkeypatch.setattr(settings, "log_level", "INFO")
-    monkeypatch.setattr(settings, "google_maps_api_key", "test-key")
-    await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
+    monkeypatch.setattr(settings, "discovery_sources", [])
 
     result = await asyncio.to_thread(runner.invoke, app, ["tick"])
 
     assert result.exit_code == 0, result.output
     messages = [json.loads(line)["message"] for line in result.output.splitlines()]
-    assert "Tick: 0 audited, 0 failed, no city discovered" in messages
+    assert "Tick: 0 audited, 0 failed, no refresh due" in messages
 
 
 def test_log_level_option_overrides_setting(monkeypatch: pytest.MonkeyPatch) -> None:

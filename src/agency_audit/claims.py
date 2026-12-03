@@ -26,13 +26,14 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     """Claim up to *limit* pending websites for audit.
 
     The websites in a city of at least ``AGENCY_AUDIT_CITY_MIN_POPULATION``
-    come first, those of the most populous city first; then the others,
-    oldest first.
+    come first, those of the most populous city first; then the other
+    websites with a city, then those without a city, oldest first.
 
     Args:
         limit: Maximum number of websites to claim.
-        country: ISO code; when given, only websites linked to a city in that
-            country are claimed.
+        country: ISO code; when given, only the websites with a place in that
+            country are claimed, and those without any place: a website with a
+            Phorge task that no source finds any more stays queued.
 
     Returns:
         The claimed rows (id, url, label), now
@@ -46,24 +47,23 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
         WHERE id IN (
             SELECT w.id
             FROM websites w
+            LEFT JOIN LATERAL (
+                SELECT max(c.population) FILTER (WHERE c.population >= $3) AS population,
+                       count(c.id) > 0 AS has_city,
+                       count(*) > 0 AS has_place
+                FROM places p
+                LEFT JOIN cities c ON c.id = p.city_id
+                WHERE p.url_key = w.url_key
+                  AND ($2::text IS NULL OR coalesce(p.country, c.country) = $2)
+            ) wp ON true
             WHERE w.audit_status = 'pending'
               AND w.audit_attempts < 3
-              AND ($2::text IS NULL OR EXISTS (
-                  SELECT 1
-                  FROM website_cities wc
-                  JOIN cities c ON c.id = wc.city_id
-                  WHERE wc.website_id = w.id AND c.country = $2
+              AND ($2::text IS NULL OR wp.has_place OR NOT EXISTS (
+                  SELECT 1 FROM places p WHERE p.url_key = w.url_key
               ))
-            ORDER BY (
-                SELECT max(c.population)
-                FROM website_cities wc
-                JOIN cities c ON c.id = wc.city_id
-                WHERE wc.website_id = w.id
-                  AND c.population >= $3
-                  AND ($2::text IS NULL OR c.country = $2)
-            ) DESC NULLS LAST, w.id
+            ORDER BY wp.population DESC NULLS LAST, wp.has_city DESC, w.id
             LIMIT $1
-            FOR UPDATE SKIP LOCKED
+            FOR UPDATE OF w SKIP LOCKED
         )
         RETURNING id, url, label
         """,

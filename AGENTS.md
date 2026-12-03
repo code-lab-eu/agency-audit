@@ -24,10 +24,12 @@ audits them, and ranks them as scraping candidates, so the team can choose which
 scraper to implement next in `code-lab-eu/real_estate_scraper`. It publishes
 nothing; audit results stay in its database and dashboard.
 
-Core flow: discover agencies via Google Maps (API or browser scrape) →
-audit each site with 7 checks → score 0–100 → queue re-audits for stale
-entries.  The full loop (`discover → audit → QC → reaudit`) runs
-country-by-country through the orchestrator.
+Core flow: refresh the places of a country from the discovery sources
+(Overture Maps Places; Google Maps until it is removed) → audit each site with
+7 checks → score 0–100 → queue re-audits for stale entries.  The daily run
+(`agency-audit tick`) refreshes one country per new source release and audits;
+the full loop (`discover → audit → QC → reaudit`) runs country-by-country
+through the orchestrator.
 
 ## Data is disposable
 
@@ -147,8 +149,8 @@ uv run agency-audit batch-audit --urls "https://a.bg,https://b.bg" --concurrency
 # Run the full operational loop for one country
 uv run agency-audit run --country BG
 
-# Daily bounded run: audit up to AGENCY_AUDIT_DAILY_AUDIT_LIMIT websites, then
-# discover one city when no audit is pending
+# Daily bounded run: refresh the places of one active country when a source has a
+# newer release, then audit up to AGENCY_AUDIT_DAILY_AUDIT_LIMIT websites
 uv run agency-audit tick
 
 # Discovery only (Google Maps API + browser fallback)
@@ -172,7 +174,8 @@ agency-audit/
     discovery.py              # Google Maps Places discovery pipeline
     mcp_server.py             # FastMCP tools (get_next_city, submit_audit, …)
     phorge.py                 # Conduit client; Phorge scraping task title and description
-    places.py                 # Place records keyed by (source, source_id); record_place, log_found, rebuild_websites, identity override edits
+    places.py                 # Place records keyed by (source, source_id); record_place, refresh_places, log_found, rebuild_websites, identity override edits
+    sources.py                # Discovery sources (protocol, SOURCES registry, Overture via DuckDB), release per country
     urls.py                   # Website identity: website_key (registrable domain), website_url (home page to fetch), IdentityRules
     audit/                    # Website audit logic (7 modules)
       __init__.py             # Public API: audit_website, audit_websites, AuditData, compute_score
@@ -192,10 +195,10 @@ agency-audit/
       orchestrator.py         # Country-by-country loop executor
       qc.py                   # Duplicate detection, suspicious score flagging
       reaudit.py              # Re-audit scheduling (stale >30 days)
-      tick.py                 # Daily bounded run (`agency-audit tick`)
+      tick.py                 # Daily bounded run (`agency-audit tick`): refresh one country, audit
       retry.py                # Exponential backoff retry (3 attempts)
       tracking.py             # Progress tracking via discovery_log / audit_log
-    migrations/               # SQL migrations, applied in file name order (001_init … 016_add_website_identity_overrides)
+    migrations/               # SQL migrations, applied in file name order (001_init … 017_place_refreshes)
     seed/                     # Seed data (countries.sql)
     web/                      # FastAPI + HTMX + Jinja2 dashboard
       app.py                  # FastAPI app, routes, template filters
@@ -249,6 +252,10 @@ agency-audit/
   pydantic-settings does. The module-level `settings` has already read `.env`
   at import, so a test whose outcome depends on one of its values, such as
   `google_maps_api_key`, sets that value with `monkeypatch.setattr(settings, ...)`
+- **Overture in tests:** a test never reads S3. A test that runs the tick sets
+  `settings.discovery_sources`, to `[]` or to a source on a local release
+  (`tests/overture_helpers.py`): with the default, the tick reads the STAC
+  catalog and downloads a whole country
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →
   `src/agency_audit/loop/`)
@@ -335,18 +342,28 @@ the changes on a fresh branch without rewriting history on the shared one.
   `agency_audit.places.rebuild_websites` recomputes the place keys by the
   stored overrides and the installed PSL snapshot, deletes the websites whose
   key no place has and creates the missing ones; a website with a Phorge task
-  keeps its row and takes the new key of its places; when it cannot, it is
-  deleted and `RebuildResult.phorge_tasks_lost` names its task, which `/identity`
-  shows as a warning.  A change of the overrides (`add_identity_override`, which
+  is never deleted: it keeps its row and takes the new key of its places, or
+  keeps its old key when another website with a task holds the new one or no
+  place is left.  A change of the overrides (`add_identity_override`, which
   stores an eTLD+1 only, and `remove_identity_override`) runs it in the same
   transaction, unless the change is a no-op, and `db-init` and `serve` run it
   after the migrations, for a `tldextract` upgrade.  Link a Phorge task with
   `agency_audit.places.link_phorge_task`, which takes the overrides lock so that
   a rebuild cannot delete the website meanwhile.  The cities of
-  a website are the cities of its active places (view `website_cities`); its
-  display name, phone and address come from its active place with the highest
+  a website are the cities of its places (view `website_cities`); its
+  display name, phone and address come from its place with the highest
   `confidence`, OSM records last (view `website_place`). Write places with
   `agency_audit.places.record_place`; `website_cities` is a view
+- **Discovery sources:** A source (`agency_audit.sources`) has a `name`, its
+  `latest_release()` and `refresh(conn, country, release)`; `SOURCES` holds
+  them by name and `AGENCY_AUDIT_DISCOVERY_SOURCES` names those the tick runs.
+  A refresh writes every place of a country at once with
+  `agency_audit.places.refresh_places`: upsert on `(source, source_id)`, city
+  by point-in-polygon, then the places of that source and country it did not
+  find are deleted (a place that returns is a new row) and the websites are
+  rebuilt; a failed refresh changes nothing.  `place_refreshes` stores the
+  release and refresh time per source and country; the tick refreshes the
+  first active country whose release is older than the latest
 - **Cities:** A city is an Overture Maps locality with its area
   (`agency_audit.cities`, `agency-audit import-cities`): `cities.geometry` is
   the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;
@@ -356,7 +373,7 @@ the changes on a fresh branch without rewriting history on the shared one.
   imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` orders the audits, selects
   the cities of the dashboard list and limits Google discovery
   (`claim_next_city`); every query of pending discovery work (queue, pending
-  counts, `list-pending`, the tick log) uses the same floor.  Tests insert cities with
+  counts, `list-pending`) uses the same floor.  Tests insert cities with
   `tests.db_helpers.insert_city`
 - **MCP server:** Exposes 5 tools (`get_next_city`, `report_website`,
   `get_unaudited_website`, `submit_audit`, `get_stats`) for agent-driven
