@@ -11,8 +11,11 @@ import importlib
 import os
 
 import asyncpg
+import pytest
 
+from agency_audit.config import settings
 from agency_audit.scripts.discovery_helper import list_pending
+from tests.db_helpers import insert_city
 
 
 async def test_list_pending_by_country(fresh_db: asyncpg.Connection) -> None:
@@ -54,6 +57,23 @@ async def test_list_pending_country_no_pending(fresh_db: asyncpg.Connection) -> 
     """A country with no pending cities returns an empty list."""
     results = await list_pending(country_iso="ZZ", limit=5)
     assert results == []
+
+
+async def test_list_pending_leaves_out_cities_below_the_threshold(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cities below the threshold, or without population, are not handed to discovery."""
+    # 18 of the 20 seeded BG cities are at or above 50,000.
+    monkeypatch.setattr(settings, "city_min_population", 50_000)
+    await insert_city(fresh_db, "tiny-village", settings.city_min_population - 1)
+    await insert_city(fresh_db, "no-population", None)
+
+    for results in (
+        await list_pending(country_iso="BG", limit=50),
+        await list_pending(limit=50),
+    ):
+        assert len(results) == 18
+        assert all(r["population"] >= settings.city_min_population for r in results)
 
 
 async def test_import_preserves_cwd(fresh_db: asyncpg.Connection) -> None:

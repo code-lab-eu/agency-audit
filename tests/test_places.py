@@ -19,6 +19,7 @@ from agency_audit.places import (
     rebuild_websites,
     record_place,
 )
+from tests.db_helpers import insert_city
 
 
 async def _city_id(conn: asyncpg.Connection, slug: str) -> int:
@@ -181,11 +182,7 @@ async def test_split_by_country_place_is_keyed_by_the_country_of_its_city(
     db_conn: asyncpg.Connection,
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
-    await db_conn.execute(
-        "INSERT INTO cities (country, label, slug, population) "
-        "VALUES ('ES', 'Madrid', 'madrid-test', 3000000)"
-    )
-    madrid = await db_conn.fetchval("SELECT id FROM cities WHERE slug = 'madrid-test'")
+    madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
     url = "https://www.engelvoelkers.com/es/madrid"
 
     in_bg = await record_place(db_conn, _place("ev-1", url=url, city_id=sofia))
@@ -309,11 +306,7 @@ async def test_rebuild_websites_follows_a_new_split_by_country_domain(
     db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
-    await db_conn.execute(
-        "INSERT INTO cities (country, label, slug, population) "
-        "VALUES ('ES', 'Madrid', 'madrid-test', 3000000)"
-    )
-    madrid = await db_conn.fetchval("SELECT id FROM cities WHERE slug = 'madrid-test'")
+    madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
     url = "https://www.sothebys-test.com/"
     await record_place(db_conn, _place("s-bg", url=url, city_id=sofia))
     await record_place(db_conn, _place("s-es", url=url, city_id=madrid))
@@ -385,11 +378,7 @@ async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_p
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
     plovdiv = await _city_id(db_conn, "plovdiv")
-    await db_conn.execute(
-        "INSERT INTO cities (country, label, slug, population) "
-        "VALUES ('ES', 'Madrid', 'madrid-test', 3000000)"
-    )
-    madrid = await db_conn.fetchval("SELECT id FROM cities WHERE slug = 'madrid-test'")
+    madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
     url = "https://www.sothebys-test.com/"
     for source_id, city in [("s-bg1", sofia), ("s-bg2", plovdiv), ("s-es", madrid)]:
         await record_place(db_conn, _place(source_id, url=url, city_id=city))

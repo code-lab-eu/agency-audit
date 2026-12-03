@@ -54,8 +54,11 @@ agency-audit application serving the dashboard.
 
    ```bash
    docker compose exec app agency-audit seed-countries
-   docker compose exec app agency-audit import-geonames
+   docker compose exec app agency-audit import-cities
    ```
+
+   `import-cities` reads the [cities](#cities) of the active countries from
+   Overture Maps; run it again after a country is unlocked.
 
 4. Verify everything is running:
 
@@ -96,7 +99,7 @@ published, on `127.0.0.1:8000`; the database is not reachable from the host.
 3. Load the reference data:
    ```bash
    podman exec agency-audit agency-audit seed-countries
-   podman exec agency-audit agency-audit import-geonames
+   podman exec agency-audit agency-audit import-cities
    ```
 
 4. Schedule the [daily run](#daily-run). Quadlet generates
@@ -149,27 +152,27 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_PG_USER` | `agency_audit` | PostgreSQL user |
 | `AGENCY_AUDIT_PG_PASSWORD` | *(empty)* | PostgreSQL password |
 | `AGENCY_AUDIT_PG_DATABASE` | `agency_audit` | PostgreSQL database |
-| `AGENCY_AUDIT_GEONAMES_MIN_POPULATION` | `50000` | Minimum population for city import |
-| `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` | *(empty)* | Google Maps API key (Places + Geocoding), **required** for the `discover` command |
+| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and searched by Google discovery |
+| `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
+| `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` | *(empty)* | Google Maps API key (Places), **required** for the `discover` command |
 
 The Docker Compose stack sets the database variables automatically; you only
 need to provide `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` to enable discovery.
 
 ### Google Maps API key
 
-Discovery uses two Google Maps Platform APIs on a single key: the **Places
-API** (finding agencies) and the **Geocoding API** (resolving a city name to a
-bounding box). To set the key up:
+Discovery uses the Google Maps **Places API** to find agencies, within the
+bounding box of the area of a city. To set the key up:
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/), select or
    create a project with billing enabled.
-2. Under **APIs & Services → Enabled APIs & services**, enable both the
-   **Places API** and the **Geocoding API** for that project.
+2. Under **APIs & Services → Enabled APIs & services**, enable the
+   **Places API** for that project.
 3. Under **APIs & Services → Credentials**, create an API key (or reuse an
    existing one).
-4. If the key has **API restrictions** set to "Restrict key", add both the
-   Places API and the Geocoding API to its allowed list. (Enabling an API for
-   the project is not enough on its own — a restricted key must also list it.)
+4. If the key has **API restrictions** set to "Restrict key", add the Places
+   API to its allowed list. (Enabling an API for the project is not enough on
+   its own — a restricted key must also list it.)
 5. Set the key as `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` in your `.env`.
 
 Restriction changes can take a few minutes to propagate. If a request returns
@@ -180,6 +183,36 @@ the key's allowed API list.
 
 Run any command inside the running stack by prefixing it with
 `docker compose exec app`. The examples below show the bare commands.
+
+### Cities
+
+The cities of a country are its [Overture Maps](https://overturemaps.org/)
+localities: the divisions of subtype `locality` that have an area, with their
+population and Wikidata id, all from OpenStreetMap. `import-cities` reads them
+with DuckDB from the Overture release on S3, without credentials, and replaces
+the cities of each country with them; a city whose locality is gone is deleted.
+
+```bash
+# The active countries, from the latest Overture release
+agency-audit import-cities
+
+# Some countries, from one release
+agency-audit import-cities --countries ES,BG --release 2026-11-18.0
+```
+
+Every locality is imported, whatever its population (Spain: 8,653 localities,
+57 s to read on release 2026-11-18.0). The cities of at least
+`AGENCY_AUDIT_CITY_MIN_POPULATION` (25,000) inhabitants are audited first and
+make the city list of a country on the dashboard; Google discovery searches
+only these cities, and the discovery queue, the pending counts of the dashboard
+and `get_stats` count only these.
+
+A place gets its city by its coordinates: the locality whose polygon contains
+it, tested with DuckDB `spatial`. Overture files some administrative areas as
+localities too, without a class, such as the comarca Barcelonès around
+Barcelona or the districts of Sofia; a locality with a class (city, town,
+village, hamlet) comes first, then the smallest one. After an import, the
+places of the country with coordinates get their city again.
 
 ### Discover agencies
 
@@ -243,10 +276,11 @@ audited:
 2. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
    of the active countries, lowest `discovery_rank` first.
 3. When no pending audit is left, discover one city: the largest pending city
-   among the 5 largest cities of the lowest-ranked active country that has
-   one. A failed city waits for the rediscover button of the dashboard. When
-   all 5 largest cities of every active country are discovered, the run logs
-   that the next country can be unlocked.
+   of at least `AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants among the 5
+   largest cities of the lowest-ranked active country that has one. A failed
+   city waits for the rediscover button of the dashboard. When those of the 5
+   largest cities of every active country are discovered, the run logs that
+   the next country can be unlocked.
 4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 ```bash

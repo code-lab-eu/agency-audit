@@ -87,8 +87,8 @@ uv run agency-audit db-init
 # Seed 44 European countries
 uv run agency-audit seed-countries
 
-# Import city data from Geonames (~50k+ cities with population ≥50k)
-uv run agency-audit import-geonames
+# Import the cities of the active countries: Overture Maps localities, from S3
+uv run agency-audit import-cities
 
 # Verify everything is wired up
 uv run agency-audit stats
@@ -104,7 +104,7 @@ Environment variables (all prefixed `AGENCY_AUDIT_`; see
 | `AGENCY_AUDIT_PG_USER`         | `agency_audit`  |
 | `AGENCY_AUDIT_PG_PASSWORD`     | *(empty)*       |
 | `AGENCY_AUDIT_PG_DATABASE`     | `agency_audit`  |
-| `AGENCY_AUDIT_GEONAMES_MIN_POPULATION` | `50000`   |
+| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000`   |
 
 ## Common commands
 
@@ -164,12 +164,12 @@ uv run agency-audit-mcp
 agency-audit/
   src/agency_audit/
     __init__.py               # version 0.1.0
+    cities.py                 # Cities: Overture locality import (DuckDB over S3), city of a place by point-in-polygon
     claims.py                 # Atomic row claims (SKIP LOCKED) and stale-claim release
     cli.py                    # Typer CLI — all commands (db, seed, audit, discover, run, serve, stats)
     config.py                 # pydantic-settings (AGENCY_AUDIT_* env vars)
     db.py                     # asyncpg pool (get_pool / close_pool)
     discovery.py              # Google Maps Places discovery pipeline
-    geonames.py               # Cities15000.zip import from Geonames
     mcp_server.py             # FastMCP tools (get_next_city, submit_audit, …)
     phorge.py                 # Conduit client; Phorge scraping task title and description
     places.py                 # Place records keyed by (source, source_id); record_place, log_found, rebuild_websites
@@ -196,7 +196,7 @@ agency-audit/
       tick.py                 # Daily bounded run (`agency-audit tick`)
       retry.py                # Exponential backoff retry (3 attempts)
       tracking.py             # Progress tracking via discovery_log / audit_log
-    migrations/               # SQL migrations, applied in file name order (001_init … 014_drop_google_placeholder_places)
+    migrations/               # SQL migrations, applied in file name order (001_init … 015_overture_cities)
     seed/                     # Seed data (countries.sql)
     web/                      # FastAPI + HTMX + Jinja2 dashboard
       app.py                  # FastAPI app, routes, template filters
@@ -338,6 +338,17 @@ the changes on a fresh branch without rewriting history on the shared one.
   display name, phone and address come from its active place with the highest
   `confidence`, OSM records last (view `website_place`). Write places with
   `agency_audit.places.record_place`; `website_cities` is a view
+- **Cities:** A city is an Overture Maps locality with its area
+  (`agency_audit.cities`, `agency-audit import-cities`): `cities.geometry` is
+  the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;
+  `population` is NULL for most small localities, so order by it with
+  `NULLS LAST`.  A place gets its city by point-in-polygon in DuckDB `spatial`
+  (`assign_place_cities`); PostgreSQL has no PostGIS.  Every locality is
+  imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` orders the audits, selects
+  the cities of the dashboard list and limits Google discovery
+  (`claim_next_city`); every query of pending discovery work (queue, pending
+  counts, `list-pending`, the tick log) uses the same floor.  Tests insert cities with
+  `tests.db_helpers.insert_city`
 - **MCP server:** Exposes 5 tools (`get_next_city`, `report_website`,
   `get_unaudited_website`, `submit_audit`, `get_stats`) for agent-driven
   operation.  Run with `uv run agency-audit-mcp`

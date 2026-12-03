@@ -24,6 +24,7 @@ dependencies = [
     "pyyaml>=6.0",
     "python-json-logger>=3.0",
     "tldextract>=5.3",
+    "duckdb>=1.4",
 ]
 
 [project.optional-dependencies]

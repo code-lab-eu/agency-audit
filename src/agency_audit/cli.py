@@ -11,7 +11,6 @@ from rich.table import Table
 
 from agency_audit.config import settings
 from agency_audit.db import close_pool, get_pool
-from agency_audit.geonames import import_geonames_for_countries
 from agency_audit.logging_config import setup_logging
 from agency_audit.migrations import run_migrations
 
@@ -100,56 +99,74 @@ def seed_countries():
     asyncio.run(_run())
 
 
-# --- geonames / import-cities -----------------------------------------------
+# --- import-cities -----------------------------------------------------------
 
 
 @app.command("import-cities")
-def import_cities(
-    country: str = typer.Option(
-        None, "--country", "-c", help="ISO country code (e.g. BG). Default: all 44 countries."
-    ),
-):
-    """Import cities from Geonames dump into the database."""
-    country_list = [country.upper()] if country else None
-
-    async def _run():
-        conn = await asyncpg.connect(dsn=settings.dsn)
-        try:
-            results = await import_geonames_for_countries(conn, country_list)
-            table = Table(title="Geonames Import Results")
-            table.add_column("Country", style="cyan")
-            table.add_column("Cities", justify="right", style="green")
-            for code, count in sorted(results.items()):
-                table.add_row(code, str(count))
-            total = sum(results.values())
-            table.add_row("[bold]Total[/]", f"[bold]{total}[/]")
-            console.print(table)
-        finally:
-            await conn.close()
-
-    asyncio.run(_run())
-
-
-@app.command("import-geonames")
-def import_geonames_cmd(
+def import_cities_cmd(
     countries: str | None = typer.Option(
-        None, "--countries", "-c", help="Comma-separated ISO codes to import (default: all 44)"
+        None,
+        "--countries",
+        "-c",
+        help="Comma-separated ISO codes (e.g. ES,BG). Default: the active countries.",
+    ),
+    release: str | None = typer.Option(
+        None,
+        "--release",
+        help="Overture release (e.g. 2026-11-18.0). Default: AGENCY_AUDIT_OVERTURE_RELEASE, "
+        "else the latest.",
     ),
 ):
-    """Import cities from Geonames dump (legacy alias for import-cities)."""
-    country_list = countries.split(",") if countries else None
+    """Import the localities of Overture Maps divisions as the cities of each country.
+
+    Each country takes every locality with an area, with its population and
+    Wikidata id; its places then get their city by their coordinates, and the
+    websites are rebuilt, since a website key can depend on the country.
+    """
+    from agency_audit.cities import check_release, import_cities, latest_release
+    from agency_audit.places import rebuild_websites
 
     async def _run():
+        try:
+            chosen = check_release(release or settings.overture_release or await latest_release())
+        except ValueError as exc:
+            # The message holds the release as given, so no Rich markup in it.
+            console.print(str(exc), style="red", markup=False)
+            raise typer.Exit(2) from None
         conn = await asyncpg.connect(dsn=settings.dsn)
         try:
-            results = await import_geonames_for_countries(conn, country_list)
-            table = Table(title="Geonames Import Results")
+            if countries:
+                codes = [code.strip().upper() for code in countries.split(",") if code.strip()]
+            else:
+                rows = await conn.fetch(
+                    "SELECT iso FROM countries WHERE active ORDER BY discovery_rank"
+                )
+                codes = [row["iso"] for row in rows]
+
+            table = Table(title=f"Cities from Overture {chosen}")
             table.add_column("Country", style="cyan")
-            table.add_column("Cities", justify="right", style="green")
-            for code, count in sorted(results.items()):
-                table.add_row(code, str(count))
-            total = sum(results.values())
-            table.add_row("[bold]Total[/]", f"[bold]{total}[/]")
+            table.add_column("Localities", justify="right", style="green")
+            table.add_column(f"≥ {settings.city_min_population:,}", justify="right")
+            table.add_column("Created", justify="right")
+            table.add_column("Deleted", justify="right")
+            table.add_column("Places located", justify="right")
+            for code in codes:
+                console.print(f"[cyan]Importing the localities of {code}...[/]")
+                result = await import_cities(conn, code, chosen)
+                large = await conn.fetchval(
+                    "SELECT count(*) FROM cities WHERE country = $1 AND population >= $2",
+                    code,
+                    settings.city_min_population,
+                )
+                table.add_row(
+                    code,
+                    str(result.localities),
+                    str(large),
+                    str(result.stored.created),
+                    str(result.stored.deleted),
+                    str(result.places_located),
+                )
+            await rebuild_websites(conn)
             console.print(table)
         finally:
             await conn.close()

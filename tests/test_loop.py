@@ -21,8 +21,9 @@ from unittest.mock import AsyncMock, patch
 import asyncpg
 import pytest
 
+from agency_audit.config import settings
 from agency_audit.urls import website_key
-from tests.db_helpers import link_city
+from tests.db_helpers import insert_city, link_city
 
 # ──────────────────────────────────────────────────────────────────────
 # Test data helpers
@@ -45,12 +46,7 @@ async def seed_test_country(fresh_db: asyncpg.Connection) -> None:
         "ON CONFLICT (iso) DO NOTHING",
         TEST_COUNTRY,
     )
-    await fresh_db.execute(
-        "INSERT INTO cities (country, label, slug, population) "
-        "VALUES ($1, 'Test City', 'test-city', 1000) "
-        "ON CONFLICT (country, slug) DO NOTHING",
-        TEST_COUNTRY,
-    )
+    await insert_city(fresh_db, "test-city", 1000, country=TEST_COUNTRY, label="Test City")
 
 
 async def _seed_website(
@@ -372,12 +368,8 @@ class TestQC:
         from agency_audit.loop.qc import detect_duplicates
 
         # Insert second test city
-        city2_id = await fresh_db.fetchval(
-            "INSERT INTO cities (country, label, slug, population) "
-            "VALUES ($1, 'Test City 2', 'test-city-2', 2000) "
-            "ON CONFLICT (country, slug) DO UPDATE SET id = cities.id "
-            "RETURNING id",
-            TEST_COUNTRY,
+        city2_id = await insert_city(
+            fresh_db, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2"
         )
         url = _test_url("duplicate-agency")
         wid = await fresh_db.fetchval(
@@ -528,13 +520,7 @@ class TestReaudit:
         from agency_audit.loop.reaudit import schedule_reaudits
 
         # Insert second test city
-        await fresh_db.fetchval(
-            "INSERT INTO cities (country, label, slug, population) "
-            "VALUES ($1, 'Test City 2', 'test-city-2', 2000) "
-            "ON CONFLICT (country, slug) DO UPDATE SET id = cities.id "
-            "RETURNING id",
-            TEST_COUNTRY,
-        )
+        await insert_city(fresh_db, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2")
         old_date = datetime.now(UTC) - timedelta(days=45)
         url = _test_url("multi-city-agency")
         wid = await fresh_db.fetchval(
@@ -599,14 +585,19 @@ class TestTracking:
         assert entry.items_processed == 0
         assert entry.summary == {}
 
-    async def test_get_progress_empty_db(self, fresh_db: asyncpg.Connection):
+    async def test_get_progress_empty_db(
+        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ):
         """get_progress should return reference counts on a pristine database.
 
-        The database is seeded with 44 countries (4 active) and 20 BG cities.
+        The database is seeded with 44 countries (4 active) and 20 BG cities, 18 of
+        them at or above a population threshold of 50,000.
         Mutable tables (websites, places, discovery_log) are empty, so
         website counts are exactly zero.
         """
         from agency_audit.loop.tracking import get_progress
+
+        monkeypatch.setattr(settings, "city_min_population", 50_000)
 
         data = await get_progress()
 
@@ -616,7 +607,7 @@ class TestTracking:
 
         overview = data["overview"]
         assert overview["countries"] == 4  # 4 active countries in seed data
-        assert overview["cities_total"] == 20
+        assert overview["cities_total"] == 18
         # Pristine database — no websites exist.
         assert overview["websites_total"] == 0
         assert overview["websites_audited"] == 0

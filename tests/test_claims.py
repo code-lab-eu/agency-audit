@@ -17,7 +17,7 @@ import pytest
 from agency_audit.claims import claim_next_city, claim_websites, release_stale_claims
 from agency_audit.config import settings
 from agency_audit.urls import website_key
-from tests.db_helpers import link_city
+from tests.db_helpers import insert_city, link_city
 
 CLAIM_TIMEOUT_SECONDS = 10
 
@@ -107,10 +107,7 @@ class TestClaimWebsites:
         assert len(await claim_websites(2)) == 2
 
     async def test_claim_filters_by_country(self, fresh_db: asyncpg.Connection) -> None:
-        await fresh_db.execute(
-            "INSERT INTO cities (country, label, slug, population) "
-            "VALUES ('RS', 'Belgrade', 'belgrade', 1197714)"
-        )
+        await insert_city(fresh_db, "belgrade", 1197714, country="RS")
         bg_id = await _seed_website(fresh_db, "bg")
         await _seed_website(fresh_db, "rs", country="RS")
 
@@ -125,6 +122,41 @@ class TestClaimWebsites:
         await _seed_website(fresh_db, "auditing", audit_status="auditing", claimed_minutes_ago=1)
 
         assert await claim_websites(5) == []
+
+    async def test_websites_of_the_largest_city_come_first(
+        self, fresh_db: asyncpg.Connection
+    ) -> None:
+        """Above the population threshold, the most populous city comes first."""
+        in_varna = await _seed_website(fresh_db, "varna")
+        in_sofia = await _seed_website(fresh_db, "sofia")
+        varna = await _city_id(fresh_db, "varna")
+        await fresh_db.execute("DELETE FROM places WHERE url_key = $1", "varna-example.com")
+        await link_city(fresh_db, in_varna, varna)
+
+        claimed = [(await claim_websites(1, country="BG"))[0]["id"] for _ in range(2)]
+
+        assert claimed == [in_sofia, in_varna]
+
+    async def test_cities_below_the_threshold_do_not_go_first(
+        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Websites of cities below the threshold follow, oldest first."""
+        village = await insert_city(fresh_db, "village", 900)
+        unknown = await insert_city(fresh_db, "hamlet")
+        in_village = await _seed_website(fresh_db, "village")
+        in_hamlet = await _seed_website(fresh_db, "hamlet")
+        in_vidin = await _seed_website(fresh_db, "vidin")
+        await fresh_db.execute("DELETE FROM places")
+        await link_city(fresh_db, in_village, village)
+        await link_city(fresh_db, in_hamlet, unknown)
+        await link_city(fresh_db, in_vidin, await _city_id(fresh_db, "vidin"))
+        monkeypatch.setattr(settings, "city_min_population", 40_000)
+
+        claimed = [(await claim_websites(1, country="BG"))[0]["id"] for _ in range(3)]
+
+        # Vidin (48,071) is above the threshold; the village and the hamlet
+        # (no population) follow in id order.
+        assert claimed == [in_vidin, in_village, in_hamlet]
 
 
 class TestClaimNextCity:
@@ -180,6 +212,33 @@ class TestClaimNextCity:
         city = await claim_next_city("BG", among_largest=6)
         assert city is not None
         assert city["slug"] == "stara-zagora"
+
+    async def test_claimed_city_has_the_bounding_box_of_its_area(
+        self, fresh_db: asyncpg.Connection
+    ) -> None:
+        city = await claim_next_city("BG")
+
+        assert city is not None
+        assert (city["bbox_xmin"], city["bbox_ymin"]) == (23.2719, 42.6477)
+        assert (city["bbox_xmax"], city["bbox_ymax"]) == (23.3719, 42.7477)
+
+    async def test_cities_below_the_threshold_are_not_claimed(
+        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only cities at or above the threshold go to Google discovery."""
+        await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
+        await insert_city(fresh_db, "unknown")
+        await insert_city(fresh_db, "small", 10)
+        await insert_city(fresh_db, "town", 40_000)
+        monkeypatch.setattr(settings, "city_min_population", 40_000)
+
+        city = await claim_next_city("BG")
+
+        assert city is not None
+        assert city["slug"] == "town"
+        # The village and the locality without population stay pending.
+        assert await claim_next_city("BG") is None
+        assert await claim_next_city() is None
 
 
 class TestReleaseStaleClaims:

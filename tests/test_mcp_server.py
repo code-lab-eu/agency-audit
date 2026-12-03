@@ -23,6 +23,7 @@ import json
 import asyncpg
 import pytest
 
+from agency_audit.config import settings
 from agency_audit.mcp_server import (
     get_next_city,
     get_stats,
@@ -54,7 +55,7 @@ async def test_get_next_city_marks_in_progress(fresh_db: asyncpg.Connection) -> 
 
 
 async def test_get_next_city_by_country(fresh_db: asyncpg.Connection) -> None:
-    # Bulgaria has cities seeded from geonames
+    # Bulgaria has the cities of tests/fixtures/cities.sql
     result = await get_next_city(country="BG")
     assert "error" not in result
     assert result["country"] == "BG"
@@ -400,8 +401,15 @@ async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None
 # ---------------------------------------------------------------------------
 
 
-async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> None:
-    """Stats on a pristine seed: 0 countries processed, 20 pending cities, 0 websites."""
+async def test_get_stats_returns_all_fields(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stats on a pristine seed: 0 countries processed, 18 pending cities, 0 websites.
+
+    The seed has 20 pending cities; 2 are below a ``city_min_population`` of
+    50,000, which discovery never claims, so they are not pending work.
+    """
+    monkeypatch.setattr(settings, "city_min_population", 50_000)
     result = await get_stats()
     assert "countries_processed" in result
     assert "cities_processed" in result
@@ -414,7 +422,7 @@ async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> Non
     assert result["countries_processed"] == 0
     assert result["cities_processed"] == 0
     assert result["cities_in_progress"] == 0
-    assert result["cities_pending"] == 20
+    assert result["cities_pending"] == 18
     assert result["websites_discovered"] == 0
     assert result["websites_audited"] == 0
     assert result["websites_pending"] == 0

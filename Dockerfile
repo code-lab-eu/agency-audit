@@ -61,5 +61,10 @@ RUN chown app:app /app
 # Switch to non-root user
 USER app
 
+# DuckDB extensions for the Overture Maps reads (agency_audit.cities): httpfs
+# reads S3, spatial tests points against locality polygons.  Installed into the
+# app user's extension directory (~/.duckdb/extensions), so a run downloads none.
+RUN python -c "import duckdb; duckdb.connect().execute('INSTALL httpfs; INSTALL spatial')"
+
 # Default command: start the web dashboard
 CMD ["agency-audit", "serve", "--host", "0.0.0.0", "--port", "8000"]
