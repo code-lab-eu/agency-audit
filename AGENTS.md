@@ -363,7 +363,11 @@ the changes on a fresh branch without rewriting history on the shared one.
   find are deleted (a place that returns is a new row) and the websites are
   rebuilt; a failed refresh changes nothing.  `place_refreshes` stores the
   release and refresh time per source and country; the tick refreshes the
-  first active country whose release is older than the latest
+  first active country whose release is older than the latest.  A failed
+  refresh goes to `place_refresh_failures`: `due_country` skips that country
+  for `RETRY_AFTER`, then takes it after the countries that did not fail.  The
+  Overture refresh of a country without cities fails: without their bounding
+  box it would read the whole global release
 - **Cities:** A city is an Overture Maps locality with its area
   (`agency_audit.cities`, `agency-audit import-cities`): `cities.geometry` is
   the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;

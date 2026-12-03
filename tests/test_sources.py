@@ -12,6 +12,7 @@ from pathlib import Path
 import asyncpg
 import pytest
 
+from agency_audit import sources
 from agency_audit.config import settings
 from agency_audit.sources import (
     SOURCES,
@@ -21,15 +22,19 @@ from agency_audit.sources import (
     country_bbox,
     due_country,
     fetch_overture_places,
+    store_failure,
     store_refresh,
 )
 from agency_audit.urls import IdentityRules
+from tests.db_helpers import insert_city
 from tests.overture_helpers import OverturePlace, write_places_release
 
 RELEASE = "2026-11-18.0"
 NEXT = "2026-12-16.0"
 SOFIA = (23.3219, 42.6977)
 """The centre of the area of Sofia in the test cities."""
+IBERIA = Bbox(-10.0, 35.0, 5.0, 44.0)
+"""A bounding box around Spain and Portugal."""
 RULES = IdentityRules(excluded_domains=frozenset({"facebook.com"}))
 
 
@@ -93,7 +98,7 @@ def releases(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def test_fetch_overture_places_reads_the_agencies_of_a_country(releases: str) -> None:
-    places = fetch_overture_places("es", RELEASE, None, RULES, releases)
+    places = fetch_overture_places("es", RELEASE, IBERIA, RULES, releases)
 
     assert [p.source_id for p in places] == [
         "es-agency",
@@ -133,7 +138,7 @@ def test_fetch_overture_places_keeps_to_the_bbox(releases: str) -> None:
 
 def test_fetch_overture_places_refuses_a_bad_release(releases: str) -> None:
     with pytest.raises(ValueError, match="Not an Overture release name"):
-        fetch_overture_places("ES", "latest'; DROP", None, RULES, releases)
+        fetch_overture_places("ES", "latest'; DROP", IBERIA, RULES, releases)
 
 
 # --- releases per country ---------------------------------------------------------
@@ -157,6 +162,43 @@ async def test_due_country_is_the_first_with_an_older_release(
     await store_refresh(db_conn, "overture", "BG", RELEASE, 10)
     assert await due_country(db_conn, "overture", RELEASE, countries) is None
     assert await due_country(db_conn, "overture", NEXT, countries) == "ES"
+
+
+async def test_due_country_puts_a_failed_country_last(db_conn: asyncpg.Connection) -> None:
+    countries = ["ES", "BE", "BG"]
+    await store_failure(db_conn, "overture", "ES", RELEASE, "no overture places found in ES")
+
+    # A country whose refresh of this release failed lately is not due.
+    assert await due_country(db_conn, "overture", RELEASE, countries) == "BE"
+    await store_refresh(db_conn, "overture", "BE", RELEASE, 10)
+    await store_refresh(db_conn, "overture", "BG", RELEASE, 10)
+    assert await due_country(db_conn, "overture", RELEASE, countries) is None
+    # A failure of another release or source does not count.
+    assert await due_country(db_conn, "overture", NEXT, countries) == "ES"
+    assert await due_country(db_conn, "osm", RELEASE, countries) == "ES"
+
+    # Once RETRY_AFTER has passed, it is due, after the countries that did not fail.
+    await db_conn.execute("UPDATE place_refresh_failures SET failed_at = now() - interval '8 days'")
+    await store_refresh(db_conn, "overture", "BE", "2026-10-21.0", 10)
+    assert await due_country(db_conn, "overture", RELEASE, countries) == "BE"
+    await store_refresh(db_conn, "overture", "BE", RELEASE, 10)
+    assert await due_country(db_conn, "overture", RELEASE, countries) == "ES"
+
+
+async def test_store_refresh_forgets_the_failure(db_conn: asyncpg.Connection) -> None:
+    await store_failure(db_conn, "overture", "es", "2026-10-21.0", "first")
+    await store_failure(db_conn, "overture", "ES", RELEASE, "second")
+    await store_failure(db_conn, "overture", "BE", RELEASE, "other")
+
+    row = await db_conn.fetchrow(
+        "SELECT release, error FROM place_refresh_failures WHERE country = 'ES'"
+    )
+    assert tuple(row) == (RELEASE, "second")
+
+    await store_refresh(db_conn, "overture", "ES", RELEASE, 5)
+
+    rows = await db_conn.fetch("SELECT country FROM place_refresh_failures")
+    assert [r["country"] for r in rows] == ["BE"]
 
 
 async def test_store_refresh_replaces_the_release_of_a_country(
@@ -244,6 +286,7 @@ async def test_failed_overture_refresh_changes_nothing(
     db_conn: asyncpg.Connection, releases: str, tmp_path: Path
 ) -> None:
     await OvertureSource(releases).refresh(db_conn, "BG", RELEASE)
+    await insert_city(db_conn, "belgrade", 1_200_000, country="RS", lng=20.46, lat=44.81)
 
     # The release exists, but holds no place of the country.
     with pytest.raises(ValueError, match="no overture places found in RS"):
@@ -255,6 +298,20 @@ async def test_failed_overture_refresh_changes_nothing(
     assert await _places(db_conn) == ["gone", "kept", "linked"]
     rows = await db_conn.fetch("SELECT country, release FROM place_refreshes")
     assert [tuple(r) for r in rows] == [("BG", RELEASE)]
+
+
+async def test_overture_refresh_of_a_country_without_cities_reads_nothing(
+    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _read(*args: object) -> None:
+        raise AssertionError("read without a bbox")
+
+    monkeypatch.setattr(sources, "fetch_overture_places", _read)
+
+    with pytest.raises(ValueError, match="PT has no cities: import them first"):
+        await OvertureSource().refresh(db_conn, "pt", RELEASE)
+
+    assert not await db_conn.fetchval("SELECT count(*) FROM place_refreshes")
 
 
 # --- the registry -----------------------------------------------------------------

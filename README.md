@@ -290,15 +290,19 @@ amount of work:
    their audits. A website with a Phorge task is never deleted: it stays
    listed and queued, shown as no longer found by any source. The release and
    the refresh time are stored per country and source (`place_refreshes`). A
-   failed refresh changes nothing and is tried again by the next run. When
-   every active country has the latest release, the run only audits.
+   failed refresh changes nothing; it is stored with its error
+   (`place_refresh_failures`), and the country is tried again after 7 days,
+   once the countries whose refresh did not fail have the release, so the next
+   run refreshes the next due country. When every active country has the
+   latest release, the run only audits.
 3. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
    of the active countries, lowest `discovery_rank` first; within a country,
    the websites of the most populous city first, then those without a city.
 4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 The cities of a country must be imported first (`agency-audit import-cities`):
-they give the places their city and the refresh its bounding box.
+they give the places their city and the refresh its bounding box. The refresh
+of a country without cities fails before it reads anything.
 
 ```bash
 agency-audit tick

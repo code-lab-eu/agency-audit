@@ -8,8 +8,9 @@ current and grows the audits at a steady pace:
    ``AGENCY_AUDIT_DISCOVERY_SOURCES`` in order, read its latest release
    (Overture: the STAC catalog) and refresh the first active country, by
    ``discovery_rank``, whose stored release of that source is older
-   (:mod:`agency_audit.sources`).  A failed refresh changes nothing and is
-   tried again by the next run.
+   (:mod:`agency_audit.sources`).  A failed refresh changes nothing; it is
+   stored, and the country is tried again after ``RETRY_AFTER``, once the
+   countries whose refresh did not fail are refreshed.
 3. Audit up to ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT`` pending websites of the
    active (unlocked) countries, in ``discovery_rank`` order.
 4. Log a one-line summary and write it to ``audit_log``.
@@ -29,7 +30,7 @@ from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.loop.orchestrator import audit_and_store_website
 from agency_audit.loop.tracking import log_tick_run
-from agency_audit.sources import SourceRefresh, configured_sources, due_country
+from agency_audit.sources import SourceRefresh, configured_sources, due_country, store_failure
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,7 @@ async def _refresh_one_country(countries: list[str], result: TickResult) -> None
             except Exception as exc:
                 logger.exception("The %s refresh of %s failed", source.name, country)
                 result.refresh_error = str(exc) or type(exc).__name__
+                await store_failure(conn, source.name, country, release, result.refresh_error)
             return
     if errors:
         result.refresh_error = "; ".join(errors)

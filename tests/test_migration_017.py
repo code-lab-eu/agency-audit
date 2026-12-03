@@ -118,3 +118,23 @@ async def test_place_refreshes_has_one_row_per_source_and_country(
             "INSERT INTO place_refreshes (source, country, release, places)"
             " VALUES ('overture', 'XX', '2026-11-18.0', 1)"
         )
+
+
+async def test_place_refresh_failures_has_one_row_per_source_and_country(
+    db_at_016: asyncpg.Connection,
+) -> None:
+    conn = db_at_016
+    await conn.execute(MIGRATION_017.read_text(encoding="utf-8"))
+    insert = (
+        "INSERT INTO place_refresh_failures (source, country, release, error)"
+        " VALUES ('overture', $1, '2026-11-18.0', 'failed')"
+    )
+    await conn.execute(insert, "ES")
+
+    assert await conn.fetchval(
+        "SELECT failed_at > now() - interval '1 hour' FROM place_refresh_failures"
+    )
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await conn.execute(insert, "ES")
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await conn.execute(insert, "XX")
