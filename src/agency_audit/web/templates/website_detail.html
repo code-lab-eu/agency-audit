@@ -223,13 +223,12 @@
                     </thead>
                     <tbody>
                         {% for p in data.places %}
-                        <tr{% if p.retired_at %} class="text-muted"{% endif %}>
+                        <tr>
                             <td>
                                 <strong>{{ p.name or '—' }}</strong>
                                 {% if p.city_label %}<small class="text-muted">({{ p.city_label }})</small>{% endif %}
                                 {% if p.address %}<br><small>{{ p.address }}</small>{% endif %}
                                 {% if p.phone %}<br><small>{{ p.phone }}</small>{% endif %}
-                                {% if p.retired_at %}<br><small>retired {{ p.retired_at.strftime('%Y-%m-%d') }}</small>{% endif %}
                             </td>
                             <td>
                                 <small>{{ p.source }}</small>
@@ -238,7 +237,7 @@
                             </td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="2" class="text-muted text-center py-3">No places</td></tr>
+                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

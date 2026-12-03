@@ -635,7 +635,7 @@ class TestDiscoveryPipelineDB:
         assert web["label"] == "New Agency"
 
         stored = await fresh_db.fetchrow(
-            "SELECT id, url, url_key, name, address, phone, lat, lng, city_id, raw, retired_at"
+            "SELECT id, url, url_key, name, address, phone, lat, lng, city_id, raw, country"
             " FROM places WHERE source = 'google' AND source_id = 'new-place-id'"
         )
         assert stored is not None
@@ -646,7 +646,7 @@ class TestDiscoveryPipelineDB:
         assert stored["phone"] == "+359 2 123 4567"
         assert (stored["lat"], stored["lng"]) == (42.0, 23.0)
         assert stored["city_id"] == city_id
-        assert stored["retired_at"] is None
+        assert stored["country"] == "BG"
         assert json.loads(stored["raw"])["place_id"] == "new-place-id"
 
         links = await fresh_db.fetch(
