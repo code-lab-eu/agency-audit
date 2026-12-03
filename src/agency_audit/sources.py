@@ -9,11 +9,15 @@ the sources by name; ``AGENCY_AUDIT_DISCOVERY_SOURCES`` names those that run.
 The release a source last refreshed in a country is stored in
 ``place_refreshes``, with the refresh time: the daily run refreshes an active
 country whose stored release is older than the latest (:func:`due_country`).
+A failed refresh is stored in ``place_refresh_failures``: a country whose
+refresh of a release failed is tried again only after :data:`RETRY_AFTER`,
+and after the countries that did not fail, so it holds up no other country.
 
 The Overture Maps Places source (:class:`OvertureSource`) reads a country with
 DuckDB, pushed down to the Parquet files on S3: the places in the bounding box
 of the cities of the country with that country in their first address, in the
-real-estate categories, and not permanently closed.
+real-estate categories, and not permanently closed.  The cities must be
+imported first: a country without them is not read.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Protocol
 
 import asyncpg
@@ -45,6 +50,10 @@ OVERTURE_CATEGORIES = (
 ``real_estate_service`` and ``commercial_real_estate`` hold agencies too, such
 as the branch pages of chains, so all four are read.
 """
+
+
+RETRY_AFTER = timedelta(days=7)
+"""How long a country whose refresh of a release failed waits before the next try."""
 
 
 @dataclass(frozen=True)
@@ -103,7 +112,10 @@ async def country_bbox(conn: asyncpg.Connection, country: str) -> Bbox | None:
 async def store_refresh(
     conn: asyncpg.Connection, source: str, country: str, release: str, places: int
 ) -> None:
-    """Store *release* as the release of *source* last refreshed in *country*, now."""
+    """Store *release* as the release of *source* last refreshed in *country*, now.
+
+    A failed refresh of *source* in *country* stored before is forgotten.
+    """
     await conn.execute(
         """
         INSERT INTO place_refreshes (source, country, release, places)
@@ -118,6 +130,31 @@ async def store_refresh(
         release,
         places,
     )
+    await conn.execute(
+        "DELETE FROM place_refresh_failures WHERE source = $1 AND country = $2",
+        source,
+        country.upper(),
+    )
+
+
+async def store_failure(
+    conn: asyncpg.Connection, source: str, country: str, release: str, error: str
+) -> None:
+    """Store that the refresh of *release* by *source* in *country* failed, now, with *error*."""
+    await conn.execute(
+        """
+        INSERT INTO place_refresh_failures (source, country, release, error)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (source, country) DO UPDATE SET
+            release   = EXCLUDED.release,
+            error     = EXCLUDED.error,
+            failed_at = now()
+        """,
+        source,
+        country.upper(),
+        release,
+        error,
+    )
 
 
 async def due_country(
@@ -126,7 +163,10 @@ async def due_country(
     """The first of *countries* whose stored release of *source* is older than *release*.
 
     A country never refreshed by the source is due.  Release names sort by
-    date (``YYYY-MM-DD.N``), so the comparison is that of the names.
+    date (``YYYY-MM-DD.N``), so the comparison is that of the names.  A
+    country whose refresh of *release* failed less than :data:`RETRY_AFTER`
+    ago is not due; one whose refresh failed longer ago is due after every
+    country whose refresh of *release* did not fail.
     """
     stored = {
         row["country"]: row["release"]
@@ -134,11 +174,22 @@ async def due_country(
             "SELECT country, release FROM place_refreshes WHERE source = $1", source
         )
     }
-    for country in countries:
-        last = stored.get(country.upper())
-        if last is None or last < release:
-            return country.upper()
-    return None
+    failed = {
+        row["country"]: row["waiting"]
+        for row in await conn.fetch(
+            "SELECT country, failed_at > now() - $3::interval AS waiting"
+            " FROM place_refresh_failures WHERE source = $1 AND release = $2",
+            source,
+            release,
+            RETRY_AFTER,
+        )
+    }
+    due = []
+    for country in (c.upper() for c in countries):
+        last = stored.get(country)
+        if (last is None or last < release) and not failed.get(country, False):
+            due.append(country)
+    return min(due, key=lambda country: country in failed, default=None)
 
 
 def _address(address: Mapping[str, Any] | None) -> str | None:
@@ -156,15 +207,16 @@ def _website(websites: Sequence[str] | None) -> str | None:
 
 
 def fetch_overture_places(
-    country: str, release: str, bbox: Bbox | None = None, releases: str | None = None
+    country: str, release: str, bbox: Bbox, releases: str | None = None
 ) -> list[Place]:
     """Read the real-estate places of *country* from an Overture release.
 
     A place is read when its first address is in *country*, its primary
     category is one of :data:`OVERTURE_CATEGORIES` and it is not permanently
     closed; its URL is its first website not on an excluded domain, ``None``
-    when it has none.  The bounding box, when given, lets DuckDB skip the
-    Parquet row groups of other areas.
+    when it has none.  The bounding box lets DuckDB skip the Parquet row
+    groups of other areas: without it, every row group of the release would
+    be read.
 
     Args:
         country: ISO code, e.g. ``ES``.
@@ -178,14 +230,14 @@ def fetch_overture_places(
     check_release(release)
     country = country.upper()
     places = f"{releases or OVERTURE_RELEASES}/{release}/theme=places/type=place"
-    parameters: dict[str, Any] = {"country": country, "categories": list(OVERTURE_CATEGORIES)}
-    in_bbox = ""
-    if bbox is not None:
-        in_bbox = (
-            "AND bbox.xmax >= $xmin AND bbox.xmin <= $xmax"
-            " AND bbox.ymax >= $ymin AND bbox.ymin <= $ymax"
-        )
-        parameters.update(xmin=bbox.xmin, ymin=bbox.ymin, xmax=bbox.xmax, ymax=bbox.ymax)
+    parameters: dict[str, Any] = {
+        "country": country,
+        "categories": list(OVERTURE_CATEGORIES),
+        "xmin": bbox.xmin,
+        "ymin": bbox.ymin,
+        "xmax": bbox.xmax,
+        "ymax": bbox.ymax,
+    }
     con = connect_duckdb()
     try:
         rows = con.execute(
@@ -196,7 +248,8 @@ def fetch_overture_places(
             WHERE addresses[1].country = $country
               AND list_contains($categories, taxonomy."primary")
               AND operating_status IS DISTINCT FROM 'permanently_closed'
-              {in_bbox}
+              AND bbox.xmax >= $xmin AND bbox.xmin <= $xmax
+              AND bbox.ymax >= $ymin AND bbox.ymin <= $ymax
             ORDER BY id
             """,
             parameters,
@@ -246,11 +299,17 @@ class OvertureSource:
         return release
 
     async def refresh(self, conn: asyncpg.Connection, country: str, release: str) -> SourceRefresh:
-        """Make the Overture places of *country* in *release* its ``overture`` places."""
+        """Make the Overture places of *country* in *release* its ``overture`` places.
+
+        Raises:
+            ValueError: *country* has no cities, so no bounding box to read.
+        """
         country = country.upper()
         bbox = await country_bbox(conn, country)
         if bbox is None:
-            logger.warning("%s has no cities; its Overture places are read without a bbox", country)
+            raise ValueError(
+                f"{country} has no cities: import them first with agency-audit import-cities"
+            )
         places = await asyncio.to_thread(
             fetch_overture_places, country, release, bbox, self.releases
         )

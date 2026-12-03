@@ -271,6 +271,7 @@ class TestRefresh:
         self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
         await _refreshed(fresh_db, "ES")
+        await insert_city(fresh_db, "brussels", 1_200_000, country="BE", lng=4.35, lat=50.85)
 
         result = await run_tick()
 
@@ -337,6 +338,7 @@ class TestRefresh:
         monkeypatch.setitem(
             sources.SOURCES, "overture", lambda: OvertureSource(str(tmp_path / "missing"))
         )
+        await insert_city(fresh_db, "madrid", 3_300_000, country="ES", lng=-3.70, lat=40.42)
         site = await _add_website(fresh_db, "site")
 
         result = await run_tick()
@@ -348,6 +350,27 @@ class TestRefresh:
         )
         assert await _audit_status(fresh_db, site) == "audited"
         assert not await fresh_db.fetchval("SELECT count(*) FROM place_refreshes")
+        failure = await fresh_db.fetchrow(
+            "SELECT source, country, release, error FROM place_refresh_failures"
+        )
+        assert tuple(failure) == ("overture", "ES", RELEASE, result.refresh_error)
+
+    async def test_a_failing_country_does_not_hold_up_the_next(
+        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+    ) -> None:
+        # ES has no cities, so its refresh fails; BE is due after it.
+        await insert_city(fresh_db, "brussels", 1_200_000, country="BE", lng=4.35, lat=50.85)
+
+        first = await run_tick()
+        second = await run_tick()
+
+        assert (first.country, first.refresh) == ("ES", None)
+        assert first.refresh_error is not None
+        assert "ES has no cities" in first.refresh_error
+        assert second.country == "BE"
+        assert second.refresh is not None
+        assert second.refresh.found == 1
+        assert await fresh_db.fetchval("SELECT count(*) FROM place_refresh_failures") == 1
 
     async def test_unreadable_catalog_skips_the_refresh(
         self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock

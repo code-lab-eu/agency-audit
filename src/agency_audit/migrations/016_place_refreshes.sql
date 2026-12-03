@@ -8,6 +8,9 @@
 --
 -- * place_refreshes: the release of each source last refreshed in a country,
 --   with the refresh time and the number of places it found.
+-- * place_refresh_failures: the last failed refresh of a source in a country,
+--   with its release, error and time, so that a country whose refresh keeps
+--   failing does not hold up the other countries.
 -- * places.country: the country a source found the place in, the scope of a
 --   refresh.  The places of today take the country of their city.
 -- * places.retired_at goes, with its partial indexes and the filters of the
@@ -20,6 +23,15 @@ CREATE TABLE place_refreshes (
     release      TEXT NOT NULL,
     places       INTEGER NOT NULL,
     refreshed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source, country)
+);
+
+CREATE TABLE place_refresh_failures (
+    source    TEXT NOT NULL,
+    country   TEXT NOT NULL REFERENCES countries(iso) ON DELETE CASCADE,
+    release   TEXT NOT NULL,
+    error     TEXT NOT NULL,
+    failed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (source, country)
 );
 
