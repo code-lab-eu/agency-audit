@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     # empty for the latest release of the STAC catalog.
     overture_release: str = ""
 
+    # -- Discovery sources ----------------------------------------------------
+    # The sources whose places `agency-audit tick` refreshes, per country, in
+    # this order (agency_audit.sources.SOURCES); a JSON list in the environment,
+    # e.g. AGENCY_AUDIT_DISCOVERY_SOURCES='["overture"]'.
+    discovery_sources: list[str] = ["overture", "osm"]
+
     # -- Google Maps Places API -----------------------------------------------
     google_maps_api_key: str = ""
     places_api_timeout: int = 30

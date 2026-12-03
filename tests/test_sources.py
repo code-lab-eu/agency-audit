@@ -1,0 +1,292 @@
+"""Tests for agency_audit.sources: discovery sources that refresh a country at once.
+
+The Overture reads run against a local release directory laid out as the S3
+bucket is (``tests/overture_helpers.py``); the database tests use the real
+database.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import asyncpg
+import pytest
+
+from agency_audit.config import settings
+from agency_audit.sources import (
+    SOURCES,
+    Bbox,
+    OvertureSource,
+    configured_sources,
+    country_bbox,
+    due_country,
+    fetch_overture_places,
+    store_refresh,
+)
+from tests.overture_helpers import OverturePlace, write_places_release
+
+RELEASE = "2026-11-18.0"
+NEXT = "2026-12-16.0"
+SOFIA = (23.3219, 42.6977)
+"""The centre of the area of Sofia in the test cities."""
+
+
+def _bg(id: str, **fields: object) -> OverturePlace:
+    """An agency in Sofia with its own website."""
+    values: dict[str, object] = {
+        "lng": SOFIA[0],
+        "lat": SOFIA[1],
+        "name": f"Agency {id}",
+        "websites": (f"https://{id}-test.bg/",),
+        "country": "BG",
+    }
+    values.update(fields)
+    return OverturePlace(id, **values)  # type: ignore[arg-type]
+
+
+@pytest.fixture(scope="module")
+def releases(tmp_path_factory: pytest.TempPathFactory) -> str:
+    root = tmp_path_factory.mktemp("overture")
+    write_places_release(
+        root,
+        RELEASE,
+        [
+            OverturePlace(
+                "es-agency",
+                -3.70,
+                40.41,
+                "Agencia Retiro",
+                websites=("https://www.facebook.com/retiro", "https://www.retiro-test.es/oficina"),
+                phones=("+34 91 000", "+34 91 001"),
+                freeform="Calle Retiro 1",
+                postcode="28009",
+                locality="Madrid",
+                confidence=0.8,
+            ),
+            OverturePlace("es-service", -3.71, 40.42, "Servicio", category="real_estate_service"),
+            OverturePlace("es-apartment", -3.72, 40.43, "Pisos", category="apartment_agent"),
+            OverturePlace(
+                "es-commercial", -3.73, 40.44, "Locales", category="commercial_real_estate"
+            ),
+            OverturePlace("es-unknown-status", -3.74, 40.45, "Abierta", operating_status=None),
+            OverturePlace(
+                "es-closed", -3.70, 40.41, "Cerrada", operating_status="permanently_closed"
+            ),
+            OverturePlace(
+                "es-temporarily", -3.70, 40.41, "Vacaciones", operating_status="temporarily_closed"
+            ),
+            OverturePlace("es-restaurant", -3.70, 40.41, "Bar", category="restaurant"),
+            OverturePlace("es-far", 2.17, 41.38, "Barcelona"),
+            OverturePlace("pt-agency", -9.14, 38.72, "Lisboa", country="PT"),
+            _bg("kept"),
+            _bg("gone"),
+            _bg("linked"),
+        ],
+    )
+    write_places_release(root, NEXT, [_bg("kept"), _bg("new", lng=24.0, lat=42.0)])
+    return str(root)
+
+
+# --- the Overture read -------------------------------------------------------------
+
+
+def test_fetch_overture_places_reads_the_agencies_of_a_country(releases: str) -> None:
+    places = fetch_overture_places("es", RELEASE, releases=releases)
+
+    assert [p.source_id for p in places] == [
+        "es-agency",
+        "es-apartment",
+        "es-commercial",
+        "es-far",
+        "es-service",
+        "es-temporarily",
+        "es-unknown-status",
+    ]
+    agency = places[0]
+    assert agency.source == "overture"
+    assert agency.country == "ES"
+    # The first website on a domain that is not excluded.
+    assert agency.url == "https://www.retiro-test.es/oficina"
+    assert agency.name == "Agencia Retiro"
+    assert agency.address == "Calle Retiro 1, 28009 Madrid"
+    assert agency.phone == "+34 91 000"
+    assert (agency.lng, agency.lat, agency.confidence) == (-3.70, 40.41, 0.8)
+    assert agency.city_id is None
+    assert agency.raw["release"] == RELEASE
+    assert agency.raw["category"] == "real_estate_agent"
+    assert agency.raw["websites"] == [
+        "https://www.facebook.com/retiro",
+        "https://www.retiro-test.es/oficina",
+    ]
+    service = next(p for p in places if p.source_id == "es-service")
+    assert (service.url, service.address, service.phone) == (None, None, None)
+
+
+def test_fetch_overture_places_keeps_to_the_bbox(releases: str) -> None:
+    places = fetch_overture_places("ES", RELEASE, Bbox(-4.0, 40.0, -3.0, 41.0), releases)
+
+    assert "es-far" not in {p.source_id for p in places}
+    assert len(places) == 6
+
+
+def test_fetch_overture_places_refuses_a_bad_release(releases: str) -> None:
+    with pytest.raises(ValueError, match="Not an Overture release name"):
+        fetch_overture_places("ES", "latest'; DROP", releases=releases)
+
+
+# --- releases per country ---------------------------------------------------------
+
+
+async def test_due_country_is_the_first_with_an_older_release(
+    db_conn: asyncpg.Connection,
+) -> None:
+    countries = ["ES", "BE", "BG"]
+    assert await due_country(db_conn, "overture", RELEASE, countries) == "ES"
+
+    await store_refresh(db_conn, "overture", "ES", RELEASE, 10)
+    await store_refresh(db_conn, "overture", "BE", "2026-10-21.0", 10)
+    await store_refresh(db_conn, "osm", "BE", RELEASE, 10)
+
+    assert await due_country(db_conn, "overture", RELEASE, countries) == "BE"
+    assert await due_country(db_conn, "osm", RELEASE, countries) == "ES"
+
+    await store_refresh(db_conn, "overture", "BE", RELEASE, 10)
+    assert await due_country(db_conn, "overture", RELEASE, countries) == "BG"
+    await store_refresh(db_conn, "overture", "BG", RELEASE, 10)
+    assert await due_country(db_conn, "overture", RELEASE, countries) is None
+    assert await due_country(db_conn, "overture", NEXT, countries) == "ES"
+
+
+async def test_store_refresh_replaces_the_release_of_a_country(
+    db_conn: asyncpg.Connection,
+) -> None:
+    await store_refresh(db_conn, "overture", "es", "2026-10-21.0", 3)
+    await db_conn.execute("UPDATE place_refreshes SET refreshed_at = now() - interval '30 days'")
+
+    await store_refresh(db_conn, "overture", "ES", RELEASE, 5)
+
+    row = await db_conn.fetchrow("SELECT * FROM place_refreshes")
+    assert (row["source"], row["country"], row["release"], row["places"]) == (
+        "overture",
+        "ES",
+        RELEASE,
+        5,
+    )
+    assert await db_conn.fetchval(
+        "SELECT refreshed_at > now() - interval '1 hour' FROM place_refreshes"
+    )
+
+
+async def test_country_bbox_is_that_of_its_cities(db_conn: asyncpg.Connection) -> None:
+    bbox = await country_bbox(db_conn, "bg")
+
+    assert bbox is not None
+    assert bbox.xmin < SOFIA[0] < bbox.xmax
+    assert bbox.ymin < SOFIA[1] < bbox.ymax
+    assert await country_bbox(db_conn, "PT") is None
+
+
+# --- the Overture refresh -----------------------------------------------------------
+
+
+async def _places(conn: asyncpg.Connection) -> list[str]:
+    rows = await conn.fetch("SELECT source_id FROM places WHERE source = 'overture' ORDER BY 1")
+    return [r["source_id"] for r in rows]
+
+
+async def test_overture_refresh_stores_the_places_and_the_release(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    refresh = await OvertureSource(releases).refresh(db_conn, "bg", RELEASE)
+
+    assert (refresh.source, refresh.country, refresh.release, refresh.found) == (
+        "overture",
+        "BG",
+        RELEASE,
+        3,
+    )
+    assert refresh.places.created == 3
+    assert refresh.places.websites.websites_created == 3
+    assert await _places(db_conn) == ["gone", "kept", "linked"]
+    assert (
+        await db_conn.fetchval(
+            "SELECT count(*) FROM places p JOIN cities c ON c.id = p.city_id WHERE c.slug = 'sofia'"
+        )
+        == 3
+    )
+    row = await db_conn.fetchrow("SELECT release, places FROM place_refreshes")
+    assert tuple(row) == (RELEASE, 3)
+
+
+async def test_overture_refresh_of_a_newer_release_deletes_the_places_not_found(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    source = OvertureSource(releases)
+    await source.refresh(db_conn, "BG", RELEASE)
+    linked = await db_conn.fetchval(
+        "UPDATE websites SET phorge_task_id = 7 WHERE url_key = 'linked-test.bg' RETURNING id"
+    )
+
+    refresh = await source.refresh(db_conn, "BG", NEXT)
+
+    assert (refresh.places.created, refresh.places.updated, refresh.places.deleted) == (1, 1, 2)
+    assert await _places(db_conn) == ["kept", "new"]
+    websites = await db_conn.fetch("SELECT id, url_key FROM websites ORDER BY url_key")
+    # The website of "gone" is deleted; the one with a Phorge task stays.
+    assert [w["url_key"] for w in websites] == ["kept-test.bg", "linked-test.bg", "new-test.bg"]
+    assert linked in {w["id"] for w in websites}
+    assert await db_conn.fetchval("SELECT release FROM place_refreshes") == NEXT
+
+
+async def test_failed_overture_refresh_changes_nothing(
+    db_conn: asyncpg.Connection, releases: str, tmp_path: Path
+) -> None:
+    await OvertureSource(releases).refresh(db_conn, "BG", RELEASE)
+
+    # The release exists, but holds no place of the country.
+    with pytest.raises(ValueError, match="no overture places found in RS"):
+        await OvertureSource(releases).refresh(db_conn, "RS", RELEASE)
+    # The release cannot be read.
+    with pytest.raises(Exception, match="No files found"):
+        await OvertureSource(str(tmp_path)).refresh(db_conn, "BG", NEXT)
+
+    assert await _places(db_conn) == ["gone", "kept", "linked"]
+    rows = await db_conn.fetch("SELECT country, release FROM place_refreshes")
+    assert [tuple(r) for r in rows] == [("BG", RELEASE)]
+
+
+# --- the registry -----------------------------------------------------------------
+
+
+def test_overture_is_a_registered_source() -> None:
+    assert SOURCES["overture"]().name == "overture"
+
+
+def test_configured_sources_skip_an_unknown_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(settings, "discovery_sources", ["overture", "missing"])
+
+    sources = configured_sources()
+
+    assert [s.name for s in sources] == ["overture"]
+    assert "Discovery source 'missing' is not available" in caplog.text
+
+
+def test_discovery_sources_default_to_overture_and_osm(cd_tmp_path: Path) -> None:
+    from agency_audit.config import Settings
+
+    assert Settings().discovery_sources == ["overture", "osm"]
+
+
+async def test_overture_latest_release_reads_the_stac_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agency_audit import cities
+
+    async def _latest() -> str:
+        return NEXT
+
+    monkeypatch.setattr(cities, "latest_release", _latest)
+
+    assert await OvertureSource().latest_release() == NEXT
