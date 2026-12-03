@@ -74,9 +74,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     return claimed
 
 
-async def claim_next_city(
-    country: str | None = None, among_largest: int | None = None
-) -> asyncpg.Record | None:
+async def claim_next_city(country: str | None = None) -> asyncpg.Record | None:
     """Claim the largest pending city for discovery.
 
     Only a city with at least ``AGENCY_AUDIT_CITY_MIN_POPULATION`` people is
@@ -86,8 +84,6 @@ async def claim_next_city(
     Args:
         country: ISO code; when omitted, the largest pending city of any
             country is claimed.
-        among_largest: When given, only a city among the *among_largest*
-            most populous cities of its country is claimed.
 
     Returns:
         The claimed row (id, country, label, slug, population and the
@@ -103,15 +99,8 @@ async def claim_next_city(
             SELECT c.id
             FROM cities c
             WHERE c.discovery_status = 'pending'
-              AND c.population >= $3
+              AND c.population >= $2
               AND ($1::text IS NULL OR c.country = $1)
-              AND ($2::int IS NULL OR c.id IN (
-                  SELECT l.id
-                  FROM cities l
-                  WHERE l.country = c.country
-                  ORDER BY l.population DESC NULLS LAST, l.id
-                  LIMIT $2
-              ))
             ORDER BY c.population DESC, c.id
             LIMIT 1
             FOR UPDATE OF c SKIP LOCKED
@@ -120,7 +109,6 @@ async def claim_next_city(
                   bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
         """,
         country.upper() if country else None,
-        among_largest,
         settings.city_min_population,
     )
 

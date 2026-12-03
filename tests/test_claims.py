@@ -199,20 +199,6 @@ class TestClaimNextCity:
 
         assert await claim_next_city() is None
 
-    async def test_claim_among_largest_skips_smaller_cities(
-        self, fresh_db: asyncpg.Connection
-    ) -> None:
-        await fresh_db.execute(
-            "UPDATE cities SET discovery_status = 'done' "
-            "WHERE slug IN ('sofia', 'plovdiv', 'burgas', 'ruse')"
-        )
-        await fresh_db.execute("UPDATE cities SET discovery_status = 'failed' WHERE slug = 'varna'")
-
-        assert await claim_next_city("BG", among_largest=5) is None
-        city = await claim_next_city("BG", among_largest=6)
-        assert city is not None
-        assert city["slug"] == "stara-zagora"
-
     async def test_claimed_city_has_the_bounding_box_of_its_area(
         self, fresh_db: asyncpg.Connection
     ) -> None:
