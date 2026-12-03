@@ -23,6 +23,7 @@ import json
 import asyncpg
 import pytest
 
+from agency_audit.config import settings
 from agency_audit.mcp_server import (
     get_next_city,
     get_stats,
@@ -400,12 +401,15 @@ async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None
 # ---------------------------------------------------------------------------
 
 
-async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> None:
+async def test_get_stats_returns_all_fields(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Stats on a pristine seed: 0 countries processed, 18 pending cities, 0 websites.
 
-    The seed has 20 pending cities; 2 are below ``city_min_population``, which
-    discovery never claims, so they are not pending work.
+    The seed has 20 pending cities; 2 are below a ``city_min_population`` of
+    50,000, which discovery never claims, so they are not pending work.
     """
+    monkeypatch.setattr(settings, "city_min_population", 50_000)
     result = await get_stats()
     assert "countries_processed" in result
     assert "cities_processed" in result

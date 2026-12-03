@@ -104,7 +104,7 @@ Environment variables (all prefixed `AGENCY_AUDIT_`; see
 | `AGENCY_AUDIT_PG_USER`         | `agency_audit`  |
 | `AGENCY_AUDIT_PG_PASSWORD`     | *(empty)*       |
 | `AGENCY_AUDIT_PG_DATABASE`     | `agency_audit`  |
-| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `50000`   |
+| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000`   |
 
 ## Common commands
 

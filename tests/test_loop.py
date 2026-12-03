@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, patch
 import asyncpg
 import pytest
 
+from agency_audit.config import settings
 from agency_audit.urls import website_key
 from tests.db_helpers import insert_city, link_city
 
@@ -584,15 +585,19 @@ class TestTracking:
         assert entry.items_processed == 0
         assert entry.summary == {}
 
-    async def test_get_progress_empty_db(self, fresh_db: asyncpg.Connection):
+    async def test_get_progress_empty_db(
+        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ):
         """get_progress should return reference counts on a pristine database.
 
         The database is seeded with 44 countries (4 active) and 20 BG cities, 18 of
-        them at or above the population threshold.
+        them at or above a population threshold of 50,000.
         Mutable tables (websites, places, discovery_log) are empty, so
         website counts are exactly zero.
         """
         from agency_audit.loop.tracking import get_progress
+
+        monkeypatch.setattr(settings, "city_min_population", 50_000)
 
         data = await get_progress()
 

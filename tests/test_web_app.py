@@ -1069,9 +1069,10 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 
 
 @pytest.mark.asyncio
-async def test_country_detail(_app_pool: asyncpg.Pool) -> None:
+async def test_country_detail(_app_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch) -> None:
     from agency_audit.web.app import _country_detail
 
+    monkeypatch.setattr(settings, "city_min_population", 50_000)
     base = await _baseline(_app_pool)
     result = await _country_detail(_app_pool, "BG")
     assert result is not None

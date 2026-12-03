@@ -140,7 +140,7 @@ class TestSettingsDefaults:
 
     def test_city_defaults(self):
         s = Settings()
-        assert s.city_min_population == 50000
+        assert s.city_min_population == 25000
         assert s.overture_release == ""
 
     def test_places_api_defaults(self):
