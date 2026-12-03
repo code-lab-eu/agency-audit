@@ -375,18 +375,16 @@ def test_website_detail_route_found(client: TestClient, _test_website: int) -> N
 
 
 async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
-    """Give the website of ``_seed_bg_website`` an Overture, an OSM and a retired place."""
+    """Give the website of ``_seed_bg_website`` two Overture places and an OSM place."""
     await conn.execute(
         """\
-        INSERT INTO places (source, source_id, url, url_key, name, address, phone, confidence,
-                            retired_at)
+        INSERT INTO places (source, source_id, url, url_key, name, address, phone, confidence)
         VALUES ('overture', 'ov-retiro', 'https://test-bg.example.com/retiro',
-                'test-bg.example.com', 'Agencia Retiro', 'Calle Retiro 1', '+34 91 000', 0.8,
-                NULL),
+                'test-bg.example.com', 'Agencia Retiro', 'Calle Retiro 1', '+34 91 000', 0.8),
+               ('overture', 'ov-low', 'https://test-bg.example.com/low',
+                'test-bg.example.com', 'Low Name', NULL, '+34 low', 0.2),
                ('osm', 'node/42', 'https://test-bg.example.com', 'test-bg.example.com',
-                'OSM Name', NULL, '+34 osm', NULL, NULL),
-               ('overture', 'ov-closed', 'https://test-bg.example.com', 'test-bg.example.com',
-                'Closed Name', NULL, '+34 closed', 1.0, now())\
+                'OSM Name', NULL, '+34 osm', 1.0)\
         """
     )
 
@@ -394,8 +392,8 @@ async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
 async def test_website_page_shows_name_and_phone_of_most_confident_place(
     client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
-    """The name, phone and address come from the active place with the highest confidence;
-    every place of the website is listed."""
+    """The name, phone and address come from the place with the highest confidence, OSM
+    records last; every place of the website is listed."""
     await _add_places_to_bg_website(fresh_db)
 
     html = client.get(f"/website/{_seed_bg_website}").text
@@ -403,9 +401,48 @@ async def test_website_page_shows_name_and_phone_of_most_confident_place(
     assert '<h2 class="mb-0">🌐 Agencia Retiro</h2>' in html
     assert "<td>+34 91 000</td>" in html
     assert "<td>Calle Retiro 1</td>" in html
-    for listed in ("OSM Name", "node/42", "Closed Name", "retired", "Example BG Agency"):
+    for listed in ("OSM Name", "node/42", "Low Name", "Example BG Agency"):
         assert listed in html, listed
-    assert "<td>+34 closed</td>" not in html
+    assert "<td>+34 osm</td>" not in html
+    assert "No longer found by any source" not in html
+
+
+async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """A website with a Phorge task stays when its places are gone."""
+    website_id = await fresh_db.fetchval(
+        "INSERT INTO websites (url, url_key, label, phorge_task_id)"
+        " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone', 12)"
+        " RETURNING id"
+    )
+
+    html = client.get(f"/website/{website_id}").text
+
+    assert "No longer found by any source" in html
+
+
+async def test_country_websites_list_a_website_whose_place_has_no_city(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """A place outside every city is a place of its country."""
+    website_id = await fresh_db.fetchval(
+        "INSERT INTO websites (url, url_key, label)"
+        " VALUES ('https://rural-test.example.com/', 'rural-test.example.com', 'Rural')"
+        " RETURNING id"
+    )
+    await fresh_db.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, country)"
+        " VALUES ('overture', 'ov-rural', 'https://rural-test.example.com/',"
+        " 'rural-test.example.com', 'Rural Agency', 'BG')"
+    )
+
+    with client:
+        bg = client.get("/htmx/country/BG/websites").text
+        be = client.get("/htmx/country/BE/websites").text
+
+    assert f'href="/website/{website_id}"' in bg
+    assert f'href="/website/{website_id}"' not in be
 
 
 async def test_websites_table_shows_name_of_most_confident_place(
@@ -483,10 +520,14 @@ def test_htmx_discovery_queue(client: TestClient) -> None:
     assert response.status_code == 200
 
 
-def test_htmx_rediscover_city(client: TestClient, sofia_city_id: int) -> None:
-    """POST /htmx/discovery/rediscover/<id> resets the city to 'pending'."""
-    response = client.post(f"/htmx/discovery/rediscover/{sofia_city_id}")
-    assert response.status_code == 200
+def test_htmx_rediscover_city_is_gone(client: TestClient, sofia_city_id: int) -> None:
+    """Discovery is a refresh per country; a city is not rediscovered."""
+    with client:
+        response = client.post(f"/htmx/discovery/rediscover/{sofia_city_id}")
+        queue = client.get("/htmx/discovery/queue").text
+
+    assert response.status_code in (404, 405)
+    assert "rediscover" not in queue
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1693,7 +1734,7 @@ def test_the_forms_ask_for_confirmation(client: TestClient) -> None:
     )
 
 
-async def test_excluding_the_domain_of_a_phorge_task_website_warns_of_the_task(
+async def test_excluding_the_domain_of_a_phorge_task_website_keeps_the_website(
     client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
 ) -> None:
     await record_place(
@@ -1708,9 +1749,8 @@ async def test_excluding_the_domain_of_a_phorge_task_website_warns_of_the_task(
 
     assert response.status_code == 200
     assert "Added portal-test.es to excluded_domains" in response.text
-    assert "alert-warning" in response.text
-    assert "Website of T7 deleted: close or relink the task in Phorge." in response.text
-    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+    assert await fresh_db.fetchval("SELECT phorge_task_id FROM websites") == 7
 
 
 @pytest.mark.parametrize(

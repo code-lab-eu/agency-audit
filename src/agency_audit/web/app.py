@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -184,15 +183,15 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
 
 WEBSITES_PER_PAGE = 50
 
-# The websites of country $1, or of its city with slug $2 when $2 is not NULL, with
-# their display places (wp).
+# The websites of country $1, with a place there, or of its city with slug $2 when $2
+# is not NULL, with their display places (wp).
 _WEBSITES_OF_PLACE = """
     FROM websites w
     LEFT JOIN website_place wp ON wp.website_id = w.id
     WHERE EXISTS (
-        SELECT 1 FROM website_cities wc
-        JOIN cities ci ON ci.id = wc.city_id
-        WHERE wc.website_id = w.id AND ci.country = $1
+        SELECT 1 FROM places p
+        LEFT JOIN cities ci ON ci.id = p.city_id
+        WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $1
           AND ($2::text IS NULL OR ci.slug = $2)
     )
 """
@@ -273,9 +272,9 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> di
             LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
               AND EXISTS (
-                  SELECT 1 FROM website_cities wc
-                  JOIN cities ci ON ci.id = wc.city_id
-                  WHERE wc.website_id = w.id AND ci.country = $2
+                  SELECT 1 FROM places p
+                  LEFT JOIN cities ci ON ci.id = p.city_id
+                  WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $2
               )
             """,
             website_id,
@@ -424,7 +423,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
                    co.label AS country_label,
                    string_agg(DISTINCT p.source, ', ' ORDER BY p.source) AS sources
             FROM websites w
-            JOIN places p ON p.url_key = w.url_key AND p.retired_at IS NULL
+            JOIN places p ON p.url_key = w.url_key
             JOIN cities c ON c.id = p.city_id
             JOIN countries co ON co.iso = c.country
             WHERE w.id = $1
@@ -437,13 +436,12 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         places = await conn.fetch(
             """
             SELECT p.id, p.source, p.source_id, p.url, p.name, p.address, p.phone,
-                   p.confidence, p.last_seen, p.retired_at, c.label AS city_label
+                   p.confidence, p.last_seen, c.label AS city_label
             FROM websites w
             JOIN places p ON p.url_key = w.url_key
             LEFT JOIN cities c ON c.id = p.city_id
             WHERE w.id = $1
-            ORDER BY p.retired_at IS NOT NULL, p.source = 'osm', p.confidence DESC NULLS LAST,
-                     p.last_seen DESC, p.id
+            ORDER BY p.source = 'osm', p.confidence DESC NULLS LAST, p.last_seen DESC, p.id
             """,
             website_id,
         )
@@ -591,14 +589,6 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
     )
 
 
-def _phorge_tasks_lost(rebuilt: RebuildResult) -> list[str]:
-    """One warning per Phorge task whose website the rebuild deleted."""
-    return [
-        f"Website of T{task} deleted: close or relink the task in Phorge."
-        for task in rebuilt.phorge_tasks_lost
-    ]
-
-
 # --- Routes --------------------------------------------------------------------
 
 
@@ -724,20 +714,6 @@ async def htmx_stats(request: Request):
 async def htmx_discovery_queue(request: Request):
     """Partial: discovery queue table for HTMX refresh."""
     pool = await get_pool()
-    data = await _discovery_queue(pool)
-    return templates.TemplateResponse(
-        request,
-        "_discovery_queue.html",
-        {"data": data},
-    )
-
-
-@app.post("/htmx/discovery/rediscover/{city_id}", response_class=HTMLResponse)
-async def htmx_rediscover_city(request: Request, city_id: int):
-    """Reset a city's discovery_status to 'pending' for re-discovery."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute("UPDATE cities SET discovery_status = 'pending' WHERE id = $1", city_id)
     data = await _discovery_queue(pool)
     return templates.TemplateResponse(
         request,
@@ -970,10 +946,9 @@ async def _render_identity_overrides(
     error: str | None = None,
     *,
     notice: str | None = None,
-    warnings: Sequence[str] = (),
 ) -> HTMLResponse:
-    """Re-render the overrides with a *message* of success, an *error*, a
-    *notice* that nothing changed, and *warnings* of deleted Phorge task websites."""
+    """Re-render the overrides with a *message* of success, an *error* or a
+    *notice* that nothing changed."""
     pool = await get_pool()
     return templates.TemplateResponse(
         request,
@@ -984,7 +959,6 @@ async def _render_identity_overrides(
             "message": message,
             "error": error,
             "notice": notice,
-            "warnings": warnings,
         },
     )
 
@@ -1005,9 +979,7 @@ async def htmx_add_identity_override(
             request, notice=f"{stored} is already listed in {rule}: nothing changed."
         )
     return await _render_identity_overrides(
-        request,
-        message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}",
-        warnings=_phorge_tasks_lost(rebuilt),
+        request, message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}"
     )
 
 
@@ -1029,9 +1001,7 @@ async def htmx_remove_identity_override(
     message = f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}"
     if rule == "excluded_domains":
         message += " Its places return with the next discovery."
-    return await _render_identity_overrides(
-        request, message=message, warnings=_phorge_tasks_lost(rebuilt)
-    )
+    return await _render_identity_overrides(request, message=message)
 
 
 @app.get("/htmx/recent-activity", response_class=HTMLResponse)
