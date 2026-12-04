@@ -129,11 +129,21 @@ async def _refresh_one_country(countries: list[str], result: TickResult) -> None
             )
             try:
                 result.refresh = await source.refresh(conn, country, release)
+                return
             except Exception as exc:
                 logger.exception("The %s refresh of %s failed", source.name, country)
-                result.refresh_error = str(exc) or type(exc).__name__
-                await store_failure(conn, source.name, country, release, result.refresh_error)
-            return
+                error = str(exc) or type(exc).__name__
+        result.refresh_error = error
+        # The refresh may have failed because its connection died: store the
+        # failure on a fresh one, and let the audits run even if that fails too.
+        try:
+            async with pool.acquire() as conn:
+                await store_failure(conn, source.name, country, release, error)
+        except Exception:
+            logger.exception(
+                "The failed %s refresh of %s could not be stored", source.name, country
+            )
+        return
     if errors:
         result.refresh_error = "; ".join(errors)
 
