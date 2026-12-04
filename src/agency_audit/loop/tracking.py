@@ -172,9 +172,14 @@ async def log_full_loop_run(
 
 
 async def log_tick_run(result: TickResult) -> int:
-    """Log a tick (``agency-audit tick``); return the audit_log ID."""
-    discovered = result.city is not None and result.discovery_error is None
-    discovery_failed = result.city is not None and result.discovery_error is not None
+    """Log a tick (``agency-audit tick``); return the audit_log ID.
+
+    The refresh of the tick, if any, counts as one item, and its country is
+    the country of the row.
+    """
+    attempted = result.country is not None
+    refreshed = result.refresh is not None
+    refresh = result.refresh
     pool = await get_pool()
     log_id = await pool.fetchval(
         """INSERT INTO audit_log
@@ -184,9 +189,9 @@ async def log_tick_run(result: TickResult) -> int:
            RETURNING id""",
         result.country,
         result.duration_seconds,
-        result.audited + result.failed + (result.city is not None),
-        result.audited + discovered,
-        result.failed + discovery_failed,
+        result.audited + result.failed + attempted,
+        result.audited + refreshed,
+        result.failed + (attempted and not refreshed),
         _make_json(
             {
                 "line": result.summary(),
@@ -194,11 +199,16 @@ async def log_tick_run(result: TickResult) -> int:
                 "released_cities": result.released_cities,
                 "audited": result.audited,
                 "failed": result.failed,
-                "city": result.city,
-                "websites_found": result.websites_found,
+                "source": result.source,
+                "release": result.release,
+                "places_found": refresh.found if refresh else None,
+                "places_created": refresh.places.created if refresh else None,
+                "places_deleted": refresh.places.deleted if refresh else None,
+                "websites_created": refresh.places.websites.websites_created if refresh else None,
+                "websites_deleted": refresh.places.websites.websites_deleted if refresh else None,
             }
         ),
-        result.discovery_error,
+        result.refresh_error,
     )
     return int(log_id)
 

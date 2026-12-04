@@ -176,15 +176,15 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
 
 WEBSITES_PER_PAGE = 50
 
-# The websites of country $1, or of its city with slug $2 when $2 is not NULL, with
-# their display places (wp).
+# The websites of country $1, with a place there, or of its city with slug $2 when $2
+# is not NULL, with their display places (wp).
 _WEBSITES_OF_PLACE = """
     FROM websites w
     LEFT JOIN website_place wp ON wp.website_id = w.id
     WHERE EXISTS (
-        SELECT 1 FROM website_cities wc
-        JOIN cities ci ON ci.id = wc.city_id
-        WHERE wc.website_id = w.id AND ci.country = $1
+        SELECT 1 FROM places p
+        LEFT JOIN cities ci ON ci.id = p.city_id
+        WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $1
           AND ($2::text IS NULL OR ci.slug = $2)
     )
 """
@@ -265,9 +265,9 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> di
             LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
               AND EXISTS (
-                  SELECT 1 FROM website_cities wc
-                  JOIN cities ci ON ci.id = wc.city_id
-                  WHERE wc.website_id = w.id AND ci.country = $2
+                  SELECT 1 FROM places p
+                  LEFT JOIN cities ci ON ci.id = p.city_id
+                  WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $2
               )
             """,
             website_id,
@@ -416,7 +416,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
                    co.label AS country_label,
                    string_agg(DISTINCT p.source, ', ' ORDER BY p.source) AS sources
             FROM websites w
-            JOIN places p ON p.url_key = w.url_key AND p.retired_at IS NULL
+            JOIN places p ON p.url_key = w.url_key
             JOIN cities c ON c.id = p.city_id
             JOIN countries co ON co.iso = c.country
             WHERE w.id = $1
@@ -429,13 +429,12 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         places = await conn.fetch(
             """
             SELECT p.id, p.source, p.source_id, p.url, p.name, p.address, p.phone,
-                   p.confidence, p.last_seen, p.retired_at, c.label AS city_label
+                   p.confidence, p.last_seen, c.label AS city_label
             FROM websites w
             JOIN places p ON p.url_key = w.url_key
             LEFT JOIN cities c ON c.id = p.city_id
             WHERE w.id = $1
-            ORDER BY p.retired_at IS NOT NULL, p.source = 'osm', p.confidence DESC NULLS LAST,
-                     p.last_seen DESC, p.id
+            ORDER BY p.source = 'osm', p.confidence DESC NULLS LAST, p.last_seen DESC, p.id
             """,
             website_id,
         )
@@ -655,20 +654,6 @@ async def htmx_stats(request: Request):
 async def htmx_discovery_queue(request: Request):
     """Partial: discovery queue table for HTMX refresh."""
     pool = await get_pool()
-    data = await _discovery_queue(pool)
-    return templates.TemplateResponse(
-        request,
-        "_discovery_queue.html",
-        {"data": data},
-    )
-
-
-@app.post("/htmx/discovery/rediscover/{city_id}", response_class=HTMLResponse)
-async def htmx_rediscover_city(request: Request, city_id: int):
-    """Reset a city's discovery_status to 'pending' for re-discovery."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute("UPDATE cities SET discovery_status = 'pending' WHERE id = $1", city_id)
     data = await _discovery_queue(pool)
     return templates.TemplateResponse(
         request,
