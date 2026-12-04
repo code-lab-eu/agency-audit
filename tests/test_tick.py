@@ -355,6 +355,32 @@ class TestRefresh:
         )
         assert tuple(failure) == ("overture", "ES", RELEASE, result.refresh_error)
 
+    async def test_audits_go_on_when_the_failure_cannot_be_stored(
+        self,
+        fresh_db: asyncpg.Connection,
+        audit: AsyncMock,
+        overture: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # ES has no cities, so its refresh fails; then the database goes away.
+        site = await _add_website(fresh_db, "site")
+        lost = AsyncMock(side_effect=OSError("connection lost"))
+
+        with (
+            patch("agency_audit.loop.tick.store_failure", lost),
+            caplog.at_level(logging.ERROR, logger="agency_audit.loop.tick"),
+        ):
+            result = await run_tick()
+
+        lost.assert_awaited_once()
+        assert (result.country, result.refresh) == ("ES", None)
+        assert result.refresh_error is not None
+        assert "ES has no cities" in result.refresh_error
+        assert "The failed overture refresh of ES could not be stored" in caplog.text
+        assert await _audit_status(fresh_db, site) == "audited"
+        summary = await fresh_db.fetchval("SELECT summary FROM audit_log WHERE run_type = 'tick'")
+        assert result.summary() in summary
+
     async def test_a_failing_country_does_not_hold_up_the_next(
         self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
