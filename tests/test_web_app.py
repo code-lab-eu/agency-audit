@@ -27,8 +27,8 @@ from fastapi.testclient import TestClient
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place
-from agency_audit.web.app import WebsitesPage, _score_color, _status_badge, app
-from tests.db_helpers import link_city
+from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
+from tests.db_helpers import insert_city, link_city
 
 # ──────────────────────────────────────────────────────────────────────
 # Client fixture — the FastAPI app runs against the per-test database
@@ -141,17 +141,9 @@ async def _seed_bg_website(fresh_db: asyncpg.Connection) -> int:
 @pytest.fixture
 async def _test_brussels_city(fresh_db: asyncpg.Connection) -> int:
     """Insert a test Brussels (BE) city and return its id."""
-    city_id: int | None = await fresh_db.fetchval(
-        """\
-        INSERT INTO cities (country, label, slug, population,
-                            discovery_status)
-        VALUES ('BE', 'Brussels (test)', 'test-brussels',
-                1000000, 'pending')
-        RETURNING id
-        """
+    return await insert_city(
+        fresh_db, "test-brussels", 1000000, country="BE", label="Brussels (test)"
     )
-    assert city_id is not None, "INSERT ... RETURNING id must return a value"
-    return city_id
 
 
 @pytest.fixture
@@ -198,6 +190,11 @@ def test_score_color_secondary() -> None:
 def test_score_color_danger() -> None:
     assert _score_color(-10) == "text-danger"
     assert _score_color(-1) == "text-danger"
+
+
+def test_population_filter() -> None:
+    assert _population(1286383) == "1,286,383"
+    assert _population(None) == "—"
 
 
 def test_status_badge_known() -> None:
@@ -966,13 +963,20 @@ async def _baseline(pool: asyncpg.Pool) -> dict[str, int]:
     async with pool.acquire() as conn:
         return {
             "active_countries": await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active"),
-            "total_cities": await conn.fetchval("SELECT COUNT(*) FROM cities"),
+            # Cities that discovery claims: at or above the threshold.
+            "total_cities": await conn.fetchval(
+                "SELECT COUNT(*) FROM cities WHERE population >= $1",
+                settings.city_min_population,
+            ),
             "total_websites": await conn.fetchval("SELECT COUNT(*) FROM websites"),
             "audited_websites": await conn.fetchval(
                 "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
             ),
+            # Pending cities that discovery claims: at or above the threshold.
             "pending_cities": await conn.fetchval(
                 "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending'"
+                " AND population >= $1",
+                settings.city_min_population,
             ),
             "total_discovery_log": await conn.fetchval("SELECT COUNT(*) FROM discovery_log"),
         }
@@ -1029,7 +1033,7 @@ async def test_country_list(_app_pool: asyncpg.Pool) -> None:
     isos = {r["iso"] for r in result}
     assert isos == {"BE", "BG", "ES", "RS"}
 
-    # BG has the 20 seeded cities.
+    # BG has the 20 seeded cities, 18 of them at or above the threshold.
     bg = [r for r in result if r["iso"] == "BG"][0]
     assert bg["city_count"] == base["total_cities"]
     assert bg["websites_discovered"] == 0  # no websites yet
@@ -1066,15 +1070,33 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 
 
 @pytest.mark.asyncio
-async def test_country_detail(_app_pool: asyncpg.Pool) -> None:
+async def test_country_detail(_app_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch) -> None:
     from agency_audit.web.app import _country_detail
 
+    monkeypatch.setattr(settings, "city_min_population", 50_000)
     base = await _baseline(_app_pool)
     result = await _country_detail(_app_pool, "BG")
     assert result is not None
     assert result["country"]["iso"] == "BG"
     assert "cities" in result
+    # Vidin (48,071) and Kardzhali (43,880) are below the population threshold.
     assert len(result["cities"]) == base["total_cities"]
+    assert {c["slug"] for c in result["cities"]}.isdisjoint({"vidin", "kardzhali"})
+    assert result["min_population"] == 50000
+
+
+@pytest.mark.asyncio
+async def test_country_detail_lists_the_cities_above_the_threshold(
+    _app_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agency_audit.web.app import _country_detail
+
+    monkeypatch.setattr(settings, "city_min_population", 300_000)
+
+    result = await _country_detail(_app_pool, "BG")
+
+    assert result is not None
+    assert [c["slug"] for c in result["cities"]] == ["sofia", "plovdiv", "varna"]
 
 
 @pytest.mark.asyncio
@@ -1142,6 +1164,50 @@ async def test_discovery_queue(_app_pool: asyncpg.Pool) -> None:
     assert result["counts"]["skipped"] == 0
     # Pending queue should have all cities (LIMIT 50).
     assert len(result["pending"]) == base["pending_cities"]
+
+
+@pytest.mark.asyncio
+async def test_pending_cities_below_threshold_are_not_discovery_work(
+    _app_pool: asyncpg.Pool,
+) -> None:
+    """A city below the threshold, or without population, is never claimed.
+
+    It is neither in the discovery queue nor in a count of discovery progress: not
+    pending, not done and not in the total that progress divides by.
+    """
+    from agency_audit.loop.tracking import get_progress
+    from agency_audit.web.app import _country_list, _discovery_queue, _overview_stats
+
+    base = await _baseline(_app_pool)
+    async with _app_pool.acquire() as conn:
+        await insert_city(conn, "tiny-village", settings.city_min_population - 1)
+        await insert_city(conn, "no-population", None)
+        await insert_city(
+            conn, "done-village", settings.city_min_population - 1, discovery_status="done"
+        )
+
+    queue = await _discovery_queue(_app_pool)
+    slugs = {c["slug"] for c in queue["pending"]}
+    assert not slugs & {"tiny-village", "no-population"}
+    assert queue["counts"]["pending"] == base["pending_cities"]
+    assert queue["counts"]["total"] == base["total_cities"]
+
+    stats = await _overview_stats(_app_pool)
+    assert stats["cities_pending"] == base["pending_cities"]
+    assert stats["cities_total"] == base["total_cities"]
+    assert stats["cities_done"] == 0
+
+    bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
+    assert bg["cities_pending"] == base["pending_cities"]
+    assert bg["city_count"] == base["total_cities"]
+    assert bg["cities_done"] == 0
+
+    progress = await get_progress()
+    assert progress["overview"]["cities_total"] == base["total_cities"]
+    assert progress["overview"]["cities_done"] == 0
+    bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
+    assert bg_progress["total_cities"] == base["total_cities"]
+    assert bg_progress["cities_done"] == 0
 
 
 @pytest.mark.asyncio
@@ -1226,7 +1292,10 @@ async def test_run_city_discovery_marks_failed_on_error(fresh_db: asyncpg.Connec
         await _run_city_discovery(sofia_id, "BG")
 
         # Discovery uses the city's stored country, not a caller-supplied ISO.
-        assert discover_city.call_args.kwargs["country_iso"] == "BG"
+        city = discover_city.call_args.args[0]
+        assert city["country"] == "BG"
+        # The bounding box of the city area bounds the search.
+        assert (city["bbox_xmin"], city["bbox_ymax"]) == (23.2719, 42.7477)
 
         # Verify the city was marked 'failed' with error stored.
         from agency_audit.db import get_pool
@@ -1261,7 +1330,7 @@ def test_htmx_city_row_shows_discovery_error(
         try:
             await conn.execute(
                 "UPDATE cities SET discovery_status = 'failed', "
-                "discovery_error = 'Geocoding API not enabled' WHERE id = $1",
+                "discovery_error = 'Places API not enabled' WHERE id = $1",
                 sofia_city_id,
             )
         finally:
@@ -1271,7 +1340,7 @@ def test_htmx_city_row_shows_discovery_error(
 
     response = client.get(f"/htmx/country/BG/cities/{sofia_city_id}/row")
     assert response.status_code == 200
-    assert "Geocoding API not enabled" in response.text
+    assert "Places API not enabled" in response.text
     assert "Failed" in response.text  # status badge
 
 
@@ -1542,10 +1611,7 @@ def test_identity_page_lists_the_overrides(client: TestClient) -> None:
 async def test_adding_a_split_by_country_domain_on_the_dashboard_splits_its_websites(
     client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
 ) -> None:
-    madrid: int = await fresh_db.fetchval(
-        "INSERT INTO cities (country, label, slug, population)"
-        " VALUES ('ES', 'Madrid', 'madrid', 3000000) RETURNING id"
-    )
+    madrid = await insert_city(fresh_db, "madrid", 3000000, country="ES", label="Madrid")
     for source_id, city_id in [("s-bg", sofia_city_id), ("s-es", madrid)]:
         await record_place(
             fresh_db,

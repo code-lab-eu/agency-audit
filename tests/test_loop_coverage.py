@@ -22,7 +22,7 @@ from unittest.mock import patch
 import asyncpg
 import pytest
 
-from tests.db_helpers import link_city
+from tests.db_helpers import insert_city, link_city
 
 # ══════════════════════════════════════════════════════════════════════
 # QC — mark_for_manual_review
@@ -198,10 +198,7 @@ class TestReauditWithResults:
 
         # Insert an ES city for a non-BG control — country 'ES' exists in the
         # reference seed (44 countries), but has no cities yet.
-        madrid_id = await fresh_db.fetchval(
-            "INSERT INTO cities (country, label, slug, population) "
-            "VALUES ('ES', 'Madrid', 'madrid', 3200000) RETURNING id"
-        )
+        madrid_id = await insert_city(fresh_db, "madrid", 3200000, country="ES")
         assert madrid_id is not None
 
         # Two BG websites — overdue, linked to seeded BG cities.

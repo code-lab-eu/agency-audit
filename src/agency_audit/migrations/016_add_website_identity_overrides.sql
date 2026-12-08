@@ -1,4 +1,4 @@
--- 015_add_website_identity_overrides.sql — Website identity overrides in a table
+-- 016_add_website_identity_overrides.sql — Website identity overrides in a table
 --
 -- The overrides of website identity (agency_audit.urls.website_key) lived in
 -- website_identity.yaml, so every new case was a repository change and a

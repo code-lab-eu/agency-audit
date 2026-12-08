@@ -64,7 +64,7 @@ class TestHelpText:
     def test_import_cities_help(self):
         result = runner.invoke(app, ["import-cities", "--help"])
         assert result.exit_code == 0
-        assert "Import cities from Geonames dump" in result.output
+        assert "Import the localities of Overture Maps" in result.output
 
     def test_serve_help(self):
         result = runner.invoke(app, ["serve", "--help"])

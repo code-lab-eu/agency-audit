@@ -45,10 +45,14 @@ class Settings(BaseSettings):
     pg_pool_max_size: int = 10
     pg_pool_command_timeout: int = 30
 
-    # -- Geonames import ------------------------------------------------------
-    geonames_min_population: int = 50000
-    geonames_url: str = "https://download.geonames.org/export/dump/cities15000.zip"
-    geonames_download_timeout: int = 120
+    # -- Cities (Overture Maps divisions) -------------------------------------
+    # Every locality of a country is imported; the cities of at least this
+    # population come first in the audit order, make the dashboard city list
+    # and are the only ones Google discovery claims.
+    city_min_population: int = 25000
+    # Overture release read by `agency-audit import-cities`, e.g. "2026-11-18.0";
+    # empty for the latest release of the STAC catalog.
+    overture_release: str = ""
 
     # -- Google Maps Places API -----------------------------------------------
     google_maps_api_key: str = ""

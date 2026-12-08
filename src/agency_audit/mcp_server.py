@@ -18,6 +18,7 @@ import asyncpg
 from fastmcp import FastMCP
 
 from agency_audit.claims import claim_next_city, claim_websites
+from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.places import PLACE_SOURCES, Place, log_found, record_place
 
@@ -300,7 +301,8 @@ async def get_stats() -> dict[str, Any]:
             "SELECT COUNT(*) FROM cities WHERE discovery_status = 'in_progress'"
         )
         cities_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending'"
+            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
+            settings.city_min_population,
         )
         websites_discovered = await conn.fetchval("SELECT COUNT(*) FROM websites")
         websites_audited = await conn.fetchval(

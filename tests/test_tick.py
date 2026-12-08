@@ -20,7 +20,7 @@ from agency_audit.config import settings
 from agency_audit.discovery import DiscoveryPipeline
 from agency_audit.loop.tick import run_tick
 from agency_audit.urls import NO_OVERRIDES, website_key
-from tests.db_helpers import link_city
+from tests.db_helpers import insert_city, link_city
 
 WEBSITES_FOUND = 7
 
@@ -58,15 +58,9 @@ def discover() -> Iterator[AsyncMock]:
 async def _add_city(
     conn: asyncpg.Connection, country: str, slug: str, population: int, status: str = "pending"
 ) -> int:
-    city_id: int = await conn.fetchval(
-        "INSERT INTO cities (country, label, slug, population, discovery_status) "
-        "VALUES ($1, $2, $2, $3, $4) RETURNING id",
-        country,
-        slug,
-        population,
-        status,
+    return await insert_city(
+        conn, slug, population, country=country, label=slug, discovery_status=status
     )
-    return city_id
 
 
 async def _set_status(conn: asyncpg.Connection, country: str, slugs: list[str], status: str):
@@ -115,7 +109,7 @@ async def _audit_status(conn: asyncpg.Connection, website_id: int) -> str:
 
 def _discovered_city(discover: AsyncMock) -> str:
     discover.assert_awaited_once()
-    label: str = discover.call_args.kwargs["city_label"]
+    label: str = discover.call_args.args[0]["label"]
     return label
 
 
@@ -299,6 +293,27 @@ class TestDiscovery:
         discover.assert_not_awaited()
         assert result.city is None
         assert "All active countries are complete" in caplog.text
+
+    async def test_cities_below_the_threshold_do_not_keep_a_country_incomplete(
+        self,
+        fresh_db: asyncpg.Connection,
+        audit: AsyncMock,
+        discover: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A country with fewer than 5 cities at the threshold is complete when they are done."""
+        await _set_status(fresh_db, "BG", BG_TOP_5, "done")
+        await _add_city(fresh_db, "ES", "es-large", settings.city_min_population, "done")
+        await _add_city(fresh_db, "ES", "es-small", settings.city_min_population - 1)
+        await insert_city(fresh_db, "es-unknown", None, country="ES")
+
+        with caplog.at_level(logging.INFO, logger="agency_audit.loop.tick"):
+            result = await run_tick()
+
+        discover.assert_not_awaited()
+        assert result.city is None
+        assert "All active countries are complete" in caplog.text
+        assert "es-small" not in caplog.text
 
     async def test_failed_city_keeps_its_country_incomplete(
         self,

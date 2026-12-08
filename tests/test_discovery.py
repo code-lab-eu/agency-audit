@@ -498,12 +498,12 @@ class TestPlacesAPIClientSearchTextRateLimit:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# API key resolution (edge cases already covered in test_geonames_discovery.py)
+# API key resolution (edge cases already covered in test_discovery_helpers.py)
 # ──────────────────────────────────────────────────────────────────────
 
 
 class TestPlacesAPIClientKeyResolution:
-    """Edge cases around API key loading not covered in test_geonames_discovery.py."""
+    """Edge cases around API key loading not covered in test_discovery_helpers.py."""
 
     def test_explicit_key_overrides_settings(self):
         """An explicit api_key arg bypasses _load_api_key entirely."""

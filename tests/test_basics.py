@@ -68,14 +68,18 @@ def test_config_dsn_special_chars_in_user():
     assert s.dsn == expected
 
 
-def test_geonames_slugify():
+def test_city_slugify():
     """Test slug generation from city names."""
-    from agency_audit.geonames import _slugify
+    from agency_audit.cities import slugify
 
-    assert _slugify("Sofia") == "sofia"
-    assert _slugify("Veliko Turnovo") == "veliko-turnovo"
-    assert _slugify("São Paulo") == "sao-paulo"
-    assert _slugify("Düsseldorf") == "dusseldorf"
+    assert slugify("Sofia") == "sofia"
+    assert slugify("Veliko Turnovo") == "veliko-turnovo"
+    assert slugify("São Paulo") == "sao-paulo"
+    assert slugify("Düsseldorf") == "dusseldorf"
+    assert slugify("L'Hospitalet de Llobregat") == "lhospitalet-de-llobregat"
+    assert slugify("Велико Търново") == "велико-търново"
+    assert slugify("Район Централен") == "район-централен"
+    assert slugify("Straße") == "straße"
 
 
 def test_places_tiling_config_defaults() -> None:

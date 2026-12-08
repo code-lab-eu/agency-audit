@@ -1,6 +1,6 @@
 """Pure-Python geometry helpers for discovery tiling.
 
-Side-effect-free functions used to subdivide city viewports into grid cells,
+Side-effect-free functions used to subdivide the bounding box of a city into grid cells,
 breaking the Google Places Text Search 60-result-per-query cap.  No I/O.
 """
 

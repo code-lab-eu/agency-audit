@@ -8,8 +8,8 @@ seeded PostgreSQL database. Use this script to prepare one, locally or in CI:
     python scripts/seed-test-db.py     # CI (project already installed)
 
 It applies all migrations, seeds the countries, and loads a small fixed set of
-cities (tests/fixtures/cities.sql) as a stand-in for the Geonames import, which
-is too large to run in tests. The target database is read from the
+cities (tests/fixtures/cities.sql) as a stand-in for the Overture import
+(`agency-audit import-cities`), which reads from S3. The target database is read from the
 AGENCY_AUDIT_PG_* settings (see agency_audit.config).
 """
 

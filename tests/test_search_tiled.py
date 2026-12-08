@@ -1,14 +1,13 @@
 """Tests for DiscoveryPipeline.search_tiled — adaptive quadtree-based
 tiled Places Text Search.
 
-All tests mock search_text and resolve_city_viewport — no live network
-or database.
+All tests mock search_text — no live network or database.
 """
 
 from __future__ import annotations
 
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,27 +31,23 @@ def _make_places(count: int, prefix: str = "pid") -> list[PlaceResult]:
     return [_make_place(f"{prefix}-{i}", f"Agency {i}") for i in range(count)]
 
 
+SOFIA_AREA = Rectangle(42.0, 23.0, 43.0, 24.0)
+
+
 def _make_city(
     label: str = "Sofia",
     country: str = "BG",
-    latitude: float = 42.6977,
-    longitude: float = 23.3219,
-    viewport_low_lat: float | None = None,
-    viewport_low_lng: float | None = None,
-    viewport_high_lat: float | None = None,
-    viewport_high_lng: float | None = None,
+    bounds: Rectangle = SOFIA_AREA,
 ) -> dict:
-    """Build a city dict with optional cached viewport columns."""
+    """Build a city dict with the bounding box of its area."""
     return dict(
         id=1,
         label=label,
         country=country,
-        latitude=latitude,
-        longitude=longitude,
-        viewport_low_lat=viewport_low_lat,
-        viewport_low_lng=viewport_low_lng,
-        viewport_high_lat=viewport_high_lat,
-        viewport_high_lng=viewport_high_lng,
+        bbox_xmin=bounds.low_lng,
+        bbox_ymin=bounds.low_lat,
+        bbox_xmax=bounds.high_lng,
+        bbox_ymax=bounds.high_lat,
     )
 
 
@@ -112,7 +107,7 @@ class TestSearchTiledSubdivision:
             centre_lat = (location_restriction.low_lat + location_restriction.high_lat) / 2
             centre_lng = (location_restriction.low_lng + location_restriction.high_lng) / 2
 
-            # Root viewport: 42.0,23.0 → 43.0,24.0  (centre ~42.5,23.5)
+            # Root tile: 42.0,23.0 → 43.0,24.0  (centre ~42.5,23.5)
             # NW (north-west): centre ~42.75,23.25 → SATURATED
             # NE (north-east): centre ~42.75,23.75 → SPARSE
             # SW (south-west): centre ~42.25,23.25 → SPARSE
@@ -142,10 +137,9 @@ class TestSearchTiledSubdivision:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            _ = await pipeline.search_tiled(query="real estate agent", city=_make_city())
+        _ = await pipeline.search_tiled(query="real estate agent", city=_make_city(bounds=bounds))
 
         # 1 root + 4 root-children + 4 NW-children = 9 calls
         # (NE, SW, SE are sparse → not subdivided)
@@ -172,10 +166,9 @@ class TestSearchTiledSubdivision:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            _ = await pipeline.search_tiled(query="real estate agent", city=_make_city())
+        _ = await pipeline.search_tiled(query="real estate agent", city=_make_city(bounds=bounds))
 
         # Only the root tile was searched — no subdivision occurred
         assert call_count == 1
@@ -211,10 +204,9 @@ class TestSearchTiledMaxDepth:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            await pipeline.search_tiled(query="test", city=_make_city())
+        await pipeline.search_tiled(query="test", city=_make_city(bounds=bounds))
 
         # Depth 0: 1 root call
         # Depth 1: 4 children
@@ -266,10 +258,9 @@ class TestSearchTiledDedup:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            results = await pipeline.search_tiled(query="test", city=_make_city())
+        results = await pipeline.search_tiled(query="test", city=_make_city(bounds=bounds))
 
         # "dup-1" should appear exactly once
         dup_count = sum(1 for r in results if r.place_id == "dup-1")
@@ -301,10 +292,9 @@ class TestSearchTiledDedup:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            results = await pipeline.search_tiled(query="test", city=_make_city())
+        results = await pipeline.search_tiled(query="test", city=_make_city(bounds=bounds))
 
         # Only results with non-empty place_id are kept
         assert len(results) == 2
@@ -343,10 +333,11 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            _ = await pipeline.search_tiled(query="test", city=_make_city(label="TestCity"))
+        _ = await pipeline.search_tiled(
+            query="test", city=_make_city(label="TestCity", bounds=bounds)
+        )
 
         # Budget was hit — should log the warning
         assert "TestCity" in caplog.text
@@ -376,10 +367,11 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            _ = await pipeline.search_tiled(query="test", city=_make_city(label="TestCity"))
+        _ = await pipeline.search_tiled(
+            query="test", city=_make_city(label="TestCity", bounds=bounds)
+        )
 
         # The root tile was searched (1 call, saturated) and its 4 children
         # are counted as skipped because budget prevents subdivision.
@@ -410,10 +402,11 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            _ = await pipeline.search_tiled(query="test", city=_make_city(label="TestCity"))
+        _ = await pipeline.search_tiled(
+            query="test", city=_make_city(label="TestCity", bounds=bounds)
+        )
 
         # Execution trace (3 calls, depth ≤ 3, always saturated):
         #   call 1 (root, d=0): saturated → subdivide
@@ -445,10 +438,9 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            await pipeline.search_tiled(query="test", city=_make_city())
+        await pipeline.search_tiled(query="test", city=_make_city(bounds=bounds))
 
         assert "budget exhausted" not in caplog.text
 
@@ -479,10 +471,11 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            _ = await pipeline.search_tiled(query="test", city=_make_city(label="TestCity"))
+        _ = await pipeline.search_tiled(
+            query="test", city=_make_city(label="TestCity", bounds=bounds)
+        )
 
         # Budget=3, always saturated, depth≤2:
         # call 1 (root, d=0): remaining=3 → max_requests=3
@@ -519,10 +512,9 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            await pipeline.search_tiled(query="test", city=_make_city(label="Varna"))
+        await pipeline.search_tiled(query="test", city=_make_city(label="Varna", bounds=bounds))
 
         # max_calls=2, always saturated (threshold=1):
         # call 1 (root, d=0): truncated → +1 truncated; saturated, call_count=1<2 → subdivide
@@ -562,10 +554,9 @@ class TestSearchTiledCallBudget:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.0, 23.0, 43.0, 24.0)
+        bounds = Rectangle(42.0, 23.0, 43.0, 24.0)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            await pipeline.search_tiled(query="test", city=_make_city(label="Sofia"))
+        await pipeline.search_tiled(query="test", city=_make_city(label="Sofia", bounds=bounds))
 
         # max_calls=1, sparse (1 < threshold 60) → no subdivision, no skips.
         # The single call completed cleanly, so nothing is truncated.
@@ -576,16 +567,16 @@ class TestSearchTiledCallBudget:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# resolve_city_viewport integration
+# The bounding box of the city area
 # ──────────────────────────────────────────────────────────────────────
 
 
-class TestSearchTiledViewportResolution:
-    """search_tiled calls resolve_city_viewport and uses the returned Rectangle."""
+class TestSearchTiledCityBounds:
+    """search_tiled searches the bounding box of the city area."""
 
-    async def test_uses_resolve_city_viewport_result(self, monkeypatch):
-        """The viewport returned by resolve_city_viewport is passed to
-        the first search_text call as the location_restriction."""
+    async def test_uses_the_bounding_box_of_the_city(self, monkeypatch):
+        """The bbox_* columns of the city are passed to the first search_text
+        call as the location_restriction."""
         monkeypatch.setattr(settings, "places_tile_saturation_threshold", 60)
 
         captured_tile: Rectangle | None = None
@@ -603,10 +594,9 @@ class TestSearchTiledViewportResolution:
         places_client.search_text = _mock_search_text_wrapper(places_client, mock_search_text)
 
         pipeline = DiscoveryPipeline(places_client=places_client)
-        viewport = Rectangle(42.5, 23.0, 42.9, 23.8)
+        bounds = Rectangle(42.5, 23.0, 42.9, 23.8)
 
-        with patch.object(pipeline, "resolve_city_viewport", return_value=viewport):
-            await pipeline.search_tiled(query="test", city=_make_city())
+        await pipeline.search_tiled(query="test", city=_make_city(bounds=bounds))
 
         assert captured_tile is not None
         assert captured_tile.low_lat == 42.5

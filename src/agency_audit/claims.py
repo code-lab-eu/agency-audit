@@ -23,7 +23,11 @@ logger = logging.getLogger(__name__)
 
 
 async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg.Record]:
-    """Claim up to *limit* pending websites for audit, oldest first.
+    """Claim up to *limit* pending websites for audit.
+
+    The websites in a city of at least ``AGENCY_AUDIT_CITY_MIN_POPULATION``
+    come first, those of the most populous city first; then the others,
+    oldest first.
 
     Args:
         limit: Maximum number of websites to claim.
@@ -50,7 +54,14 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
                   JOIN cities c ON c.id = wc.city_id
                   WHERE wc.website_id = w.id AND c.country = $2
               ))
-            ORDER BY w.id
+            ORDER BY (
+                SELECT max(c.population)
+                FROM website_cities wc
+                JOIN cities c ON c.id = wc.city_id
+                WHERE wc.website_id = w.id
+                  AND c.population >= $3
+                  AND ($2::text IS NULL OR c.country = $2)
+            ) DESC NULLS LAST, w.id
             LIMIT $1
             FOR UPDATE SKIP LOCKED
         )
@@ -58,6 +69,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
         """,
         limit,
         country.upper() if country else None,
+        settings.city_min_population,
     )
     return claimed
 
@@ -67,6 +79,10 @@ async def claim_next_city(
 ) -> asyncpg.Record | None:
     """Claim the largest pending city for discovery.
 
+    Only a city with at least ``AGENCY_AUDIT_CITY_MIN_POPULATION`` people is
+    claimed: the import takes every locality of a country, and Google
+    discovery keeps to the large cities, one Places search each.
+
     Args:
         country: ISO code; when omitted, the largest pending city of any
             country is claimed.
@@ -74,9 +90,9 @@ async def claim_next_city(
             most populous cities of its country is claimed.
 
     Returns:
-        The claimed row (id, country, label, slug, population and the cached
-        viewport columns), now ``in_progress``; ``None`` when no pending city
-        is left.
+        The claimed row (id, country, label, slug, population and the
+        ``bbox_*`` columns of its area), now ``in_progress``; ``None`` when no
+        pending city at or above the threshold is left.
     """
     pool = await get_pool()
     return await pool.fetchrow(
@@ -87,24 +103,25 @@ async def claim_next_city(
             SELECT c.id
             FROM cities c
             WHERE c.discovery_status = 'pending'
+              AND c.population >= $3
               AND ($1::text IS NULL OR c.country = $1)
               AND ($2::int IS NULL OR c.id IN (
                   SELECT l.id
                   FROM cities l
                   WHERE l.country = c.country
-                  ORDER BY l.population DESC, l.id
+                  ORDER BY l.population DESC NULLS LAST, l.id
                   LIMIT $2
               ))
-            ORDER BY c.population DESC
+            ORDER BY c.population DESC, c.id
             LIMIT 1
             FOR UPDATE OF c SKIP LOCKED
         )
         RETURNING id, country, label, slug, population,
-                  viewport_low_lat, viewport_low_lng,
-                  viewport_high_lat, viewport_high_lng
+                  bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
         """,
         country.upper() if country else None,
         among_largest,
+        settings.city_min_population,
     )
 
 

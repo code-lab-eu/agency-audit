@@ -25,6 +25,7 @@ dependencies = [
     "python-json-logger>=3.0",
     "python-multipart>=0.0.20",
     "tldextract>=5.3",
+    "duckdb>=1.4",
 ]
 
 [project.optional-dependencies]
