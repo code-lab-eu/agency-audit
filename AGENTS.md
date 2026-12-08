@@ -324,7 +324,8 @@ the changes on a fresh branch without rewriting history on the shared one.
   is the home page of a place host (`agency_audit.urls.website_url`), on the
   registrable domain itself when a place is there rather than on a branch
   subdomain; a `split_by_country` domain keeps the path.  Overrides are
-  rows of the table `website_identity_overrides` (`rule`, `domain`), edited on
+  rows of the table `website_identity_overrides` (`rule`, `domain`, one rule
+  per domain), edited on
   the dashboard page `/identity`: `excluded_domains` (portals and social
   networks, never recorded), `split_by_subdomain` (hosting platforms missing
   from the PSL) and `split_by_country` (key `domain|CC` by the country of the
@@ -338,8 +339,10 @@ the changes on a fresh branch without rewriting history on the shared one.
   deleted and `RebuildResult.phorge_tasks_lost` names its task, which `/identity`
   shows as a warning.  A change of the overrides (`add_identity_override`, which
   stores an eTLD+1 only, and `remove_identity_override`) runs it in the same
-  transaction, unless the change is a no-op, and `db-init` and `serve` run it after the migrations, for a
-  `tldextract` upgrade. The cities of
+  transaction, unless the change is a no-op, and `db-init` and `serve` run it
+  after the migrations, for a `tldextract` upgrade.  Link a Phorge task with
+  `agency_audit.places.link_phorge_task`, which takes the overrides lock so that
+  a rebuild cannot delete the website meanwhile.  The cities of
   a website are the cities of its active places (view `website_cities`); its
   display name, phone and address come from its active place with the highest
   `confidence`, OSM records last (view `website_place`). Write places with

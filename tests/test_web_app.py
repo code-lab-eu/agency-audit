@@ -1592,6 +1592,30 @@ async def test_phorge_task_conduit_error_stores_nothing(
     assert await _phorge_task(fresh_db, _seed_bg_website) == (None, None)
 
 
+async def test_phorge_task_of_a_website_rebuilt_meanwhile_is_not_reported_as_linked(
+    client: TestClient,
+    fresh_db: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    async def create_while_a_rebuild_deletes_the_website(*args: Any) -> PhorgeTask:
+        conn = await asyncpg.connect(dsn=settings.dsn)
+        try:
+            await conn.execute("DELETE FROM websites WHERE id = $1", _seed_bg_website)
+        finally:
+            await conn.close()
+        return PhorgeTask(1500, "PHID-TASK-new")
+
+    conduit.maniphest_edit.side_effect = create_while_a_rebuild_deletes_the_website
+
+    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert response.status_code == 200
+    assert "T1500 is in Phorge, but the website was rebuilt meanwhile" in response.text
+    assert f'href="{settings.phorge_url}/T1500"' not in response.text
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Website identity overrides
 # ──────────────────────────────────────────────────────────────────────
@@ -1639,16 +1663,34 @@ async def test_removing_an_override_on_the_dashboard(
 
     assert response.status_code == 200
     assert "Removed linktr.ee from excluded_domains" in response.text
+    assert "Its places return with the next discovery." in response.text
     assert "<span>linktr.ee</span>" not in response.text
     assert not await fresh_db.fetchval(
         "SELECT EXISTS (SELECT 1 FROM website_identity_overrides WHERE domain = 'linktr.ee')"
     )
 
 
-def test_the_add_form_asks_for_confirmation(client: TestClient) -> None:
+def test_adding_a_domain_listed_in_another_rule_is_refused(client: TestClient) -> None:
+    response = client.post(
+        "/htmx/identity/add", data={"rule": "split_by_country", "domain": "webnode.es"}
+    )
+
+    assert response.status_code == 200
+    assert "alert-danger" in response.text
+    assert "webnode.es is already listed in split_by_subdomain" in response.text
+
+
+def test_the_forms_ask_for_confirmation(client: TestClient) -> None:
     response = client.get("/identity")
 
     assert 'hx-confirm="Add this domain? The websites are rebuilt;' in response.text
+    assert (
+        'hx-confirm="Remove linktr.ee from Excluded domains?'
+        ' Its places return with the next discovery."' in response.text
+    )
+    assert 'hx-confirm="Remove webnode.es from Split by subdomain? The websites are rebuilt."' in (
+        response.text
+    )
 
 
 async def test_excluding_the_domain_of_a_phorge_task_website_warns_of_the_task(

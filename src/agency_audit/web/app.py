@@ -19,7 +19,12 @@ from markupsafe import Markup
 from agency_audit import phorge
 from agency_audit.config import settings
 from agency_audit.db import get_pool
-from agency_audit.places import RebuildResult, add_identity_override, remove_identity_override
+from agency_audit.places import (
+    RebuildResult,
+    add_identity_override,
+    link_phorge_task,
+    remove_identity_override,
+)
 from agency_audit.urls import OVERRIDE_RULES
 
 logger = logging.getLogger(__name__)
@@ -950,11 +955,11 @@ async def htmx_phorge_task(request: Request, website_id: int):
         return render(error=f"Phorge: {exc}")
 
     async with pool.acquire() as conn:
-        await conn.execute(
-            "UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3 WHERE id = $1",
-            website_id,
-            task.id,
-            task.phid,
+        linked = await link_phorge_task(conn, website_id, task.id, task.phid)
+    if not linked:
+        return render(
+            error=f"T{task.id} is in Phorge, but the website was rebuilt meanwhile:"
+            " link the task from its new website."
         )
     return render(task_id=task.id)
 
@@ -1021,10 +1026,11 @@ async def htmx_remove_identity_override(
         return await _render_identity_overrides(
             request, notice=f"{domain} is not listed in {rule}: nothing changed."
         )
+    message = f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}"
+    if rule == "excluded_domains":
+        message += " Its places return with the next discovery."
     return await _render_identity_overrides(
-        request,
-        message=f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}",
-        warnings=_phorge_tasks_lost(rebuilt),
+        request, message=message, warnings=_phorge_tasks_lost(rebuilt)
     )
 
 

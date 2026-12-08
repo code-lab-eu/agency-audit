@@ -60,7 +60,7 @@
                                 hx-vals='{{ {"rule": rule, "domain": domain} | tojson }}'
                                 hx-target="#identity-overrides"
                                 hx-swap="outerHTML"
-                                hx-confirm="Remove {{ domain }} from {{ title }}? The websites are rebuilt."
+                                hx-confirm="Remove {{ domain }} from {{ title }}? {{ 'Its places return with the next discovery.' if rule == 'excluded_domains' else 'The websites are rebuilt.' }}"
                                 hx-disabled-elt="this">
                             Remove
                         </button>

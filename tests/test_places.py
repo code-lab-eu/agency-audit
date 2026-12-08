@@ -10,10 +10,12 @@ import pytest
 from typer.testing import CliRunner
 
 from agency_audit.cli import app
+from agency_audit.config import settings
 from agency_audit.places import (
     Place,
     RebuildResult,
     add_identity_override,
+    link_phorge_task,
     log_found,
     rebuild_websites,
     record_place,
@@ -560,6 +562,124 @@ async def test_identity_override_rejects_an_unknown_rule_or_an_empty_domain(
         with pytest.raises(ValueError, match="not a registrable domain"):
             await add_identity_override(db_conn, "split_by_subdomain", domain)
     assert await db_conn.fetchval("SELECT count(*) FROM website_identity_overrides") == before
+
+
+async def test_a_domain_is_listed_in_one_rule_only(db_conn: asyncpg.Connection) -> None:
+    with pytest.raises(ValueError, match="webnode.es is already listed in split_by_subdomain"):
+        await add_identity_override(db_conn, "excluded_domains", "https://shop.webnode.es/")
+    assert "webnode.es" not in await _overrides(db_conn, "excluded_domains")
+    # The table holds one rule per domain, also for a write that bypasses the function.
+    with pytest.raises(asyncpg.UniqueViolationError):
+        async with db_conn.transaction():
+            await _override(db_conn, "split_by_country", "webnode.es")
+
+
+# --- lock order (see agency_audit.places) ------------------------------------------
+
+
+async def _wait_until_blocked(conn: asyncpg.Connection, waiting: int, holder: int) -> None:
+    """Wait until the backend *waiting* waits for a lock that the backend *holder* holds."""
+    for _ in range(1000):
+        if await conn.fetchval("SELECT $2::int = ANY(pg_blocking_pids($1))", waiting, holder):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"backend {waiting} does not wait for backend {holder}")
+
+
+async def test_a_place_recorded_during_a_rule_change_follows_the_new_rule(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        change = fresh_db.transaction()
+        await change.start()
+        await add_identity_override(fresh_db, "split_by_subdomain", "agency-test.es")
+        recording = asyncio.create_task(
+            record_place(other, _place("a", url="https://madrid.agency-test.es/", city_id=sofia))
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await change.commit()
+        await recording
+    finally:
+        await other.close()
+
+    assert await fresh_db.fetchval("SELECT url_key FROM places") == "madrid.agency-test.es"
+
+
+async def test_a_rebuild_waits_for_a_place_being_recorded(fresh_db: asyncpg.Connection) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        recording = fresh_db.transaction()
+        await recording.start()
+        await record_place(fresh_db, _place("a", url="https://agency-test.es/", city_id=sofia))
+        rebuild = asyncio.create_task(rebuild_websites(other))
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await recording.commit()
+        result = await rebuild
+    finally:
+        await other.close()
+
+    # The rebuild saw the place and its website: nothing to change.
+    assert result == RebuildResult(0, 0, 0, 0, 0)
+    assert await fresh_db.fetchval("SELECT url_key FROM websites") == "agency-test.es"
+
+
+async def test_a_phorge_task_linked_before_a_rebuild_keeps_its_website(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://madrid.agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        linking = fresh_db.transaction()
+        await linking.start()
+        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7")
+        change = asyncio.create_task(
+            add_identity_override(other, "split_by_subdomain", "agency-test.es")
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await linking.commit()
+        _, rebuilt = await change
+    finally:
+        await other.close()
+
+    assert rebuilt is not None
+    assert (rebuilt.websites_moved, rebuilt.phorge_tasks_lost) == (1, ())
+    url = "https://madrid.agency-test.es/"
+    assert await _websites(fresh_db) == [
+        (recorded.website_id, url, "madrid.agency-test.es", "pending", 7)
+    ]
+
+
+async def test_a_phorge_task_linked_after_a_rebuild_deleted_its_website_is_refused(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://madrid.agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        change = fresh_db.transaction()
+        await change.start()
+        await add_identity_override(fresh_db, "split_by_subdomain", "agency-test.es")
+        linking = asyncio.create_task(
+            link_phorge_task(other, recorded.website_id, 7, "PHID-TASK-7")
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await change.commit()
+        linked = await linking
+    finally:
+        await other.close()
+
+    assert not linked
+    assert await fresh_db.fetchval("SELECT count(*) FROM websites WHERE phorge_task_id = 7") == 0
 
 
 async def test_db_init_rebuilds_the_websites(fresh_db: asyncpg.Connection) -> None:

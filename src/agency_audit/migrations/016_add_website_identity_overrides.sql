@@ -9,16 +9,16 @@
 --   split_by_subdomain (hosting platforms missing from the Public Suffix List:
 --   each subdomain is a separate website) or split_by_country (groups whose
 --   country entities share one domain: key = domain|country of the place).
--- * domain: a registrable domain, lowercase.
+-- * domain: a registrable domain, lowercase, under one rule only: no combination
+--   of rules has a meaning of its own.
 --
 -- The rows below are the content of website_identity.yaml, which goes.
 
 CREATE TABLE website_identity_overrides (
     rule       TEXT NOT NULL
                CHECK (rule IN ('excluded_domains', 'split_by_subdomain', 'split_by_country')),
-    domain     TEXT NOT NULL CHECK (domain <> '' AND domain = lower(domain)),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (rule, domain)
+    domain     TEXT PRIMARY KEY CHECK (domain <> '' AND domain = lower(domain)),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO website_identity_overrides (rule, domain) VALUES

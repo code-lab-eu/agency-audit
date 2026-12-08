@@ -22,9 +22,11 @@ rows of ``website_identity_overrides``; :func:`add_identity_override` and
 
 Lock order: a transaction that changes the overrides or rebuilds the websites
 holds ``website_identity_overrides`` in SHARE ROW EXCLUSIVE mode, and
-:func:`record_place` holds it in SHARE mode.  Recording places goes on in
-parallel, a rebuild waits for the places being recorded, and a place is recorded
-before a rule change and its rebuild or after them, by the new rules.
+:func:`record_place` and :func:`link_phorge_task` hold it in SHARE mode.
+Recording places goes on in parallel, a rebuild waits for the places being
+recorded, and a place is recorded before a rule change and its rebuild or after
+them, by the new rules.  A Phorge task is linked before a rebuild, which then
+keeps the website, or after it, to a website that still exists.
 """
 
 from __future__ import annotations
@@ -391,25 +393,27 @@ async def add_identity_override(
 
     Returns:
         The domain stored and what :func:`rebuild_websites` changed, or
-        ``None`` when the domain was already listed: nothing changed and the
-        websites were not rebuilt.
+        ``None`` when the domain was already listed in *rule*: nothing changed
+        and the websites were not rebuilt.
 
     Raises:
         ValueError: *rule* is not one of :data:`agency_audit.urls.OVERRIDE_RULES`,
-            or *domain* has no registrable domain.
+            *domain* has no registrable domain, or it is listed in another rule.
     """
     _check_rule(rule)
     stored = override_domain(domain)
     async with conn.transaction():
         await _lock_identity_overrides(conn)
-        status = await conn.execute(
-            "INSERT INTO website_identity_overrides (rule, domain) VALUES ($1, $2)"
-            " ON CONFLICT DO NOTHING",
-            rule,
-            stored,
+        listed = await conn.fetchval(
+            "SELECT rule FROM website_identity_overrides WHERE domain = $1", stored
         )
-        if status == "INSERT 0 0":
+        if listed == rule:
             return stored, None
+        if listed is not None:
+            raise ValueError(f"{stored} is already listed in {listed}: remove it there first")
+        await conn.execute(
+            "INSERT INTO website_identity_overrides (rule, domain) VALUES ($1, $2)", rule, stored
+        )
         rebuilt = await rebuild_websites(conn)
     logger.info("Identity override added: %s %s; %s", rule, stored, rebuilt)
     return stored, rebuilt
@@ -443,6 +447,28 @@ async def remove_identity_override(
         rebuilt = await rebuild_websites(conn)
     logger.info("Identity override removed: %s %s; %s", rule, domain, rebuilt)
     return rebuilt
+
+
+async def link_phorge_task(
+    conn: asyncpg.Connection, website_id: int, task_id: int, task_phid: str
+) -> bool:
+    """Link the website *website_id* to its Phorge scraping task.
+
+    A rebuild that runs at the same time either sees the link and keeps the
+    website, or runs first and may delete it (see the lock order above).
+
+    Returns:
+        Whether the website still exists and was linked.
+    """
+    async with conn.transaction():
+        await conn.execute("LOCK TABLE website_identity_overrides IN SHARE MODE")
+        status = await conn.execute(
+            "UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3 WHERE id = $1",
+            website_id,
+            task_id,
+            task_phid,
+        )
+    return bool(status == "UPDATE 1")
 
 
 async def log_found(
