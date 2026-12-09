@@ -21,7 +21,8 @@ import pytest
 from agency_audit import cities, sources
 from agency_audit.config import settings
 from agency_audit.loop.tick import run_tick
-from agency_audit.sources import OvertureSource, store_refresh
+from agency_audit.places import PlaceRefresh, RebuildResult
+from agency_audit.sources import OvertureSource, SourceRefresh, store_refresh
 from agency_audit.urls import NO_OVERRIDES, website_key
 from tests.db_helpers import insert_city, link_city
 from tests.overture_helpers import OverturePlace, write_places_release
@@ -81,6 +82,22 @@ def overture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncMock:
     latest = AsyncMock(return_value=RELEASE)
     monkeypatch.setattr(cities, "latest_release", latest)
     return latest
+
+
+class _OtherSource:
+    """A second discovery source: one release, and a refresh that finds no places."""
+
+    RELEASE = "2026-12-01"
+    name = "other"
+
+    async def latest_release(self) -> str:
+        return self.RELEASE
+
+    async def refresh(self, conn: asyncpg.Connection, country: str, release: str) -> SourceRefresh:
+        await store_refresh(conn, self.name, country, release, 0)
+        return SourceRefresh(
+            self.name, country, release, 0, PlaceRefresh(0, 0, 0, RebuildResult(0, 0, 0, 0, 0))
+        )
 
 
 async def _refreshed(conn: asyncpg.Connection, *countries: str) -> None:
@@ -239,11 +256,17 @@ class TestAudit:
 
 
 class TestRefresh:
-    async def test_first_active_country_with_an_older_release_is_refreshed(
+    async def test_the_active_country_refreshed_the_longest_ago_is_refreshed(
         self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
-        await _refreshed(fresh_db, "ES", "BE")
+        # ES and BG have an older release; ES has the lower rank, BG the older refresh.
+        await _refreshed(fresh_db, "BE", "RS")
+        await store_refresh(fresh_db, "overture", "ES", "2026-10-21.0", 1)
         await store_refresh(fresh_db, "overture", "BG", "2026-10-21.0", 1)
+        await fresh_db.execute(
+            "UPDATE place_refreshes SET refreshed_at = now() - interval '30 days'"
+            " WHERE country = 'BG'"
+        )
 
         result = await run_tick()
 
@@ -397,6 +420,33 @@ class TestRefresh:
         assert second.refresh is not None
         assert second.refresh.found == 1
         assert await fresh_db.fetchval("SELECT count(*) FROM place_refresh_failures") == 1
+
+    async def test_a_due_country_of_one_source_does_not_hold_up_another_source(
+        self,
+        fresh_db: asyncpg.Connection,
+        audit: AsyncMock,
+        overture: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(settings, "discovery_sources", ["overture", "other"])
+        monkeypatch.setitem(sources.SOURCES, "other", _OtherSource)
+        # Overture has a newer release for ES; the other source refreshed BG longer ago.
+        await _refreshed(fresh_db, "BE", "BG", "RS")
+        await store_refresh(fresh_db, "overture", "ES", "2026-10-21.0", 1)
+        for country in ("ES", "BE", "RS"):
+            await store_refresh(fresh_db, "other", country, _OtherSource.RELEASE, 0)
+        await store_refresh(fresh_db, "other", "BG", "2026-11-01", 0)
+        await fresh_db.execute(
+            "UPDATE place_refreshes SET refreshed_at = now() - interval '30 days'"
+            " WHERE source = 'other' AND country = 'BG'"
+        )
+
+        first = await run_tick()
+        second = await run_tick()
+
+        assert (first.source, first.country, first.release) == ("other", "BG", "2026-12-01")
+        assert first.refresh is not None
+        assert (second.source, second.country) == ("overture", "ES")
 
     async def test_unreadable_catalog_skips_the_refresh(
         self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock

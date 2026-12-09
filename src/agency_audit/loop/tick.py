@@ -4,10 +4,11 @@ Each run does a bounded amount of work, so a daily timer keeps the index
 current and grows the audits at a steady pace:
 
 1. Release stale claims.
-2. Refresh the places of at most one country: for each source of
-   ``AGENCY_AUDIT_DISCOVERY_SOURCES`` in order, read its latest release
-   (Overture: the STAC catalog) and refresh the first active country, by
-   ``discovery_rank``, whose stored release of that source is older
+2. Refresh the places of at most one country: read the latest release of each
+   source of ``AGENCY_AUDIT_DISCOVERY_SOURCES`` (Overture: the STAC catalog)
+   and, of the active countries whose stored release of a source is older,
+   refresh the one that source refreshed the longest ago, a country never
+   refreshed first and ``discovery_rank`` between equals
    (:mod:`agency_audit.sources`).  A failed refresh changes nothing; it is
    stored, and the country is tried again after ``RETRY_AFTER``, once the
    countries whose refresh did not fail are refreshed.
@@ -30,7 +31,13 @@ from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.loop.orchestrator import audit_and_store_website
 from agency_audit.loop.tracking import log_tick_run
-from agency_audit.sources import SourceRefresh, configured_sources, due_country, store_failure
+from agency_audit.sources import (
+    PlaceSource,
+    SourceRefresh,
+    configured_sources,
+    due_refresh,
+    store_failure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,46 +113,45 @@ async def run_tick(audit_limit: int | None = None) -> TickResult:
 
 
 async def _refresh_one_country(countries: list[str], result: TickResult) -> None:
-    """Refresh the first country of *countries* that a source has a newer release for.
+    """Refresh the country of *countries* whose refresh by a source has been due the longest.
 
-    The sources are tried in their configured order; the outcome goes to *result*.
+    The outcome goes to *result*.
     """
     errors = []
-    pool = await get_pool()
+    by_name: dict[str, PlaceSource] = {}
+    releases: dict[str, str] = {}
     for source in configured_sources():
         try:
-            release = await source.latest_release()
+            releases[source.name] = await source.latest_release()
         except Exception as exc:
             logger.exception("The latest release of %s could not be read", source.name)
             errors.append(f"latest {source.name} release unknown: {exc}")
-            continue
-        async with pool.acquire() as conn:
-            country = await due_country(conn, source.name, release, countries)
-            if country is None:
-                continue
-            result.source, result.country, result.release = source.name, country, release
-            logger.info(
-                "Refreshing the %s places of %s from release %s", source.name, country, release
-            )
-            try:
-                result.refresh = await source.refresh(conn, country, release)
-                return
-            except Exception as exc:
-                logger.exception("The %s refresh of %s failed", source.name, country)
-                error = str(exc) or type(exc).__name__
-        result.refresh_error = error
-        # The refresh may have failed because its connection died: store the
-        # failure on a fresh one, and let the audits run even if that fails too.
+        else:
+            by_name[source.name] = source
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        due = await due_refresh(conn, releases, countries)
+        if due is None:
+            result.refresh_error = "; ".join(errors) or None
+            return
+        name, country = due
+        release = releases[name]
+        result.source, result.country, result.release = name, country, release
+        logger.info("Refreshing the %s places of %s from release %s", name, country, release)
         try:
-            async with pool.acquire() as conn:
-                await store_failure(conn, source.name, country, release, error)
-        except Exception:
-            logger.exception(
-                "The failed %s refresh of %s could not be stored", source.name, country
-            )
-        return
-    if errors:
-        result.refresh_error = "; ".join(errors)
+            result.refresh = await by_name[name].refresh(conn, country, release)
+            return
+        except Exception as exc:
+            logger.exception("The %s refresh of %s failed", name, country)
+            error = str(exc) or type(exc).__name__
+    result.refresh_error = error
+    # The refresh may have failed because its connection died: store the
+    # failure on a fresh one, and let the audits run even if that fails too.
+    try:
+        async with pool.acquire() as conn:
+            await store_failure(conn, name, country, release, error)
+    except Exception:
+        logger.exception("The failed %s refresh of %s could not be stored", name, country)
 
 
 async def _active_countries() -> list[str]:

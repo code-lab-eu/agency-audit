@@ -8,10 +8,11 @@ the sources by name; ``AGENCY_AUDIT_DISCOVERY_SOURCES`` names those that run.
 
 The release a source last refreshed in a country is stored in
 ``place_refreshes``, with the refresh time: the daily run refreshes an active
-country whose stored release is older than the latest (:func:`due_country`).
-A failed refresh is stored in ``place_refresh_failures``: a country whose
-refresh of a release failed is tried again only after :data:`RETRY_AFTER`,
-and after the countries that did not fail, so it holds up no other country.
+country whose stored release is older than the latest, the one refreshed the
+longest ago first (:func:`due_refresh`).  A failed refresh is stored in
+``place_refresh_failures``: a country whose refresh of a release failed is
+tried again only after :data:`RETRY_AFTER`, and after the countries that did
+not fail, so it holds up no other country.
 
 The Overture Maps Places source (:class:`OvertureSource`) reads a country with
 DuckDB, pushed down to the Parquet files on S3: the places in the bounding box
@@ -157,39 +158,42 @@ async def store_failure(
     )
 
 
-async def due_country(
-    conn: asyncpg.Connection, source: str, release: str, countries: Sequence[str]
-) -> str | None:
-    """The first of *countries* whose stored release of *source* is older than *release*.
+async def due_refresh(
+    conn: asyncpg.Connection, releases: Mapping[str, str], countries: Sequence[str]
+) -> tuple[str, str] | None:
+    """The source and the country of *countries* whose refresh has been due the longest.
 
-    A country never refreshed by the source is due.  Release names sort by
-    date (``YYYY-MM-DD.N``), so the comparison is that of the names.  A
-    country whose refresh of *release* failed less than :data:`RETRY_AFTER`
-    ago is not due; one whose refresh failed longer ago is due after every
-    country whose refresh of *release* did not fail.
+    *releases* maps each source to its latest release.  A country is due for a
+    source when its stored release of that source is older, or when the source
+    never refreshed it.  Release names sort by date (``YYYY-MM-DD.N``), so the
+    comparison is that of the names.
+
+    Of the due, a country never refreshed comes first, then the one refreshed
+    the longest ago, whatever the source: no country and no source waits for
+    the others forever.  The order of *countries*, then that of *releases*,
+    decides between equals.  A country whose refresh of the release failed less
+    than :data:`RETRY_AFTER` ago is not due; one whose refresh failed longer
+    ago is due after every refresh that did not fail.
     """
-    stored = {
-        row["country"]: row["release"]
-        for row in await conn.fetch(
-            "SELECT country, release FROM place_refreshes WHERE source = $1", source
-        )
-    }
-    failed = {
-        row["country"]: row["waiting"]
-        for row in await conn.fetch(
-            "SELECT country, failed_at > now() - $3::interval AS waiting"
-            " FROM place_refresh_failures WHERE source = $1 AND release = $2",
-            source,
-            release,
-            RETRY_AFTER,
-        )
-    }
-    due = []
-    for country in (c.upper() for c in countries):
-        last = stored.get(country)
-        if (last is None or last < release) and not failed.get(country, False):
-            due.append(country)
-    return min(due, key=lambda country: country in failed, default=None)
+    row = await conn.fetchrow(
+        """
+        SELECT s.source, c.country
+        FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS s(source, release, position)
+        CROSS JOIN unnest($3::text[]) WITH ORDINALITY AS c(country, rank)
+        LEFT JOIN place_refreshes r ON r.source = s.source AND r.country = c.country
+        LEFT JOIN place_refresh_failures f
+            ON f.source = s.source AND f.country = c.country AND f.release = s.release
+        WHERE (r.release IS NULL OR r.release < s.release COLLATE "C")
+          AND (f.failed_at IS NULL OR f.failed_at <= now() - $4::interval)
+        ORDER BY f.failed_at IS NOT NULL, r.refreshed_at NULLS FIRST, c.rank, s.position
+        LIMIT 1
+        """,
+        list(releases),
+        list(releases.values()),
+        [country.upper() for country in countries],
+        RETRY_AFTER,
+    )
+    return None if row is None else (row["source"], row["country"])
 
 
 def _address(address: Mapping[str, Any] | None) -> str | None:

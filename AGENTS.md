@@ -364,9 +364,11 @@ the changes on a fresh branch without rewriting history on the shared one.
   rebuilt; a failed refresh changes nothing, and a refresh fails when it finds
   fewer places than `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` (half) of those the
   source has in the country.  `place_refreshes` stores the
-  release and refresh time per source and country; the tick refreshes the
-  first active country whose release is older than the latest.  A failed
-  refresh goes to `place_refresh_failures`: `due_country` skips that country
+  release and refresh time per source and country; of the active countries
+  whose release of a source is older than its latest, the tick refreshes the
+  one refreshed the longest ago, over all sources, a country never refreshed
+  first and `discovery_rank` between equals (`due_refresh`).  A failed
+  refresh goes to `place_refresh_failures`: `due_refresh` skips that country
   for `RETRY_AFTER`, then takes it after the countries that did not fail.  The
   Overture refresh of a country without cities fails: without their bounding
   box it would read the whole global release

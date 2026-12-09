@@ -276,13 +276,16 @@ agency-audit run-all --countries "BG,RO,GR"
 amount of work:
 
 1. Return stale claims to `pending`.
-2. Refresh the places of at most one country. For each source of
-   `AGENCY_AUDIT_DISCOVERY_SOURCES` (default `["overture", "osm"]`; a source
-   that does not exist yet is skipped with a warning), in order, the run reads
-   the latest release (Overture: the
+2. Refresh the places of at most one country. The run reads the latest release
+   of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
+   `["overture", "osm"]`; a source that does not exist yet is skipped with a
+   warning; Overture: the
    [STAC catalog](https://stac.overturemaps.org/catalog.json); releases are
-   monthly) and refreshes the first active country, lowest `discovery_rank`
-   first, whose stored release of that source is older. Overture is read per
+   monthly). An active country is due for a source when its stored release of
+   that source is older. Of the due, the run refreshes the country that its
+   source refreshed the longest ago, a country never refreshed first, so that
+   no country and no source waits for the others forever; between equals the
+   lowest `discovery_rank` goes first, then the first source. Overture is read per
    country with DuckDB from S3: the places in the bounding box of the cities of
    the country with that country in their first address, in the categories
    `real_estate_agent`, `apartment_agent`, `real_estate_service` and

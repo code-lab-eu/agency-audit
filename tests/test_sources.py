@@ -20,7 +20,7 @@ from agency_audit.sources import (
     OvertureSource,
     configured_sources,
     country_bbox,
-    due_country,
+    due_refresh,
     fetch_overture_places,
     store_failure,
     store_refresh,
@@ -31,6 +31,7 @@ from tests.overture_helpers import OverturePlace, write_places_release
 
 RELEASE = "2026-11-18.0"
 NEXT = "2026-12-16.0"
+OLD = "2026-10-21.0"
 SOFIA = (23.3219, 42.6977)
 """The centre of the area of Sofia in the test cities."""
 IBERIA = Bbox(-10.0, 35.0, 5.0, 44.0)
@@ -144,45 +145,100 @@ def test_fetch_overture_places_refuses_a_bad_release(releases: str) -> None:
 # --- releases per country ---------------------------------------------------------
 
 
-async def test_due_country_is_the_first_with_an_older_release(
+async def _refreshed(
+    conn: asyncpg.Connection, source: str, country: str, release: str, days_ago: int = 0
+) -> None:
+    """Store *release* as refreshed by *source* in *country*, *days_ago* days ago."""
+    await store_refresh(conn, source, country, release, 10)
+    await conn.execute(
+        "UPDATE place_refreshes SET refreshed_at = now() - make_interval(days => $3)"
+        " WHERE source = $1 AND country = $2",
+        source,
+        country,
+        days_ago,
+    )
+
+
+async def test_due_refresh_is_a_country_with_an_older_release(
     db_conn: asyncpg.Connection,
 ) -> None:
     countries = ["ES", "BE", "BG"]
-    assert await due_country(db_conn, "overture", RELEASE, countries) == "ES"
+    overture = {"overture": RELEASE}
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "ES")
+    assert await due_refresh(db_conn, overture, ["be", "es"]) == ("overture", "BE")
 
-    await store_refresh(db_conn, "overture", "ES", RELEASE, 10)
-    await store_refresh(db_conn, "overture", "BE", "2026-10-21.0", 10)
-    await store_refresh(db_conn, "osm", "BE", RELEASE, 10)
+    await _refreshed(db_conn, "overture", "ES", RELEASE)
+    await _refreshed(db_conn, "overture", "BE", OLD)
+    await _refreshed(db_conn, "overture", "BG", RELEASE)
+    await _refreshed(db_conn, "osm", "BE", RELEASE)
 
-    assert await due_country(db_conn, "overture", RELEASE, countries) == "BE"
-    assert await due_country(db_conn, "osm", RELEASE, countries) == "ES"
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "BE")
+    assert await due_refresh(db_conn, {"osm": RELEASE}, countries) == ("osm", "ES")
 
-    await store_refresh(db_conn, "overture", "BE", RELEASE, 10)
-    assert await due_country(db_conn, "overture", RELEASE, countries) == "BG"
-    await store_refresh(db_conn, "overture", "BG", RELEASE, 10)
-    assert await due_country(db_conn, "overture", RELEASE, countries) is None
-    assert await due_country(db_conn, "overture", NEXT, countries) == "ES"
+    await _refreshed(db_conn, "overture", "BE", RELEASE)
+    assert await due_refresh(db_conn, overture, countries) is None
+    assert await due_refresh(db_conn, {"overture": NEXT}, countries) == ("overture", "ES")
+    assert await due_refresh(db_conn, {}, countries) is None
 
 
-async def test_due_country_puts_a_failed_country_last(db_conn: asyncpg.Connection) -> None:
+async def test_due_refresh_is_the_country_refreshed_the_longest_ago(
+    db_conn: asyncpg.Connection,
+) -> None:
+    overture = {"overture": RELEASE}
+    await _refreshed(db_conn, "overture", "ES", OLD, days_ago=10)
+    await _refreshed(db_conn, "overture", "BE", OLD, days_ago=40)
+    await _refreshed(db_conn, "overture", "BG", OLD, days_ago=20)
+
+    assert await due_refresh(db_conn, overture, ["ES", "BE", "BG"]) == ("overture", "BE")
+    # A country never refreshed comes before every country that was.
+    assert await due_refresh(db_conn, overture, ["ES", "BE", "BG", "RS"]) == ("overture", "RS")
+
+    await _refreshed(db_conn, "overture", "BE", RELEASE)
+    assert await due_refresh(db_conn, overture, ["ES", "BE", "BG"]) == ("overture", "BG")
+
+
+async def test_due_refresh_is_over_all_sources(db_conn: asyncpg.Connection) -> None:
+    countries = ["ES", "BE"]
+    releases = {"overture": RELEASE, "osm": "2026-12-01"}
+
+    # Between equals: the first country, then the first source.
+    assert await due_refresh(db_conn, releases, countries) == ("overture", "ES")
+    await _refreshed(db_conn, "overture", "ES", RELEASE)
+    assert await due_refresh(db_conn, releases, countries) == ("osm", "ES")
+    await _refreshed(db_conn, "osm", "ES", "2026-12-01")
+    assert await due_refresh(db_conn, releases, countries) == ("overture", "BE")
+    await _refreshed(db_conn, "overture", "BE", RELEASE)
+    assert await due_refresh(db_conn, releases, countries) == ("osm", "BE")
+    await _refreshed(db_conn, "osm", "BE", "2026-12-01")
+    assert await due_refresh(db_conn, releases, countries) is None
+
+    # A due country of the first source does not hold up an older one of the second.
+    await _refreshed(db_conn, "overture", "ES", OLD, days_ago=5)
+    await _refreshed(db_conn, "osm", "BE", "2026-11-01", days_ago=30)
+    assert await due_refresh(db_conn, releases, countries) == ("osm", "BE")
+
+
+async def test_due_refresh_puts_a_failed_country_last(db_conn: asyncpg.Connection) -> None:
     countries = ["ES", "BE", "BG"]
+    overture = {"overture": RELEASE}
     await store_failure(db_conn, "overture", "ES", RELEASE, "no overture places found in ES")
 
     # A country whose refresh of this release failed lately is not due.
-    assert await due_country(db_conn, "overture", RELEASE, countries) == "BE"
-    await store_refresh(db_conn, "overture", "BE", RELEASE, 10)
-    await store_refresh(db_conn, "overture", "BG", RELEASE, 10)
-    assert await due_country(db_conn, "overture", RELEASE, countries) is None
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "BE")
+    await _refreshed(db_conn, "overture", "BE", RELEASE)
+    await _refreshed(db_conn, "overture", "BG", RELEASE)
+    assert await due_refresh(db_conn, overture, countries) is None
     # A failure of another release or source does not count.
-    assert await due_country(db_conn, "overture", NEXT, countries) == "ES"
-    assert await due_country(db_conn, "osm", RELEASE, countries) == "ES"
+    assert await due_refresh(db_conn, {"overture": NEXT}, countries) == ("overture", "ES")
+    assert await due_refresh(db_conn, {"osm": RELEASE}, countries) == ("osm", "ES")
 
-    # Once RETRY_AFTER has passed, it is due, after the countries that did not fail.
+    # Once RETRY_AFTER has passed, it is due, after the countries that did not
+    # fail, also when it was never refreshed and they were.
     await db_conn.execute("UPDATE place_refresh_failures SET failed_at = now() - interval '8 days'")
-    await store_refresh(db_conn, "overture", "BE", "2026-10-21.0", 10)
-    assert await due_country(db_conn, "overture", RELEASE, countries) == "BE"
-    await store_refresh(db_conn, "overture", "BE", RELEASE, 10)
-    assert await due_country(db_conn, "overture", RELEASE, countries) == "ES"
+    await _refreshed(db_conn, "overture", "BE", OLD)
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "BE")
+    await _refreshed(db_conn, "overture", "BE", RELEASE)
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "ES")
 
 
 async def test_store_refresh_forgets_the_failure(db_conn: asyncpg.Connection) -> None:
