@@ -580,11 +580,10 @@ def run_cmd(
     Discovery refreshes the places of the country by each source whose latest
     release it does not have yet, as `agency-audit discover` does.
     """
-    # Fail fast if critical configuration is missing
-    if skip_discovery:
-        settings.ensure_ready_for("db")
-    else:
-        settings.ensure_ready_for("all")
+    # Fail fast if the configuration of a phase that runs is missing
+    settings.ensure_ready_for("db")
+    if not skip_audit:
+        settings.ensure_ready_for("audit")
 
     from agency_audit.loop.orchestrator import run_country
 

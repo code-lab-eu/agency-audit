@@ -275,6 +275,33 @@ def test_run_command_with_result_phases():
         assert "5.5s" in result.output
 
 
+@pytest.mark.parametrize(
+    ("flags", "checked"),
+    [
+        ([], ["db", "audit"]),
+        (["--skip-discovery"], ["db", "audit"]),
+        (["--skip-audit"], ["db"]),
+    ],
+)
+def test_run_command_checks_the_configuration_of_the_phases_that_run(
+    flags: list[str], checked: list[str]
+):
+    """run checks the audit configuration unless the audit phase is skipped."""
+    with (
+        patch("agency_audit.loop.orchestrator.run_country") as mock_run,
+        patch.object(type(settings), "ensure_ready_for") as mock_check,
+    ):
+        mock_run.return_value = {
+            "country": "BG",
+            "phases": {},
+            "errors": [],
+            "duration_seconds": 0.01,
+        }
+        result = runner.invoke(app, ["run", "--country", "BG", *flags])
+    assert result.exit_code == 0, result.output
+    assert [c.args[0] for c in mock_check.call_args_list] == checked
+
+
 def test_run_command_prints_errors_with_brackets():
     """run prints the errors and a phase error as they are, brackets included."""
     with patch("agency_audit.loop.orchestrator.run_country") as mock_run:
