@@ -25,7 +25,7 @@ scraper to implement next in `code-lab-eu/real_estate_scraper`. It publishes
 nothing; audit results stay in its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources
-(Overture Maps Places; Google Maps until it is removed) → audit each site with
+(Overture Maps Places, OpenStreetMap; Google Maps until it is removed) → audit each site with
 7 checks → score 0–100 → queue re-audits for stale entries.  The daily run
 (`agency-audit tick`) refreshes one country per new source release and audits;
 the full loop (`discover → audit → QC → reaudit`) runs country-by-country
@@ -173,9 +173,10 @@ agency-audit/
     db.py                     # asyncpg pool (get_pool / close_pool)
     discovery.py              # Google Maps Places discovery pipeline
     mcp_server.py             # FastMCP tools (get_next_city, submit_audit, …)
+    osm.py                    # OpenStreetMap: Geofabrik index and extract download, agencies read with pyosmium
     phorge.py                 # Conduit client; Phorge scraping task title and description
     places.py                 # Place records keyed by (source, source_id); record_place, refresh_places, log_found, rebuild_websites, identity override edits
-    sources.py                # Discovery sources (protocol, SOURCES registry, Overture via DuckDB), release per country
+    sources.py                # Discovery sources (protocol, SOURCES registry, Overture via DuckDB, OSM), release per country
     urls.py                   # Website identity: website_key (registrable domain), website_url (home page to fetch), IdentityRules
     audit/                    # Website audit logic (7 modules)
       __init__.py             # Public API: audit_website, audit_websites, AuditData, compute_score
@@ -258,6 +259,9 @@ agency-audit/
   catalog and downloads a whole country. A local release that a refresh reads
   has the divisions theme too (`write_localities_release`), for the import of
   the cities
+- **OpenStreetMap in tests:** a test never downloads from Geofabrik. It writes
+  an extract with `tests.osm_helpers.write_extract` and serves it to
+  `OsmSource(client)` with an `httpx.MockTransport` of `tests.osm_helpers.geofabrik`
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →
   `src/agency_audit/loop/`)
@@ -389,7 +393,19 @@ the changes on a fresh branch without rewriting history on the shared one.
   Overture refresh imports the cities of its country from its release first
   (`cities.ensure_cities`), when the country has none or
   `countries.cities_release` is older; it fails for a country the release has
-  no city of: without their bounding box it would read the whole global release
+  no city of: without their bounding box it would read the whole global release.
+  The OpenStreetMap refresh (`OsmSource`, `agency_audit.osm`) downloads the
+  Geofabrik extract of its country (`extract_url`, by the ISO code in the
+  Geofabrik index; Kosovo by `GEOFABRIK_IDS`; San Marino has none) to
+  `AGENCY_AUDIT_OSM_DOWNLOAD_DIR`, reads it with pyosmium in passes (tagged
+  objects, member ways of relations, then the nodes of ways: no location index
+  of every node) and deletes it.  Its release is the month (`YYYY-MM`), so the
+  tick refreshes an active country once a month.  It reads only a country
+  with cities, which the Overture refresh imports.  An extract reaches past
+  the border, so `refresh_places(..., in_country=...)` leaves out a place that
+  no city of the country contains, unless its `addr:country` names the country
+  and a city is within 20 km (`cities.locate(..., nearest=...)`); the nearest
+  city alone would keep the agencies of a neighbouring country near the border
 - **Cities:** A city is an Overture Maps locality with its area
   (`agency_audit.cities`, `agency-audit import-cities`): `cities.geometry` is
   the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;

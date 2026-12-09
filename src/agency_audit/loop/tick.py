@@ -5,10 +5,10 @@ current and grows the audits at a steady pace:
 
 1. Release stale claims.
 2. Refresh the places of at most one country: read the latest release of each
-   source of ``AGENCY_AUDIT_DISCOVERY_SOURCES`` (Overture: the STAC catalog)
-   and, of the active countries whose stored release of a source is older,
-   refresh the one that source refreshed the longest ago, a country never
-   refreshed first and ``discovery_rank`` between equals
+   source of ``AGENCY_AUDIT_DISCOVERY_SOURCES`` (Overture: the STAC catalog;
+   OpenStreetMap: the month) and, of the active countries whose stored release
+   of a source is older, refresh the one that source refreshed the longest ago,
+   a country never refreshed first and ``discovery_rank`` between equals
    (:mod:`agency_audit.sources`).  A failed refresh changes nothing; it is
    stored, and the country is tried again after ``RETRY_AFTER``, once the
    countries whose refresh did not fail are refreshed.

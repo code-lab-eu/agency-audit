@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # in the country fails and changes nothing: it would delete the rest, with
     # their websites and audits. 0 turns the check off, for a drop that is real.
     refresh_min_found_ratio: float = 0.5
+    # The directory where the OpenStreetMap refresh downloads the Geofabrik
+    # extract of a country (Germany: 4.9 GB), deleted after the import; empty
+    # for the temporary directory of the system (TMPDIR).
+    osm_download_dir: str = ""
 
     # -- Google Maps Places API -----------------------------------------------
     google_maps_api_key: str = ""

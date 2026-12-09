@@ -20,22 +20,39 @@ of the cities of the country with that country in their first address, in the
 real-estate categories, and not permanently closed.  The refresh imports the
 cities of the country from the release first, when it has none or they are
 from an older release: a country without cities is not read.
+
+The OpenStreetMap source (:class:`OsmSource`) downloads the Geofabrik extract
+of a country, reads its real-estate agencies with pyosmium
+(:mod:`agency_audit.osm`) and deletes the file.  Its release is the month, e.g.
+``2026-12``: an active country is refreshed once a month.  It reads a country
+that has cities only, which the Overture refresh imports.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
 from typing import Any, Protocol
 
 import asyncpg
+import httpx
 
 from agency_audit import cities
-from agency_audit.cities import OVERTURE_RELEASES, check_release, connect_duckdb, ensure_cities
+from agency_audit.cities import (
+    OVERTURE_RELEASES,
+    check_release,
+    connect_duckdb,
+    ensure_cities,
+)
 from agency_audit.config import settings
+from agency_audit.osm import download_extract, extract_url, read_osm_places
 from agency_audit.places import Place, PlaceRefresh, refresh_places
 from agency_audit.urls import IdentityRules, is_excluded, load_identity_rules
 
@@ -335,8 +352,79 @@ class OvertureSource:
         return SourceRefresh(self.name, country, release, len(places), refreshed)
 
 
+class OsmSource:
+    """OpenStreetMap, read per country from its Geofabrik extract.
+
+    Args:
+        client: The HTTP client of the Geofabrik index and download; one of its
+            own by default.
+    """
+
+    name = "osm"
+
+    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+        self.client = client
+
+    async def latest_release(self) -> str:
+        """The current month in UTC, e.g. ``2026-12``: a country is refreshed once a month."""
+        return datetime.now(UTC).strftime("%Y-%m")
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+        if self.client is not None:
+            yield self.client
+            return
+        timeout = httpx.Timeout(60, connect=30)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            yield client
+
+    async def refresh(self, conn: asyncpg.Connection, country: str, release: str) -> SourceRefresh:
+        """Make the OpenStreetMap places of the Geofabrik extract of *country* its ``osm`` places.
+
+        The extract is downloaded to ``AGENCY_AUDIT_OSM_DOWNLOAD_DIR`` and
+        deleted once read, whether the read succeeds or fails.  An extract
+        reaches past the border, e.g. that of Ireland holds Northern Ireland,
+        so :func:`agency_audit.places.refresh_places` leaves out a place that
+        no city of the country contains, unless its ``addr:country`` names the
+        country and a city is within 20 km (an agency on a pier or in a
+        marina); one without coordinates is left out too.
+
+        Raises:
+            ValueError: *country* has no cities, or Geofabrik has no extract of it.
+        """
+        country = country.upper()
+        if not await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM cities WHERE country = $1)", country
+        ):
+            raise ValueError(f"{country} has no cities; its Overture refresh imports them")
+        rules = await load_identity_rules(conn)
+        async with self._client() as client:
+            url = await extract_url(client, country)
+            with tempfile.TemporaryDirectory(
+                prefix="agency-audit-osm-", dir=settings.osm_download_dir or None
+            ) as directory:
+                path = Path(directory) / f"{country.lower()}.osm.pbf"
+                size = await download_extract(client, url, path)
+                logger.info("Downloaded %s: %d bytes", url, size)
+                read = await asyncio.to_thread(read_osm_places, path, country, rules, release)
+        async with conn.transaction():
+            refreshed = await refresh_places(
+                conn, self.name, country, read, in_country=partial(_osm_in_country, country)
+            )
+            found = len(read) - refreshed.outside
+            await store_refresh(conn, self.name, country, release, found)
+        return SourceRefresh(self.name, country, release, found, refreshed)
+
+
+def _osm_in_country(country: str, place: Place) -> bool:
+    """Whether the ``addr:country`` tag of the OpenStreetMap *place* names *country*."""
+    tags = place.raw.get("tags", {})
+    return str(tags.get("addr:country", "")).strip().upper() == country
+
+
 SOURCES: dict[str, Callable[[], PlaceSource]] = {
     OvertureSource.name: OvertureSource,
+    OsmSource.name: OsmSource,
 }
 """The discovery sources by name."""
 

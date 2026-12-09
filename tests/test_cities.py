@@ -416,6 +416,18 @@ class TestLocate:
 
         assert locate(points, areas) == {10: 1, 11: 1}
 
+    def test_only_the_points_of_nearest_get_the_nearest_area(self) -> None:
+        """A point across a border near a city is not taken for one on its pier."""
+        areas = [(1, square_wkb(-4.88, 36.51, 0.02), True)]
+        points = [
+            (10, -4.88, 36.51),  # inside area 1
+            (11, -4.88, 36.489),  # 111 m south of it
+            (12, -4.88, 36.48),  # 1.1 km south of it
+        ]
+
+        assert locate(points, areas, nearest={11}) == {10: 1, 11: 1}
+        assert locate(points, areas, nearest=()) == {10: 1}
+
     def test_preferred_area_comes_first_of_those_equally_near(self) -> None:
         """A city and a region around it end at the same coastline."""
         areas = [

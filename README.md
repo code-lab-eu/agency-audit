@@ -155,6 +155,7 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and searched by Google discovery |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
 | `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places the daily run refreshes per country, in order (JSON list) |
+| `AGENCY_AUDIT_OSM_DOWNLOAD_DIR` | *(empty)* | Directory of the Geofabrik extract that the OpenStreetMap refresh downloads (Germany: 4.9 GB), deleted after the import; empty for the system temporary directory (`TMPDIR`) |
 | `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
@@ -281,7 +282,8 @@ amount of work:
    `["overture", "osm"]`; a source that does not exist yet is skipped with a
    warning; Overture: the
    [STAC catalog](https://stac.overturemaps.org/catalog.json); releases are
-   monthly). An active country is due for a source when its stored release of
+   monthly; OpenStreetMap: the month, e.g. `2026-12`, so that an active
+   country is refreshed once a month). An active country is due for a source when its stored release of
    that source is older. Of the due, the run refreshes the country that its
    source refreshed the longest ago, a country never refreshed first, so that
    no country and no source waits for the others forever; between equals the
@@ -290,7 +292,18 @@ amount of work:
    the country with that country in their first address, in the categories
    `real_estate_agent`, `apartment_agent`, `real_estate_service` and
    `commercial_real_estate`, and not permanently closed (Spain: about 51,000
-   places, 45 s, 455 MB received). The places found are upserted and get the
+   places, 45 s, 455 MB received). OpenStreetMap is read from the
+   [Geofabrik](https://download.geofabrik.de/europe.html) extract of the
+   country, downloaded to `AGENCY_AUDIT_OSM_DOWNLOAD_DIR` and deleted after the
+   import (Spain 1.5 GB, Germany 4.9 GB): the objects tagged
+   `office=estate_agent` or `shop=estate_agent`, a node at its location, a way
+   or relation at the centroid of its nodes, with the website of the first of
+   `website`, `contact:website`, `url` and `brand:website` (Luxembourg, 48 MB:
+   152 places, 40 with a website, read in 1 s; Comunidad de Madrid, 86 MB: 603
+   places in 1.8 s). A country without cities is not read. An extract reaches
+   past the border, so a place that no city of the country contains is left
+   out, unless its `addr:country` names the country and a city is within 20 km.
+   San Marino has no extract of its own. The places found are upserted and get the
    city that contains them, or the nearest city within 20 km when none does
    (an agency on a pier lies outside the area of its city); the places of the source and country that the
    refresh did not find are deleted, with the websites left without places and
