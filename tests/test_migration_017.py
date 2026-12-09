@@ -100,6 +100,28 @@ async def test_places_lose_retired_at_and_take_the_country_of_their_city(
     assert not any("WHERE" in r["indexdef"] for r in indexes)
 
 
+async def test_identity_overrides_of_the_first_refreshes_are_seeded(
+    db_at_016: asyncpg.Connection,
+) -> None:
+    """A domain the dashboard already lists keeps its rule."""
+    conn = db_at_016
+    await conn.execute(
+        "INSERT INTO website_identity_overrides (rule, domain)"
+        " VALUES ('excluded_domains', 'wordpress.com')"
+    )
+
+    await conn.execute(MIGRATION_017.read_text(encoding="utf-8"))
+
+    rules = {
+        row["domain"]: row["rule"]
+        for row in await conn.fetch("SELECT domain, rule FROM website_identity_overrides")
+    }
+    assert rules["youtube.com"] == "excluded_domains"
+    assert rules["weebly.com"] == "split_by_subdomain"
+    assert rules["wordpress.com"] == "excluded_domains"
+    assert len(rules) == 25
+
+
 async def test_place_refreshes_has_one_row_per_source_and_country(
     db_at_016: asyncpg.Connection,
 ) -> None:

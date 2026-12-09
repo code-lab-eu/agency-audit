@@ -72,3 +72,35 @@ SELECT DISTINCT ON (w.id)
 FROM websites w
 JOIN places p ON p.url_key = w.url_key
 ORDER BY w.id, p.source = 'osm', p.confidence DESC NULLS LAST, p.last_seen DESC, p.id;
+
+-- Identity overrides for the domains that the first country refreshes showed
+-- are not one agency website (ES and BE, Overture release 2026-11-18.0; the
+-- number is that of their places).  A domain the dashboard already lists keeps
+-- its rule.
+--
+-- * Excluded: social networks, messengers and link shorteners that a place
+--   gives as its website (youtube.com 71, tiktok.com 25, bit.ly 25, wa.me 20,
+--   twitter.com 19, whatsapp.com 11, t.me 11), portals (immoweb.be 13,
+--   airbnb.com 12), the Belgian institute of estate agents (biv.be 14), and
+--   google.com (25): 14 of its places are agency sites on sites.google.com,
+--   which differ by path only and would be one website.
+-- * Split by subdomain: hosting platforms missing from the Public Suffix List
+--   (wordpress.com 37 places on 35 hosts, negocio.site 24 on 24,
+--   blogspot.com.es 14 on 13, weebly.com 11 on 11).
+INSERT INTO website_identity_overrides (rule, domain) VALUES
+    ('excluded_domains', 'youtube.com'),
+    ('excluded_domains', 'tiktok.com'),
+    ('excluded_domains', 'twitter.com'),
+    ('excluded_domains', 'bit.ly'),
+    ('excluded_domains', 'wa.me'),
+    ('excluded_domains', 'whatsapp.com'),
+    ('excluded_domains', 't.me'),
+    ('excluded_domains', 'immoweb.be'),
+    ('excluded_domains', 'airbnb.com'),
+    ('excluded_domains', 'biv.be'),
+    ('excluded_domains', 'google.com'),
+    ('split_by_subdomain', 'wordpress.com'),
+    ('split_by_subdomain', 'negocio.site'),
+    ('split_by_subdomain', 'blogspot.com.es'),
+    ('split_by_subdomain', 'weebly.com')
+ON CONFLICT (domain) DO NOTHING;
