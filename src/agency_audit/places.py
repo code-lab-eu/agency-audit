@@ -39,7 +39,7 @@ import asyncio
 import json
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -214,16 +214,26 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
 
 @dataclass(frozen=True)
 class PlaceRefresh:
-    """What :func:`refresh_places` changed."""
+    """What :func:`refresh_places` changed.
+
+    ``outside`` counts the places left out as in no city of the country (its
+    ``in_country`` argument).
+    """
 
     created: int
     updated: int
     deleted: int
     websites: RebuildResult
+    outside: int = 0
 
 
 async def refresh_places(
-    conn: asyncpg.Connection, source: str, country: str, places: Sequence[Place]
+    conn: asyncpg.Connection,
+    source: str,
+    country: str,
+    places: Sequence[Place],
+    *,
+    in_country: Callable[[Place], bool] | None = None,
 ) -> PlaceRefresh:
     """Make the places of *source* in *country* the places of a complete refresh.
 
@@ -232,7 +242,11 @@ async def refresh_places(
     country whose area contains it, or the nearest one within 20 km
     (:func:`agency_audit.cities.locate`), none when no city is that near or
     it has no coordinates; its key is that of its URL for
-    *country*.  A place without a URL is stored without a website; a place
+    *country*.  When *in_country* is given, *places* reach past the border of
+    *country*, as an OpenStreetMap extract does: a place is left out unless
+    a city of the country contains it, or *in_country* confirms the place is
+    in the country (by its address) and a city is within 20 km.  A place
+    without a URL is stored without a website; a place
     whose URL is on an excluded domain is left out.  The key and the exclusion
     follow the identity overrides stored now.
 
@@ -249,7 +263,8 @@ async def refresh_places(
 
     Raises:
         ValueError: *source* is not one of :data:`PLACE_SOURCES`; *places* is
-            empty: a read that found nothing is taken for a failed one; or the
+            empty, or none is left in the country: a read that found nothing
+            is taken for a failed one; or the
             places to store are fewer than
             ``AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO`` of those *source* has in
             *country*: a faulty read would delete the rest, with their websites
@@ -260,7 +275,7 @@ async def refresh_places(
     if not places:
         raise ValueError(f"no {source} places found in {country}; nothing changed")
 
-    by_id = {p.source_id: p for p in places}
+    unique = list({p.source_id: p for p in places}.values())
     areas = await conn.fetch(
         "SELECT id, geometry, division_class IS NOT NULL AS preferred FROM cities"
         " WHERE country = $1",
@@ -270,11 +285,25 @@ async def refresh_places(
         locate,
         [
             (n, p.lng, p.lat)
-            for n, p in enumerate(by_id.values())
+            for n, p in enumerate(unique)
             if p.lng is not None and p.lat is not None
         ],
         [(a["id"], a["geometry"], a["preferred"]) for a in areas],
+        nearest=None if in_country is None else {n for n, p in enumerate(unique) if in_country(p)},
     )
+    located = [(p, cities.get(n)) for n, p in enumerate(unique)]
+    if in_country is not None:
+        located = [(p, city) for p, city in located if city is not None]
+        if len(located) < len(unique):
+            logger.info(
+                "%d of the %d %s places of %s are in no city of it; left out",
+                len(unique) - len(located),
+                len(unique),
+                source,
+                country,
+            )
+        if not located:
+            raise ValueError(f"no {source} places found in a city of {country}; nothing changed")
 
     async with conn.transaction():
         await _lock_identity_overrides(conn)
@@ -290,10 +319,10 @@ async def refresh_places(
                 p.lat,
                 p.lng,
                 p.confidence,
-                cities.get(n),
+                city,
                 json.dumps(dict(p.raw), default=str),
             )
-            for n, p in enumerate(by_id.values())
+            for p, city in located
             if p.url is None or not is_excluded(p.url, rules=rules)
         ]
         stored: int = await conn.fetchval(
@@ -378,6 +407,7 @@ async def refresh_places(
         updated=len(upserted) - created,
         deleted=int(deleted),
         websites=websites,
+        outside=len(unique) - len(located),
     )
 
 

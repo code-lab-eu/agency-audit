@@ -401,9 +401,11 @@ the changes on a fresh branch without rewriting history on the shared one.
   objects, member ways of relations, then the nodes of ways: no location index
   of every node) and deletes it.  Its release is the month (`YYYY-MM`), so the
   tick refreshes an active country once a month.  It reads only a country
-  with cities, which the Overture refresh imports, and leaves out the places
-  that no city of the country holds or is near (`cities.locate`): an extract
-  reaches past the border
+  with cities, which the Overture refresh imports.  An extract reaches past
+  the border, so `refresh_places(..., in_country=...)` leaves out a place that
+  no city of the country contains, unless its `addr:country` names the country
+  and a city is within 20 km (`cities.locate(..., nearest=...)`); the nearest
+  city alone would keep the agencies of a neighbouring country near the border
 - **Cities:** A city is an Overture Maps locality with its area
   (`agency_audit.cities`, `agency-audit import-cities`): `cities.geometry` is
   the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;

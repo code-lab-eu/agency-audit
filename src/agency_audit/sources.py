@@ -37,6 +37,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -49,7 +50,6 @@ from agency_audit.cities import (
     check_release,
     connect_duckdb,
     ensure_cities,
-    locate,
 )
 from agency_audit.config import settings
 from agency_audit.osm import download_extract, extract_url, read_osm_places
@@ -382,21 +382,20 @@ class OsmSource:
         """Make the OpenStreetMap places of the Geofabrik extract of *country* its ``osm`` places.
 
         The extract is downloaded to ``AGENCY_AUDIT_OSM_DOWNLOAD_DIR`` and
-        deleted once read, whether the read succeeds or fails.  A place that no
-        city of the country holds or is near (:func:`agency_audit.cities.locate`)
-        is left out, as one without coordinates is: an extract reaches past the
-        border, e.g. that of Ireland holds Northern Ireland.
+        deleted once read, whether the read succeeds or fails.  An extract
+        reaches past the border, e.g. that of Ireland holds Northern Ireland,
+        so :func:`agency_audit.places.refresh_places` leaves out a place that
+        no city of the country contains, unless its ``addr:country`` names the
+        country and a city is within 20 km (an agency on a pier or in a
+        marina); one without coordinates is left out too.
 
         Raises:
             ValueError: *country* has no cities, or Geofabrik has no extract of it.
         """
         country = country.upper()
-        areas = await conn.fetch(
-            "SELECT id, geometry, division_class IS NOT NULL AS preferred FROM cities"
-            " WHERE country = $1",
-            country,
-        )
-        if not areas:
+        if not await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM cities WHERE country = $1)", country
+        ):
             raise ValueError(f"{country} has no cities; its Overture refresh imports them")
         rules = await load_identity_rules(conn)
         async with self._client() as client:
@@ -408,27 +407,19 @@ class OsmSource:
                 size = await download_extract(client, url, path)
                 logger.info("Downloaded %s: %d bytes", url, size)
                 read = await asyncio.to_thread(read_osm_places, path, country, rules, release)
-        located = await asyncio.to_thread(
-            locate,
-            [
-                (n, p.lng, p.lat)
-                for n, p in enumerate(read)
-                if p.lng is not None and p.lat is not None
-            ],
-            [(a["id"], a["geometry"], a["preferred"]) for a in areas],
-        )
-        places = [p for n, p in enumerate(read) if n in located]
-        if len(places) < len(read):
-            logger.info(
-                "%d of the %d OSM places of %s are in no city of it; left out",
-                len(read) - len(places),
-                len(read),
-                country,
-            )
         async with conn.transaction():
-            refreshed = await refresh_places(conn, self.name, country, places)
-            await store_refresh(conn, self.name, country, release, len(places))
-        return SourceRefresh(self.name, country, release, len(places), refreshed)
+            refreshed = await refresh_places(
+                conn, self.name, country, read, in_country=partial(_osm_in_country, country)
+            )
+            found = len(read) - refreshed.outside
+            await store_refresh(conn, self.name, country, release, found)
+        return SourceRefresh(self.name, country, release, found, refreshed)
+
+
+def _osm_in_country(country: str, place: Place) -> bool:
+    """Whether the ``addr:country`` tag of the OpenStreetMap *place* names *country*."""
+    tags = place.raw.get("tags", {})
+    return str(tags.get("addr:country", "")).strip().upper() == country
 
 
 SOURCES: dict[str, Callable[[], PlaceSource]] = {

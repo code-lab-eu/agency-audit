@@ -491,6 +491,52 @@ async def test_osm_refresh_stores_the_places_and_the_release(
     assert list(download_dir.iterdir()) == []
 
 
+async def test_osm_refresh_leaves_out_the_places_across_the_border(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path
+) -> None:
+    """A place near a city of the country but in no city is kept when its address confirms it."""
+    # 0.08 degree east of the centre of Sofia: about 2.5 km outside its area.
+    east = SOFIA[0] + 0.08
+    extract = write_extract(
+        tmp_path / "bg.osm.pbf",
+        [
+            _sofia(1),
+            agency(2, east, SOFIA[1], name="Across the border"),
+            agency(3, east, SOFIA[1], name="Another country", addr__country="RS"),
+            agency(4, east, SOFIA[1], name="On the pier", addr__country="bg"),
+        ],
+    )
+
+    async with _osm_client({"BG": extract}) as client:
+        refresh = await OsmSource(client).refresh(db_conn, "BG", MONTH)
+
+    assert (refresh.found, refresh.places.created, refresh.places.outside) == (2, 2, 1)
+    rows = await db_conn.fetch(
+        """
+        SELECT p.source_id, c.slug FROM places p JOIN cities c ON c.id = p.city_id
+        WHERE p.source = 'osm' ORDER BY 1
+        """
+    )
+    assert [tuple(r) for r in rows] == [("n1", "sofia"), ("n4", "sofia")]
+    assert await db_conn.fetchval("SELECT places FROM place_refreshes") == 2
+
+
+async def test_osm_refresh_of_places_in_no_city_changes_nothing(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path
+) -> None:
+    extract = write_extract(tmp_path / "bg.osm.pbf", [_sofia(1)])
+    async with _osm_client({"BG": extract}) as client:
+        await OsmSource(client).refresh(db_conn, "BG", MONTH)
+    write_extract(extract, [agency(2, SOFIA[0] + 0.08, SOFIA[1], name="Across the border")])
+
+    async with _osm_client({"BG": extract}) as client:
+        with pytest.raises(ValueError, match="no osm places found in a city of BG"):
+            await OsmSource(client).refresh(db_conn, "BG", NEXT_MONTH)
+
+    assert await _osm_places(db_conn) == ["n1"]
+    assert await db_conn.fetchval("SELECT release FROM place_refreshes") == MONTH
+
+
 async def test_osm_refresh_of_a_new_month_deletes_the_places_not_found(
     db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path
 ) -> None:

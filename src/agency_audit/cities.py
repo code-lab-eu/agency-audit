@@ -30,7 +30,7 @@ import asyncio
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 import asyncpg
@@ -352,12 +352,16 @@ async def store_localities(
 def locate(
     points: Sequence[tuple[int, float, float]],
     areas: Sequence[tuple[int, bytes, bool]],
+    *,
+    nearest: Collection[int] | None = None,
 ) -> dict[int, int]:
     """The area that contains each point, by point id.
 
     Args:
         points: ``(id, longitude, latitude)`` of each point.
         areas: ``(id, WKB geometry, preferred)`` of each area.
+        nearest: The ids of the points that may get the nearest area when no
+            area contains them; every point by default.
 
     Returns:
         The id of the area that contains each point that one contains.  Of
@@ -366,7 +370,8 @@ def locate(
         area within :data:`NEAREST_WITHIN`; of the areas no more than
         :data:`SAME_DISTANCE` farther than the nearest, as overlapping areas
         with the same coastline are, a preferred one comes first, then the
-        smallest.  A point farther from every area gets none.
+        smallest.  A point farther from every area, or not in *nearest*,
+        gets none.
     """
     if not points or not areas:
         return {}
@@ -409,15 +414,18 @@ def locate(
                 """
             ).fetchall()
         )
-        if len(located) < len(points):
-            located.update(_nearest(con, list(located)))
+        outside = [p[0] for p in points if p[0] not in located]
+        if nearest is not None:
+            outside = [i for i in outside if i in nearest]
+        if outside:
+            located.update(_nearest(con, outside))
     finally:
         con.close()
     return located
 
 
-def _nearest(con: duckdb.DuckDBPyConnection, located: Sequence[int]) -> dict[int, int]:
-    """The nearest area within :data:`NEAREST_WITHIN` of each point not in *located*.
+def _nearest(con: duckdb.DuckDBPyConnection, outside: Sequence[int]) -> dict[int, int]:
+    """The nearest area within :data:`NEAREST_WITHIN` of each point of *outside*.
 
     Reads the tables ``point`` and ``area`` of :func:`locate`.  Distances are
     in metres, in :data:`METRIC_CRS`.
@@ -427,9 +435,9 @@ def _nearest(con: duckdb.DuckDBPyConnection, located: Sequence[int]) -> dict[int
         f"""
         CREATE TABLE outside AS
         SELECT id, geometry, ST_X(geometry) AS x, ST_Y(geometry) AS y
-        FROM (SELECT id, {transform} AS geometry FROM point WHERE id NOT IN (SELECT unnest($ids)))
+        FROM (SELECT id, {transform} AS geometry FROM point WHERE id IN (SELECT unnest($ids)))
         """,
-        {"ids": list(located)},
+        {"ids": list(outside)},
     )
     con.execute(
         f"""

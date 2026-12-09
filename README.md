@@ -300,9 +300,10 @@ amount of work:
    or relation at the centroid of its nodes, with the website of the first of
    `website`, `contact:website`, `url` and `brand:website` (Luxembourg, 48 MB:
    152 places, 40 with a website, read in 1 s; Comunidad de Madrid, 86 MB: 603
-   places in 1.8 s). A country without cities is not read, and a place that no
-   city of the country holds or is near is left out, as an extract reaches past
-   the border. San Marino has no extract of its own. The places found are upserted and get the
+   places in 1.8 s). A country without cities is not read. An extract reaches
+   past the border, so a place that no city of the country contains is left
+   out, unless its `addr:country` names the country and a city is within 20 km.
+   San Marino has no extract of its own. The places found are upserted and get the
    city that contains them, or the nearest city within 20 km when none does
    (an agency on a pier lies outside the area of its city); the places of the source and country that the
    refresh did not find are deleted, with the websites left without places and
