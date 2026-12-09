@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -34,6 +37,7 @@ from agency_audit.cities import (
     latest_populations,
     latest_release,
     locate,
+    retry_after,
     store_localities,
     unique_slugs,
 )
@@ -63,15 +67,24 @@ class FakeWikidata:
     """The Wikidata Query Service, served over ``httpx.MockTransport``.
 
     Answers a query of :func:`agency_audit.cities.population_query` with the
-    statements of the ids it names, as the SPARQL JSON results format has them;
-    with a *status* other than 200 every query fails with it.
+    statements of the ids it names, as the SPARQL JSON results format has them.
+    The first requests get the responses, or raise the errors, of *failures*,
+    one each, ``None`` answering as usual.  Then, with a *status* other than
+    200, every query fails with it, and a query that names one of
+    *failing_ids* fails with a 503.
     """
 
     def __init__(
-        self, statements: dict[str, list[Statement]] | None = None, status: int = 200
+        self,
+        statements: dict[str, list[Statement]] | None = None,
+        status: int = 200,
+        failures: Sequence[httpx.Response | Exception | None] = (),
+        failing_ids: Iterable[str] = (),
     ) -> None:
         self.statements = statements or {}
         self.status = status
+        self.failures = list(failures)
+        self.failing_ids = set(failing_ids)
         self.requests: list[httpx.Request] = []
 
     def ids(self, request: httpx.Request) -> list[str]:
@@ -80,8 +93,14 @@ class FakeWikidata:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if self.status != 200:
-            return httpx.Response(self.status, text="Service Unavailable")
+        if self.failures:
+            failure = self.failures.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            if failure is not None:
+                return failure
+        if self.status != 200 or self.failing_ids & set(self.ids(request)):
+            return httpx.Response(self.status if self.status != 200 else 503, text="Unavailable")
         bindings = []
         for wikidata_id in self.ids(request):
             for value, date, rank in self.statements.get(wikidata_id, []):
@@ -116,6 +135,18 @@ class FakeWikidata:
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits before another try of a Wikidata query, which take no time here."""
+    recorded: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        recorded.append(seconds)
+
+    monkeypatch.setattr("agency_audit.cities.wikidata_wait", wait)
+    return recorded
 
 
 def test_connect_duckdb_limits_memory_and_threads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -790,18 +821,120 @@ class TestFetchPopulations:
 
         assert wikidata.requests == []
 
-    async def test_failed_read_raises(self) -> None:
-        async with FakeWikidata(status=429).client() as client:
-            with pytest.raises(WikidataError, match="429"):
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            httpx.Response(503),
+            httpx.Response(429),
+            httpx.Response(502),
+            httpx.ReadTimeout("timed out"),
+            httpx.ConnectError("refused"),
+        ],
+    )
+    async def test_transient_failure_is_tried_again(
+        self, failure: httpx.Response | Exception, waits: list[float]
+    ) -> None:
+        wikidata = FakeWikidata({"Q1": [statement(1000, "2024-01-01")]}, failures=[failure])
+
+        async with wikidata.client() as client:
+            assert await fetch_populations(["Q1"], client) == {"Q1": 1000}
+
+        assert len(wikidata.requests) == 2
+        assert waits == [5.0]
+
+    async def test_waits_grow_and_follow_retry_after(self, waits: list[float]) -> None:
+        wikidata = FakeWikidata(
+            {"Q1": [statement(1000, "2024-01-01")]},
+            failures=[
+                httpx.Response(503),
+                httpx.Response(429, headers={"Retry-After": "30"}),
+                httpx.Response(429, headers={"Retry-After": "1"}),
+            ],
+        )
+
+        async with wikidata.client() as client:
+            assert await fetch_populations(["Q1"], client) == {"Q1": 1000}
+
+        assert waits == [5.0, 30.0, 20.0]
+
+    async def test_failed_read_raises_after_the_last_try(self, waits: list[float]) -> None:
+        wikidata = FakeWikidata(status=503)
+
+        async with wikidata.client() as client:
+            with pytest.raises(WikidataError, match="503"):
                 await fetch_populations(["Q1"], client)
 
+        assert len(wikidata.requests) == 4
+        assert waits == [5.0, 10.0, 20.0]
+
+    async def test_batches_read_before_a_failure_are_not_read_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("agency_audit.cities.WIKIDATA_BATCH", 1)
+        wikidata = FakeWikidata(
+            {f"Q{n}": [statement(n, "2024-01-01")] for n in (1, 2)},
+            failures=[None, httpx.Response(503)],
+        )
+
+        async with wikidata.client() as client:
+            assert await fetch_populations(["Q1", "Q2"], client) == {"Q1": 1, "Q2": 2}
+
+        assert [wikidata.ids(r) for r in wikidata.requests] == [["Q1"], ["Q2"], ["Q2"]]
+
+    @pytest.mark.parametrize("status", [400, 403, 404])
+    async def test_client_error_fails_at_once(self, status: int, waits: list[float]) -> None:
+        wikidata = FakeWikidata(status=status)
+
+        async with wikidata.client() as client:
+            with pytest.raises(WikidataError, match=str(status)):
+                await fetch_populations(["Q1"], client)
+
+        assert len(wikidata.requests) == 1
+        assert waits == []
+
+    async def test_retry_after_longer_than_the_longest_wait_fails_at_once(
+        self, waits: list[float]
+    ) -> None:
+        wikidata = FakeWikidata(failures=[httpx.Response(429, headers={"Retry-After": "3600"})])
+
+        async with wikidata.client() as client:
+            with pytest.raises(WikidataError, match="Retry-After asks for 3600 s"):
+                await fetch_populations(["Q1"], client)
+
+        assert len(wikidata.requests) == 1
+        assert waits == []
+
     async def test_response_other_than_a_sparql_result_raises(self) -> None:
+        requests = []
+
         def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
             return httpx.Response(200, text="<html>Query timeout</html>")
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             with pytest.raises(WikidataError):
                 await fetch_populations(["Q1"], client)
+
+        assert len(requests) == 1
+
+
+class TestRetryAfter:
+    def test_seconds(self) -> None:
+        assert retry_after(httpx.Response(429, headers={"Retry-After": " 42 "})) == 42.0
+
+    def test_http_date(self) -> None:
+        when = format_datetime(datetime.now(UTC) + timedelta(seconds=90), usegmt=True)
+        seconds = retry_after(httpx.Response(429, headers={"Retry-After": when}))
+        assert seconds is not None and 85 <= seconds <= 90
+
+    def test_date_in_the_past_asks_for_no_wait(self) -> None:
+        response = httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"})
+        assert retry_after(response) == 0.0
+
+    @pytest.mark.parametrize("value", [None, "", "soon", "-5", "1.5"])
+    def test_none_or_unreadable(self, value: str | None) -> None:
+        headers = {} if value is None else {"Retry-After": value}
+        assert retry_after(httpx.Response(429, headers=headers)) is None
 
 
 async def _cities(conn: asyncpg.Connection, country: str) -> list[tuple[object, ...]]:
@@ -865,6 +998,26 @@ async def test_import_cities_prefers_wikidata_to_overture(
     ]
     assert (result.wikidata_populations, result.overture_populations) == (1, 2)
     assert "populations: 1 from Wikidata, 2 from Overture" in caplog.text
+
+
+async def test_import_cities_survives_a_transient_wikidata_failure(
+    db_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    releases = write_localities_release(
+        tmp_path,
+        RELEASE,
+        [OvertureLocality("div-roeselare", "Roeselare", 3.12, 50.94, "BE", wikidata="Q211037")],
+    )
+    wikidata = FakeWikidata(
+        {"Q211037": [statement(64495, "2024-01-01")]}, failures=[httpx.Response(503)]
+    )
+
+    async with wikidata.client() as client:
+        result = await ensure_cities(db_conn, "BE", RELEASE, str(releases), client)
+
+    assert result is not None
+    assert await _cities(db_conn, "BE") == [("div-roeselare", "Roeselare", 64495, "Q211037")]
+    assert len(wikidata.requests) == 2
 
 
 async def test_failed_wikidata_read_leaves_the_cities_unchanged(

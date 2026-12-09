@@ -205,8 +205,10 @@ and some of its tags are old. `import-cities` reads the population statements
 (`P1082`) of the Wikidata ids of a country from the
 [Wikidata Query Service](https://query.wikidata.org/), in a POST per batch of
 ids, and takes the statement with the latest point in time (`P585`); a
-deprecated statement does not count. When that read fails, the country keeps
-its cities as they are and the command exits with 1. The import log reports
+deprecated statement does not count. A query that meets a 429, a 5xx or a
+network error is tried up to 4 times, with growing waits that respect
+`Retry-After`. When the read still fails, the country keeps its cities as they
+are, the other countries are imported, and the command exits with 1. The import log reports
 how many populations came from Wikidata and how many from Overture.
 
 ```bash

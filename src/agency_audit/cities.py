@@ -11,8 +11,10 @@ Overture (:func:`fetch_populations`): OpenStreetMap has no ``population`` tag
 for many towns (Belgium, release 2026-11-18.0: 147 of 347 towns, Roeselare with
 64,495 inhabitants among them), and the tags it has can be old.  Of the
 ``P1082`` (population) statements of a Wikidata item, the one with the latest
-``P585`` (point in time) counts.  A failed Wikidata read fails the import of
-the country and changes none of its cities.
+``P585`` (point in time) counts.  A query that meets a 429, a 5xx or a network
+error is tried again after a growing wait (:data:`WIKIDATA_ATTEMPTS`); a read
+that still fails fails the import of the country and changes none of its
+cities.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it (:func:`assign_place_cities`).  Localities overlap: Overture files some
@@ -40,7 +42,9 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 
 import asyncpg
 import duckdb
@@ -88,6 +92,20 @@ One query for the 8,455 ids of Spain took 11.8 s and returned 15.6 MB
 (measured on 2026-12-04); the service stops a query after 60 s, so a country
 with several times as many localities, such as France, is read in batches.
 """
+
+WIKIDATA_ATTEMPTS = 4
+"""Tries of a Wikidata query that meets a 429, a 5xx or a network error.
+
+The Query Service answers such errors now and then; without a retry one of them
+would fail the import of the country, and with it its Overture refresh, which
+is tried again only a week later.
+"""
+
+WIKIDATA_BACKOFF = 5.0
+"""Seconds before the second try of a Wikidata query; each later wait doubles."""
+
+WIKIDATA_MAX_WAIT = 120.0
+"""The longest wait before another try; a longer ``Retry-After`` fails the read."""
 
 WIKIDATA_ID = re.compile(r"Q[1-9]\d*")
 """The form of a Wikidata item id, e.g. ``Q211037``."""
@@ -310,6 +328,77 @@ def latest_populations(bindings: Iterable[dict[str, dict[str, str]]]) -> dict[st
     return {item: key[2] for item, key in best.items()}
 
 
+def retry_after(response: httpx.Response) -> float | None:
+    """The seconds the ``Retry-After`` header of *response* asks to wait, if it has one."""
+    value = response.headers.get("Retry-After", "").strip()
+    if not value:
+        return None
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except TypeError, ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
+
+def transient(exc: httpx.HTTPError) -> bool:
+    """Whether a query that failed with *exc* may succeed when tried again."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status == httpx.codes.TOO_MANY_REQUESTS or status >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
+async def wikidata_wait(seconds: float) -> None:
+    """Wait *seconds* before another try of a Wikidata query."""
+    await asyncio.sleep(seconds)
+
+
+async def query_populations(client: httpx.AsyncClient, ids: Sequence[str]) -> dict[str, int]:
+    """The populations of *ids* by one query, tried up to :data:`WIKIDATA_ATTEMPTS` times.
+
+    A 429, a 5xx or a network error is tried again after :data:`WIKIDATA_BACKOFF`
+    seconds, then twice as long each time, and at least as long as the
+    ``Retry-After`` of the response says.  Any other error fails at once.
+
+    Raises:
+        WikidataError: The query failed or its response is not a SPARQL result.
+    """
+    query = population_query(ids)
+    for attempt in range(1, WIKIDATA_ATTEMPTS + 1):
+        try:
+            response = await client.post(
+                WIKIDATA_SPARQL_URL, data={"query": query}, headers=WIKIDATA_HEADERS
+            )
+            response.raise_for_status()
+            return latest_populations(response.json()["results"]["bindings"])
+        except httpx.HTTPError as exc:
+            if attempt == WIKIDATA_ATTEMPTS or not transient(exc):
+                raise WikidataError(f"Wikidata populations could not be read: {exc!r}") from exc
+            wait = WIKIDATA_BACKOFF * 2 ** (attempt - 1)
+            if isinstance(exc, httpx.HTTPStatusError):
+                wait = max(wait, retry_after(exc.response) or 0.0)
+            if wait > WIKIDATA_MAX_WAIT:
+                raise WikidataError(
+                    f"Wikidata populations could not be read: {exc!r}; "
+                    f"Retry-After asks for {wait:.0f} s"
+                ) from exc
+            logger.warning(
+                "Wikidata query %d/%d failed: %r; trying again in %.0f s",
+                attempt,
+                WIKIDATA_ATTEMPTS,
+                exc,
+                wait,
+            )
+            await wikidata_wait(wait)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise WikidataError(f"Wikidata populations could not be read: {exc!r}") from exc
+    raise AssertionError("unreachable: the last attempt returns or raises")
+
+
 async def fetch_populations(
     ids: Iterable[str], client: httpx.AsyncClient | None = None
 ) -> dict[str, int]:
@@ -317,10 +406,12 @@ async def fetch_populations(
 
     The ids are sent in batches of :data:`WIKIDATA_BATCH` in the body of a POST,
     the list being too long for a GET URL; an id of another form than
-    ``Q<number>`` is left out.  No id makes no request.
+    ``Q<number>`` is left out.  No id makes no request.  A batch that meets a
+    transient error is tried again (:func:`query_populations`).
 
     Raises:
-        WikidataError: A query failed or its response is not a SPARQL result.
+        WikidataError: A query failed after its tries, or its response is not a
+            SPARQL result.
     """
     wanted = sorted({i for i in ids if WIKIDATA_ID.fullmatch(i)}, key=lambda i: int(i[1:]))
     if not wanted:
@@ -331,16 +422,7 @@ async def fetch_populations(
     populations: dict[str, int] = {}
     for start in range(0, len(wanted), WIKIDATA_BATCH):
         batch = wanted[start : start + WIKIDATA_BATCH]
-        try:
-            response = await client.post(
-                WIKIDATA_SPARQL_URL,
-                data={"query": population_query(batch)},
-                headers=WIKIDATA_HEADERS,
-            )
-            response.raise_for_status()
-            populations.update(latest_populations(response.json()["results"]["bindings"]))
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise WikidataError(f"Wikidata populations could not be read: {exc!r}") from exc
+        populations.update(await query_populations(client, batch))
     return populations
 
 
