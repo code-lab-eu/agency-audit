@@ -7,6 +7,7 @@ from pathlib import Path
 import asyncpg
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from agency_audit.config import settings
@@ -609,7 +610,9 @@ def run_cmd(
             if not phase:
                 continue
             if "error" in phase:
-                table.add_row(phase_name.capitalize(), f"[red]ERROR: {phase['error']}[/]")
+                table.add_row(
+                    phase_name.capitalize(), f"[red]ERROR: {escape(str(phase['error']))}[/]"
+                )
             elif phase_name == "discovery":
                 table.add_row(
                     "Discovery",
@@ -648,8 +651,9 @@ def run_cmd(
         errors = result.get("errors", [])
         if errors:
             table.add_row("[red]Errors[/]", f"[red]{len(errors)}[/]")
+            # An error message may hold brackets, so no Rich markup in it.
             for err in errors:
-                console.print(f"  [red]  {err}[/]")
+                console.print(f"    {err}", style="red", markup=False)
 
         console.print(table)
 
@@ -709,7 +713,7 @@ def run_all_cmd(
             detail.add_column("Status", style="green")
             for iso, res in sorted(result["results"].items()):
                 if "error" in res:
-                    detail.add_row(iso, f"[red]{res['error']}[/]")
+                    detail.add_row(iso, f"[red]{escape(str(res['error']))}[/]")
                 else:
                     disc = res["phases"].get("discovery", {})
                     audit = res["phases"].get("audit", {})

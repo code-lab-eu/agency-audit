@@ -275,6 +275,22 @@ def test_run_command_with_result_phases():
         assert "5.5s" in result.output
 
 
+def test_run_command_prints_errors_with_brackets():
+    """run prints the errors and a phase error as they are, brackets included."""
+    with patch("agency_audit.loop.orchestrator.run_country") as mock_run:
+        mock_run.return_value = {
+            "country": "BG",
+            "phases": {"audit": {"error": "[bold] boom"}},
+            "errors": ["discovery: [no] release", "audit: [/x] closed"],
+            "duration_seconds": 0.01,
+        }
+        result = runner.invoke(app, ["run", "--country", "BG"])
+    assert result.exit_code == 0, result.output
+    assert "discovery: [no] release" in result.output
+    assert "audit: [/x] closed" in result.output
+    assert "ERROR: [bold] boom" in result.output
+
+
 # ──────────────────────────────────────────────────────────────────────
 # run-all command
 # ──────────────────────────────────────────────────────────────────────
@@ -301,6 +317,31 @@ def test_run_all_command_executes():
         assert result.exit_code == 0
         assert "Run-All Results" in result.output
         assert "Countries processed" in result.output
+
+
+def test_run_all_command_prints_country_error_with_brackets():
+    """run-all prints the error of a country as it is, brackets included."""
+    with patch("agency_audit.loop.orchestrator.run_all_countries") as mock_run:
+        mock_run.return_value = {
+            "results": {
+                "BG": {"error": "[/x] boom"},
+                "ES": {"phases": {}, "duration_seconds": 1.0},
+            },
+            "totals": {
+                "countries_processed": 2,
+                "sources_refreshed": 0,
+                "places_found": 0,
+                "websites_audited": 0,
+                "audits_succeeded": 0,
+                "audits_failed": 0,
+                "qc_findings": 0,
+                "reaudit_queued": 0,
+                "errors": ["BG: [/x] boom"],
+            },
+        }
+        result = runner.invoke(app, ["run-all", "--countries", "BG,ES"])
+    assert result.exit_code == 0, result.output
+    assert "[/x] boom" in result.output
 
 
 # ──────────────────────────────────────────────────────────────────────
