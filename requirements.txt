@@ -135,6 +135,8 @@ openapi-pydantic==0.5.1
     # via fastmcp-slim
 opentelemetry-api==1.42.1
     # via fastmcp-slim
+osmium==4.3.2
+    # via agency-audit (pyproject.toml)
 packaging==26.2
     # via fastmcp-slim
 pathable==0.6.0
@@ -195,6 +197,7 @@ referencing==0.37.0
     #   jsonschema-specifications
 requests==2.34.2
     # via
+    #   osmium
     #   requests-file
     #   tldextract
 requests-file==3.0.1
