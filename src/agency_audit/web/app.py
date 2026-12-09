@@ -178,7 +178,38 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             """,
             settings.city_min_population,
         )
-    return [dict(r) for r in rows]
+        refreshes = await _refreshes(conn)
+    return [{**dict(r), "refreshes": refreshes.get(r["iso"], [])} for r in rows]
+
+
+async def _refreshes(
+    conn: asyncpg.Connection, iso: str | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """The refresh state of each discovery source per country, of *iso* alone when given.
+
+    An entry has the ``release`` and ``refreshed_at`` of the last refresh of
+    the ``source``, ``None`` when it never refreshed the country, and the
+    ``failed_release``, ``failed_at`` and ``error`` of the attempt that failed
+    since, ``None`` when the last attempt succeeded: a refresh forgets the
+    failure before it (:func:`agency_audit.sources.store_refresh`).
+    """
+    rows = await conn.fetch(
+        """
+        SELECT coalesce(r.country, f.country) AS country,
+               coalesce(r.source, f.source) AS source,
+               r.release, r.refreshed_at,
+               f.release AS failed_release, f.failed_at, f.error
+        FROM place_refreshes r
+        FULL JOIN place_refresh_failures f ON f.source = r.source AND f.country = r.country
+        WHERE $1::text IS NULL OR coalesce(r.country, f.country) = $1
+        ORDER BY 1, 2
+        """,
+        iso,
+    )
+    by_country: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_country.setdefault(row["country"], []).append(dict(row))
+    return by_country
 
 
 WEBSITES_PER_PAGE = 50
@@ -333,11 +364,13 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
             iso.upper(),
             settings.city_min_population,
         )
+        refreshes = await _refreshes(conn, country["iso"])
 
     return {
         "country": dict(country),
         "cities": [dict(r) for r in cities],
         "min_population": settings.city_min_population,
+        "refreshes": refreshes.get(country["iso"], []),
     }
 
 

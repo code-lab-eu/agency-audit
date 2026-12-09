@@ -1,0 +1,11 @@
+{# The refresh state of a country: one line per discovery source, and one per failed attempt. #}
+{% for r in refreshes %}
+{% if r.refreshed_at %}
+<div class="small">{{ r.source }} {{ r.release }}, refreshed {{ r.refreshed_at.strftime('%Y-%m-%d') }}</div>
+{% endif %}
+{% if r.failed_at %}
+<div class="small text-warning" title="{{ r.error }}">{{ r.source }} {{ r.failed_release }} failed {{ r.failed_at.strftime('%Y-%m-%d') }}: {{ r.error | truncate(error_length, true) if error_length else r.error }}</div>
+{% endif %}
+{% else %}
+<span class="text-muted">—</span>
+{% endfor %}

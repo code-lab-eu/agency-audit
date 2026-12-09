@@ -377,6 +377,8 @@ the changes on a fresh branch without rewriting history on the shared one.
   first and `discovery_rank` between equals (`due_refresh`).  A failed
   refresh goes to `place_refresh_failures`: `due_refresh` skips that country
   for `RETRY_AFTER`, then takes it after the countries that did not fail.  The
+  dashboard shows both tables per country (`_refreshes` in `web/app.py`), on
+  `/countries` and on the page of the country.  The
   Overture refresh of a country without cities fails: without their bounding
   box it would read the whole global release
 - **Cities:** A city is an Overture Maps locality with its area

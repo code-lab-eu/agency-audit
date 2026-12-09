@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place, refresh_places
-from agency_audit.sources import store_refresh
+from agency_audit.sources import store_failure, store_refresh
 from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
 from tests.db_helpers import insert_city, link_city
 
@@ -255,6 +255,35 @@ def test_countries_route(client: TestClient) -> None:
     """Countries page renders with seeded active countries."""
     response = client.get("/countries")
     assert response.status_code == 200
+
+
+async def test_countries_show_the_refresh_of_each_source(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """A country shows its last refresh, and the attempt that failed since."""
+    no_cities = "RS has no cities: import them first with agency-audit import-cities"
+    long_error = "IO Error: " + "x" * 200
+    await store_refresh(fresh_db, "overture", "ES", "2026-11-18.0", 50115)
+    await store_refresh(fresh_db, "overture", "BG", "2026-10-21.0", 900)
+    await store_failure(fresh_db, "overture", "BG", "2026-11-18.0", long_error)
+    await store_failure(fresh_db, "overture", "RS", "2026-11-18.0", no_cities)
+
+    with client:
+        countries = client.get("/countries").text
+        bg = client.get("/country/BG").text
+        be = client.get("/country/BE").text
+
+    assert "<th>Refreshed</th>" in countries
+    assert "overture 2026-11-18.0, refreshed 20" in countries
+    assert "overture 2026-10-21.0, refreshed 20" in countries
+    assert re.search(r"overture 2026-11-18\.0 failed [-\d]+: RS has no cities: import", countries)
+    # A long error is cut in the table and whole on the page of the country.
+    assert long_error not in re.sub(r'title="[^"]*"', "", countries)
+    assert re.search(r"overture 2026-11-18\.0 failed [-\d]+: IO Error: x+\.\.\.<", countries)
+    assert "overture 2026-10-21.0, refreshed 20" in bg
+    assert f": {long_error}</div>" in bg
+    assert "refreshed 20" not in be
+    assert "failed" not in be
 
 
 def test_countries_rows_link_to_country(client: TestClient) -> None:

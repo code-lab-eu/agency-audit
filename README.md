@@ -301,8 +301,11 @@ amount of work:
    failed refresh changes nothing; it is stored with its error
    (`place_refresh_failures`), and the country is tried again after 7 days,
    once the countries whose refresh did not fail have the release, so the next
-   run refreshes the next due country. When every active country has the
-   latest release, the run only audits.
+   run refreshes the next due country. The dashboard shows both per country,
+   on `/countries` and on the page of the country: the release and date of the
+   last refresh of each source, and the attempt that failed since, with its
+   error. When every active country has the latest release, the run only
+   audits.
 3. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
    of the active countries, lowest `discovery_rank` first; within a country,
    the websites of the most populous city first, then those without a city.
