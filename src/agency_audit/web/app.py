@@ -415,37 +415,6 @@ async def _city_row_data(pool: asyncpg.Pool, city_id: int, iso: str) -> dict[str
     return dict(row) if row else None
 
 
-async def _run_city_discovery(city_id: int, iso: str) -> None:
-    """Background task: run Google Maps discovery for a single city.
-
-    ``DiscoveryPipeline.discover_claimed_city`` flips ``discovery_status`` to
-    ``done`` when it finishes and to ``failed`` when it fails, so the polling
-    row stops spinning. The city's own stored ``country`` is used for the
-    discovery query templates — never the caller-supplied ISO — and the lookup
-    is bound to that country so a mismatched request finds nothing.
-    """
-    from agency_audit.discovery import DiscoveryPipeline
-
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT id, label, slug, country, bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax"
-            " FROM cities WHERE id = $1 AND country = $2",
-            city_id,
-            iso.upper(),
-        )
-    if row is None:
-        return
-
-    pipeline = DiscoveryPipeline()
-    try:
-        await pipeline.discover_claimed_city(row)
-    except Exception:
-        logger.exception("Background discovery failed for city %s", city_id)
-    finally:
-        await pipeline.close()
-
-
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -769,55 +738,6 @@ async def htmx_discovery_queue(request: Request):
         request,
         "_discovery_queue.html",
         {"data": data},
-    )
-
-
-@app.post(
-    "/htmx/country/{iso}/cities/{city_id}/discover",
-    response_class=HTMLResponse,
-)
-async def htmx_discover_city(
-    request: Request,
-    iso: str,
-    city_id: int,
-    background_tasks: BackgroundTasks,
-):
-    """Trigger discovery for a single city in the background and return its row."""
-    pool = await get_pool()
-    city = await _city_row_data(pool, city_id, iso)
-    if city is None:
-        return HTMLResponse("Not found", status_code=404)
-
-    # Guard: a Maps API key is required, else discovery would mark the city
-    # 'done' with zero results. Surface the misconfiguration instead.
-    if not settings.google_maps_api_key:
-        return templates.TemplateResponse(
-            request,
-            "_city_row.html",
-            {"ci": city, "iso": iso, "error": "No Google Maps API key configured"},
-        )
-
-    # Atomic, idempotent transition: only the request that actually flips the row
-    # out of 'in_progress' enqueues a discovery job. Concurrent double-clicks see
-    # no rows updated and fall through to re-rendering the already-running row,
-    # so we never enqueue duplicate Google Places runs for the same city.
-    async with pool.acquire() as conn:
-        transitioned = await conn.fetchval(
-            "UPDATE cities SET discovery_status = 'in_progress', "
-            "discovery_claimed_at = now(), discovery_error = NULL "
-            "WHERE id = $1 AND country = $2 AND discovery_status <> 'in_progress' "
-            "RETURNING id",
-            city_id,
-            iso.upper(),
-        )
-    if transitioned is not None:
-        background_tasks.add_task(_run_city_discovery, city_id, iso)
-
-    city["discovery_status"] = "in_progress"
-    return templates.TemplateResponse(
-        request,
-        "_city_row.html",
-        {"ci": city, "iso": iso},
     )
 
 

@@ -617,85 +617,15 @@ def test_htmx_rediscover_city_is_gone(client: TestClient, sofia_city_id: int) ->
     assert "rediscover" not in queue
 
 
-# ──────────────────────────────────────────────────────────────────────
-# HTMX discover-city tests (keep non-DB mocks: settings, _run_city_discovery)
-# ──────────────────────────────────────────────────────────────────────
-
-
-def test_htmx_discover_city_triggers_background(
-    client: TestClient, _test_brussels_city: int
-) -> None:
-    with (
-        patch("agency_audit.web.app.settings") as mock_settings,
-        patch("agency_audit.web.app._run_city_discovery", new=AsyncMock()) as mock_run,
-    ):
-        mock_settings.google_maps_api_key = "test-key"
-
+def test_htmx_discover_city_is_gone(client: TestClient, _test_brussels_city: int) -> None:
+    """The dashboard starts no Google discovery: a city row has no button for it."""
+    with client:
         response = client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
+        country = client.get("/country/BE").text
 
-    assert response.status_code == 200
-    mock_run.assert_called_once()
-    assert "every 3s" in response.text
-    assert "spinner-border" in response.text
-
-
-def test_htmx_discover_city_idempotent_when_already_running(
-    client: TestClient, _test_city_in_progress: int
-) -> None:
-    """A second click while in_progress re-renders the row but enqueues nothing."""
-    with (
-        patch("agency_audit.web.app.settings") as mock_settings,
-        patch("agency_audit.web.app._run_city_discovery", new=AsyncMock()) as mock_run,
-    ):
-        mock_settings.google_maps_api_key = "test-key"
-
-        response = client.post(f"/htmx/country/BE/cities/{_test_city_in_progress}/discover")
-
-    assert response.status_code == 200
-    mock_run.assert_not_called()
-    assert "every 3s" in response.text
-    assert "spinner-border" in response.text
-
-
-def test_htmx_discover_city_country_mismatch_404(
-    client: TestClient, _test_brussels_city: int
-) -> None:
-    """A city that doesn't belong to the URL's country returns 404."""
-    with (
-        patch("agency_audit.web.app.settings") as mock_settings,
-        patch("agency_audit.web.app._run_city_discovery", new=AsyncMock()) as mock_run,
-    ):
-        mock_settings.google_maps_api_key = "test-key"
-
-        # City is in BE, not BG -> 404
-        response = client.post(f"/htmx/country/BG/cities/{_test_brussels_city}/discover")
-
-    assert response.status_code == 404
-    mock_run.assert_not_called()
-
-
-def test_htmx_discover_city_requires_api_key(client: TestClient, _test_brussels_city: int) -> None:
-    with patch("agency_audit.web.app.settings") as mock_settings:
-        mock_settings.google_maps_api_key = ""
-
-        response = client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
-
-    assert response.status_code == 200
-    assert "No Google Maps API key configured" in response.text
-
-    # City status must remain 'pending' — the guard rejected the request
-    # before it could transition to 'in_progress'.  fresh_db redirected
-    # settings.dsn onto this test's database.
-    async def _status() -> str | None:
-        conn = await asyncpg.connect(dsn=settings.dsn)
-        try:
-            return await conn.fetchval(
-                "SELECT discovery_status FROM cities WHERE id = $1", _test_brussels_city
-            )
-        finally:
-            await conn.close()
-
-    assert asyncio.run(_status()) == "pending"
+    assert response.status_code in (404, 405)
+    assert '/discover"' not in country
+    assert "<button" not in country.split('id="cities-table"')[1].split("</table>")[0]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -706,8 +636,9 @@ def test_htmx_discover_city_requires_api_key(client: TestClient, _test_brussels_
 def test_htmx_city_row(client: TestClient, _test_brussels_city: int) -> None:
     response = client.get(f"/htmx/country/BE/cities/{_test_brussels_city}/row")
     assert response.status_code == 200
-    # City is pending -> shows refresh button, no polling spinner.
-    assert "Refresh discovery" in response.text
+    # City is pending -> no polling spinner.
+    assert "spinner-border" not in response.text
+    assert "<button" not in response.text
     # Pending (not in_progress) triggers website table refresh.
     assert response.headers.get("HX-Trigger") == "discoveryComplete"
 
@@ -717,7 +648,6 @@ def test_htmx_city_row_done_triggers_refresh(client: TestClient, _test_city_done
     response = client.get(f"/htmx/country/BE/cities/{_test_city_done}/row")
     assert response.status_code == 200
     assert "every 3s" not in response.text
-    assert "Refresh discovery" in response.text
     assert response.headers.get("HX-Trigger") == "discoveryComplete"
 
 
@@ -1386,58 +1316,6 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
     assert entry["status"] == "found"
     assert entry["city_label"] == "Sofia"
     assert entry["website_url"] == "https://test-activity.example.com"
-
-
-# ──────────────────────────────────────────────────────────────────────
-# _run_city_discovery error handling (keep DiscoveryPipeline mock)
-# ──────────────────────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_run_city_discovery_marks_failed_on_error(fresh_db: asyncpg.Connection) -> None:
-    """A failing background discovery marks the city 'failed' so polling stops.
-
-    'failed' must be a status the DB CHECK constraint accepts (migration 004),
-    otherwise this UPDATE would itself raise and leave the row stuck
-    'in_progress'.  ``fresh_db`` has redirected ``get_pool()`` at this test's
-    private database, so ``_run_city_discovery``'s internal pool connects here.
-    """
-    sofia_id = await fresh_db.fetchval(
-        "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
-    )
-    assert sofia_id is not None, "Sofia must exist in the seeded database"
-
-    from agency_audit.discovery import DiscoveryPipeline
-
-    with (
-        patch.object(
-            DiscoveryPipeline, "discover_city", AsyncMock(side_effect=RuntimeError("boom"))
-        ) as discover_city,
-        patch.object(DiscoveryPipeline, "close", AsyncMock()) as close,
-    ):
-        from agency_audit.web.app import _run_city_discovery
-
-        await _run_city_discovery(sofia_id, "BG")
-
-        # Discovery uses the city's stored country, not a caller-supplied ISO.
-        city = discover_city.call_args.args[0]
-        assert city["country"] == "BG"
-        # The bounding box of the city area bounds the search.
-        assert (city["bbox_xmin"], city["bbox_ymax"]) == (23.2719, 42.7477)
-
-        # Verify the city was marked 'failed' with error stored.
-        from agency_audit.db import get_pool
-
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT discovery_status, discovery_error FROM cities WHERE id = $1",
-                sofia_id,
-            )
-        assert row["discovery_status"] == "failed"
-        assert row["discovery_error"] == "boom"
-
-        close.assert_awaited_once()
 
 
 # ──────────────────────────────────────────────────────────────────────
