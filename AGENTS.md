@@ -361,7 +361,9 @@ the changes on a fresh branch without rewriting history on the shared one.
   `agency_audit.places.refresh_places`: upsert on `(source, source_id)`, city
   by point-in-polygon, then the places of that source and country it did not
   find are deleted (a place that returns is a new row) and the websites are
-  rebuilt; a failed refresh changes nothing.  `place_refreshes` stores the
+  rebuilt; a failed refresh changes nothing, and a refresh fails when it finds
+  fewer places than `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` (half) of those the
+  source has in the country.  `place_refreshes` stores the
   release and refresh time per source and country; the tick refreshes the
   first active country whose release is older than the latest.  A failed
   refresh goes to `place_refresh_failures`: `due_country` skips that country

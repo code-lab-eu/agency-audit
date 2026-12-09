@@ -46,6 +46,7 @@ from typing import Any
 import asyncpg
 
 from agency_audit.cities import locate
+from agency_audit.config import settings
 from agency_audit.urls import (
     OVERRIDE_RULES,
     IdentityRules,
@@ -242,8 +243,12 @@ async def refresh_places(
     fails changes nothing.
 
     Raises:
-        ValueError: *source* is not one of :data:`PLACE_SOURCES`, or *places*
-            is empty: a read that found nothing is taken for a failed one.
+        ValueError: *source* is not one of :data:`PLACE_SOURCES`; *places* is
+            empty: a read that found nothing is taken for a failed one; or the
+            places to store are fewer than
+            ``AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO`` of those *source* has in
+            *country*: a faulty read would delete the rest, with their websites
+            and audits.
     """
     _check_source(source)
     country = country.upper()
@@ -286,6 +291,14 @@ async def refresh_places(
             for n, p in enumerate(by_id.values())
             if p.url is None or not is_excluded(p.url, rules=rules)
         ]
+        stored: int = await conn.fetchval(
+            "SELECT count(*) FROM places WHERE source = $1 AND country = $2", source, country
+        )
+        if len(records) < settings.refresh_min_found_ratio * stored:
+            raise ValueError(
+                f"{source} found {len(records)} places in {country}, fewer than"
+                f" {settings.refresh_min_found_ratio:.0%} of the {stored} stored; nothing changed"
+            )
         await conn.execute(
             """
             CREATE TEMPORARY TABLE refreshed_places (

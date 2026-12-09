@@ -959,6 +959,24 @@ async def test_refresh_places_split_by_country_key_is_that_of_the_country(
     assert await rebuild_websites(db_conn) == RebuildResult(0, 0, 0, 0, 0)
 
 
+async def test_refresh_places_refuses_a_refresh_that_finds_fewer_than_half(
+    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await refresh_places(db_conn, "overture", "BG", [_found("a"), _found("b"), _found("c")])
+
+    with pytest.raises(ValueError, match="overture found 1 places in BG, fewer than 50% of the 3"):
+        await refresh_places(db_conn, "overture", "BG", [_found("a")])
+
+    assert list(await _place_rows(db_conn)) == ["a", "b", "c"]
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 3
+
+    monkeypatch.setattr(settings, "refresh_min_found_ratio", 0)
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("a")])
+
+    assert refresh.deleted == 2
+    assert list(await _place_rows(db_conn)) == ["a"]
+
+
 async def test_refresh_places_without_places_changes_nothing(
     db_conn: asyncpg.Connection,
 ) -> None:

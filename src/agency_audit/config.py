@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     # this order (agency_audit.sources.SOURCES); a JSON list in the environment,
     # e.g. AGENCY_AUDIT_DISCOVERY_SOURCES='["overture"]'.
     discovery_sources: list[str] = ["overture", "osm"]
+    # A refresh that finds fewer places than this share of those the source has
+    # in the country fails and changes nothing: it would delete the rest, with
+    # their websites and audits. 0 turns the check off, for a drop that is real.
+    refresh_min_found_ratio: float = 0.5
 
     # -- Google Maps Places API -----------------------------------------------
     google_maps_api_key: str = ""
