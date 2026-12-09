@@ -155,6 +155,8 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and searched by Google discovery |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
 | `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places the daily run refreshes per country, in order (JSON list) |
+| `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
+| `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
 | `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` | *(empty)* | Google Maps API key (Places), **required** for the `discover` command |
 
 The Docker Compose stack sets the database variables automatically; you only

@@ -33,6 +33,8 @@ import asyncpg
 import duckdb
 import httpx
 
+from agency_audit.config import settings
+
 logger = logging.getLogger(__name__)
 
 OVERTURE_RELEASES = "s3://overturemaps-us-west-2/release"
@@ -93,11 +95,16 @@ def connect_duckdb() -> duckdb.DuckDBPyConnection:
     """An in-memory DuckDB connection with ``httpfs`` and ``spatial`` loaded.
 
     The image build installs both extensions (``Dockerfile``), so ``INSTALL``
-    downloads nothing there; elsewhere it downloads them once.
+    downloads nothing there; elsewhere it downloads them once.  Its memory and
+    threads are limited to ``AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT`` and
+    ``AGENCY_AUDIT_DUCKDB_THREADS``: by default DuckDB takes 80% of the RAM and
+    every core.
     """
     con = duckdb.connect()
     con.execute("INSTALL httpfs; LOAD httpfs; INSTALL spatial; LOAD spatial;")
     con.execute(f"SET s3_region = '{OVERTURE_REGION}'")
+    con.execute(f"SET memory_limit = '{settings.duckdb_memory_limit}'")
+    con.execute(f"SET threads = {settings.duckdb_threads}")
     return con
 
 

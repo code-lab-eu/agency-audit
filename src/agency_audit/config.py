@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     # empty for the latest release of the STAC catalog.
     overture_release: str = ""
 
+    # -- DuckDB (Overture reads and the city lookup) --------------------------
+    # DuckDB takes 80% of the RAM and every core by default. The city lookup of
+    # a country (agency_audit.cities.locate) needs more memory with more
+    # threads: Spain passes with 2GB and 4 threads, and fails with 3GB and 16.
+    duckdb_memory_limit: str = "4GB"
+    duckdb_threads: int = 4
+
     # -- Discovery sources ----------------------------------------------------
     # The sources whose places `agency-audit tick` refreshes, per country, in
     # this order (agency_audit.sources.SOURCES); a JSON list in the environment,

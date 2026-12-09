@@ -24,3 +24,7 @@ Secret=agency-audit-phorge-api-token,type=env,target=AGENCY_AUDIT_PHORGE_API_TOK
 # that the unit becomes inactive when the run ends and the timer can start it
 # again (podman-systemd.unit(5)).
 Type=oneshot
+# DuckDB is limited to AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT (4GB); its resident
+# memory exceeds that by about 0.5 GB, and the audits run in the same process.
+# Above the limit the run fails instead of taking memory from other services.
+MemoryMax=6G

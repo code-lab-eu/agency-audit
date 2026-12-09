@@ -29,9 +29,25 @@ from agency_audit.cities import (
     unique_slugs,
 )
 from agency_audit.cli import app
+from agency_audit.config import settings
 from tests.db_helpers import insert_city, square_wkb
 
 RELEASE = "2026-11-18.0"
+
+
+def test_connect_duckdb_limits_memory_and_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "duckdb_memory_limit", "2GiB")
+    monkeypatch.setattr(settings, "duckdb_threads", 2)
+
+    con = connect_duckdb()
+    try:
+        limits = con.execute(
+            "SELECT current_setting('memory_limit'), current_setting('threads')"
+        ).fetchone()
+    finally:
+        con.close()
+
+    assert limits == ("2.0 GiB", 2)
 
 
 def _square_wkt(lng: float, lat: float, half: float) -> str:
