@@ -25,8 +25,7 @@ scraper to implement next in `code-lab-eu/real_estate_scraper`. It publishes
 nothing; audit results stay in its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources
-(Overture Maps Places; Google Maps until it is removed) → audit each site with
-7 checks → score 0–100 → queue re-audits for stale entries.  The daily run
+(Overture Maps Places) → audit each site with 7 checks → score 0–100 → queue re-audits for stale entries.  The daily run
 (`agency-audit tick`) refreshes one country per new source release and audits;
 the full loop (`discover → audit → QC → reaudit`) runs country-by-country
 through the orchestrator.
@@ -38,7 +37,8 @@ and audits are temporary by design, re-run on a schedule and made obsolete by
 every change of the audit code. When a change makes stored rows obsolete, delete
 them in a one-time migration and let discovery and audits rebuild them; the code
 keeps no archive, merge or compatibility path for old rows. Google Maps
-discovery will not return: remove its data models rather than adapt them.
+discovery is removed and will not return: the Google Maps Platform Terms allow
+storing no Places content, so no code may call a Google Maps API.
 
 The one exception is the link between a website and its Phorge scraping task
 (`websites.phorge_task_id`, `phorge_task_phid`): it records a person's decision
@@ -153,8 +153,9 @@ uv run agency-audit run --country BG
 # newer release, then audit up to AGENCY_AUDIT_DAILY_AUDIT_LIMIT websites
 uv run agency-audit tick
 
-# Discovery only (Google Maps API + browser fallback)
-uv run agency-audit discover --country BG --max-cities 5
+# Discovery only: refresh the places of countries by the sources whose latest
+# release they do not have (default: the active countries)
+uv run agency-audit discover --countries BG
 
 # Start the MCP server (agent-DB bridge)
 uv run agency-audit-mcp
@@ -171,11 +172,10 @@ agency-audit/
     cli.py                    # Typer CLI — all commands (db, seed, audit, discover, run, serve, stats)
     config.py                 # pydantic-settings (AGENCY_AUDIT_* env vars)
     db.py                     # asyncpg pool (get_pool / close_pool)
-    discovery.py              # Google Maps Places discovery pipeline
     mcp_server.py             # FastMCP tools (get_next_city, submit_audit, …)
     phorge.py                 # Conduit client; Phorge scraping task title and description
     places.py                 # Place records keyed by (source, source_id); record_place, refresh_places, log_found, rebuild_websites, identity override edits
-    sources.py                # Discovery sources (protocol, SOURCES registry, Overture via DuckDB), release per country
+    sources.py                # Discovery sources (protocol, SOURCES registry, Overture via DuckDB), release per country, refresh_country
     urls.py                   # Website identity: website_key (registrable domain), website_url (home page to fetch), IdentityRules
     audit/                    # Website audit logic (7 modules)
       __init__.py             # Public API: audit_website, audit_websites, AuditData, compute_score
@@ -198,7 +198,7 @@ agency-audit/
       tick.py                 # Daily bounded run (`agency-audit tick`): refresh one country, audit
       retry.py                # Exponential backoff retry (3 attempts)
       tracking.py             # Progress tracking via discovery_log / audit_log
-    migrations/               # SQL migrations, applied in file name order (001_init … 018_add_cities_release)
+    migrations/               # SQL migrations, applied in file name order (001_init … 019_drop_google_places)
     seed/                     # Seed data (countries.sql)
     web/                      # FastAPI + HTMX + Jinja2 dashboard
       app.py                  # FastAPI app, routes, template filters
@@ -251,7 +251,10 @@ agency-audit/
   which runs the test from an empty temporary directory, as the test suite of
   pydantic-settings does. The module-level `settings` has already read `.env`
   at import, so a test whose outcome depends on one of its values, such as
-  `google_maps_api_key`, sets that value with `monkeypatch.setattr(settings, ...)`
+  `phorge_api_token`, sets that value with `monkeypatch.setattr(settings, ...)`.
+  A CLI test does not pass `--log-level`: the app callback writes it into the
+  module-level `settings`, and the tests after it then log at that level
+  (`caplog` sees nothing); it sets `settings.log_level` with `monkeypatch`
 - **Overture in tests:** a test never reads S3. A test that runs the tick sets
   `settings.discovery_sources`, to `[]` or to a source on a local release
   (`tests/overture_helpers.py`): with the default, the tick reads the STAC
@@ -327,8 +330,7 @@ the changes on a fresh branch without rewriting history on the shared one.
   also checked for convenience during development.
   Adjust weights there — no code changes needed for tuning
 - **Places:** Discovery stores place records in `places`, one row per
-  `(source, source_id)` (`overture`, `osm`, and `google` until Google discovery
-  is removed), with the source record in `raw`. A place belongs to the website
+  `(source, source_id)` (`overture`, `osm`), with the source record in `raw`. A place belongs to the website
   with its `url_key`; `websites` holds identity and audit fields.  The key is
   the registrable domain of the place URL by the Public Suffix List
   (`agency_audit.urls.website_key`), so the branch pages and subdomains of a
@@ -382,8 +384,11 @@ the changes on a fresh branch without rewriting history on the shared one.
   whose release of a source is older than its latest, the tick refreshes the
   one refreshed the longest ago, over all sources, a country never refreshed
   first and `discovery_rank` between equals (`due_refresh`).  A failed
-  refresh goes to `place_refresh_failures`: `due_refresh` skips that country
-  for `RETRY_AFTER`, then takes it after the countries that did not fail.  The
+  refresh goes to `place_refresh_failures` (`run_refresh`): `due_refresh` skips
+  that country for `RETRY_AFTER`, then takes it after the countries that did
+  not fail.  `agency-audit discover` and the discovery phase of `agency-audit
+  run` refresh a country by every source whose latest release it does not have
+  (`refresh_country`), a failed one too.  The
   dashboard shows both tables per country (`_refreshes` in `web/app.py`), on
   `/countries` and on the page of the country.  The
   Overture refresh imports the cities of its country from its release first
@@ -399,15 +404,12 @@ the changes on a fresh branch without rewriting history on the shared one.
   contains, such as an agency on a pier, gets the nearest city within 20 km
   (`NEAREST_WITHIN`).  Every locality is
   imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` orders the audits, selects
-  the cities of the dashboard list and limits Google discovery
-  (`claim_next_city`); every query of pending discovery work (queue, pending
-  counts, `list-pending`) uses the same floor.  Tests insert cities with
+  the cities of the dashboard list and limits agent discovery
+  (`claim_next_city`, MCP `get_next_city`); every query of pending discovery
+  work (queue, pending counts) uses the same floor.  Tests insert cities with
   `tests.db_helpers.insert_city`
 - **MCP server:** Exposes 5 tools (`get_next_city`, `report_website`,
   `get_unaudited_website`, `submit_audit`, `get_stats`) for agent-driven
   operation.  Run with `uv run agency-audit-mcp`
-- **Discovery fallback:** If `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` (or
-  `GOOGLE_MAPS_API_KEY`) is not set, discovery falls back to browser-based
-  Google Maps scraping via Playwright
 - **Remediation reports:** Use the prompt at `prompts/remediation-backlog.md`
   to convert an audit report JSON into a Kanban remediation backlog

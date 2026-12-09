@@ -13,7 +13,9 @@ publishes nothing: the audit results stay in its database and its dashboard.
 
 The system runs as a single operational pipeline, one country at a time:
 
-1. **Discover** — find agency websites via the Google Maps Places API.
+1. **Discover** — refresh the places of real estate agencies, with their
+   websites, from bulk open datasets ([Overture Maps](https://overturemaps.org/)
+   Places), one country at a time.
 2. **Audit** — run each website through a 7-module audit pipeline and score it.
 3. **QC** — flag low-confidence results for review.
 4. **Re-audit** — re-run flagged or stale websites.
@@ -38,8 +40,7 @@ agency-audit application serving the dashboard.
    cp .env.example .env
    ```
 
-   Edit `.env` to set your Google Maps API key and any other values you want
-   to override. See [Configuration](#configuration) for the full list.
+   Edit `.env` to set any values you want to override. See [Configuration](#configuration) for the full list.
 
 2. Build the images and start the stack:
 
@@ -76,11 +77,10 @@ run, the PostgreSQL container with its volume, and their network. The timer of
 the daily run is in `systemd/`, because Quadlet does not generate timers. Only the dashboard is
 published, on `127.0.0.1:8000`; the database is not reachable from the host.
 
-1. Create the database password, the Google Maps API key and the Conduit API
-   token of the Phorge bot account as podman secrets:
+1. Create the database password and the Conduit API token of the Phorge bot
+   account as podman secrets:
    ```bash
    openssl rand -hex 32 | podman secret create agency-audit-db-password -
-   read -rs KEY && printf %s "$KEY" | podman secret create agency-audit-google-maps-api-key -
    read -rs KEY && printf %s "$KEY" | podman secret create agency-audit-phorge-api-token -
    ```
 
@@ -152,36 +152,14 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_PG_USER` | `agency_audit` | PostgreSQL user |
 | `AGENCY_AUDIT_PG_PASSWORD` | *(empty)* | PostgreSQL password |
 | `AGENCY_AUDIT_PG_DATABASE` | `agency_audit` | PostgreSQL database |
-| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and searched by Google discovery |
+| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and claimed for agent discovery (MCP `get_next_city`) |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
-| `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places the daily run refreshes per country, in order (JSON list) |
+| `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places the daily run and `discover` refresh per country, in order (JSON list) |
 | `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
-| `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` | *(empty)* | Google Maps API key (Places), **required** for the `discover` command |
 
-The Docker Compose stack sets the database variables automatically; you only
-need to provide `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` to enable discovery.
-
-### Google Maps API key
-
-Discovery uses the Google Maps **Places API** to find agencies, within the
-bounding box of the area of a city. To set the key up:
-
-1. In the [Google Cloud Console](https://console.cloud.google.com/), select or
-   create a project with billing enabled.
-2. Under **APIs & Services → Enabled APIs & services**, enable the
-   **Places API** for that project.
-3. Under **APIs & Services → Credentials**, create an API key (or reuse an
-   existing one).
-4. If the key has **API restrictions** set to "Restrict key", add the Places
-   API to its allowed list. (Enabling an API for the project is not enough on
-   its own — a restricted key must also list it.)
-5. Set the key as `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` in your `.env`.
-
-Restriction changes can take a few minutes to propagate. If a request returns
-`REQUEST_DENIED`, the API is either not enabled for the key's project or not in
-the key's allowed API list.
+The Docker Compose stack sets the database variables automatically.
 
 ## Usage
 
@@ -207,8 +185,8 @@ agency-audit import-cities --countries ES,BG --release 2026-11-18.0
 Every locality is imported, whatever its population (Spain: 8,653 localities,
 57 s to read on release 2026-11-18.0). The cities of at least
 `AGENCY_AUDIT_CITY_MIN_POPULATION` (25,000) inhabitants are audited first and
-make the city list of a country on the dashboard; Google discovery searches
-only these cities, and the discovery queue, the pending counts of the dashboard
+make the city list of a country on the dashboard; an agent claims only these
+cities for discovery (MCP `get_next_city`), and the discovery queue, the pending counts of the dashboard
 and `get_stats` count only these.
 
 A place gets its city by its coordinates: the locality whose polygon contains
@@ -220,15 +198,18 @@ places of the country with coordinates get their city again.
 
 ### Discover agencies
 
-Finds real estate agencies via the Google Maps Places API. Requires
-`AGENCY_AUDIT_GOOGLE_MAPS_API_KEY`.
+Refreshes the places of countries now, as the [daily run](#daily-run) does one
+country at a time: each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` refreshes a
+country from its latest release, unless the country already has that release.
+A refresh that fails changes nothing and is stored, as in the daily run, and
+the command exits with status 1.
 
 ```bash
-# Discover agencies in Bulgaria (limit to 5 cities)
-agency-audit discover --country BG --max-cities 5
+# The active countries
+agency-audit discover
 
-# Discover across multiple countries
-agency-audit discover --countries "BG,RO,GR" --max-cities 3
+# Some countries
+agency-audit discover --countries BG,RO,GR
 ```
 
 ### Audit websites
@@ -251,14 +232,15 @@ agency-audit batch-audit --urls "https://a.bg,https://b.bg" --concurrency 3
 
 ### Run the full pipeline
 
-Execute the complete **discover → audit → QC → re-audit** loop for a country:
+Execute the complete **discover → audit → QC → re-audit** loop for a country.
+Discovery is the refresh of the places of the country, as `discover` does it.
 
 ```bash
 # One country, default settings
 agency-audit run --country BG
 
-# Custom concurrency and city limit
-agency-audit run --country BG --max-cities 10 --concurrency 5
+# Custom audit concurrency
+agency-audit run --country BG --concurrency 5
 
 # Skip phases
 agency-audit run --country BG --skip-discovery --skip-qc
