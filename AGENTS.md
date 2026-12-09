@@ -255,7 +255,9 @@ agency-audit/
 - **Overture in tests:** a test never reads S3. A test that runs the tick sets
   `settings.discovery_sources`, to `[]` or to a source on a local release
   (`tests/overture_helpers.py`): with the default, the tick reads the STAC
-  catalog and downloads a whole country
+  catalog and downloads a whole country. A local release that a refresh reads
+  has the divisions theme too (`write_localities_release`), for the import of
+  the cities
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →
   `src/agency_audit/loop/`)
@@ -384,8 +386,10 @@ the changes on a fresh branch without rewriting history on the shared one.
   for `RETRY_AFTER`, then takes it after the countries that did not fail.  The
   dashboard shows both tables per country (`_refreshes` in `web/app.py`), on
   `/countries` and on the page of the country.  The
-  Overture refresh of a country without cities fails: without their bounding
-  box it would read the whole global release
+  Overture refresh imports the cities of its country from its release first
+  (`cities.ensure_cities`), when the country has none or
+  `countries.cities_release` is older; it fails for a country the release has
+  no city of: without their bounding box it would read the whole global release
 - **Cities:** A city is an Overture Maps locality with its area
   (`agency_audit.cities`, `agency-audit import-cities`): `cities.geometry` is
   the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;

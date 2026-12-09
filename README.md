@@ -312,9 +312,11 @@ amount of work:
    the websites of the most populous city first, then those without a city.
 4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
-The cities of a country must be imported first (`agency-audit import-cities`):
-they give the places their city and the refresh its bounding box. The refresh
-of a country without cities fails before it reads anything.
+The cities of a country give the places their city and the refresh its
+bounding box. The refresh imports them from its release first, when the country
+has none or they come from an older release (Serbia: 4,734 localities in 50 s;
+Spain: 8,653 in 69 s), so a country that is made active needs no other step.
+`agency-audit import-cities` does the same by hand.
 
 ```bash
 agency-audit tick

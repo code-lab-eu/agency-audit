@@ -21,6 +21,7 @@ from agency_audit.cities import (
     assign_place_cities,
     check_release,
     connect_duckdb,
+    ensure_cities,
     fetch_localities,
     import_cities,
     latest_release,
@@ -509,6 +510,44 @@ async def test_import_cities(db_conn: asyncpg.Connection, releases: str) -> None
         in_getafe,
     )
     assert tuple(city) == ("Getafe", "getafe", 185180, "Q8807")
+
+
+async def test_import_cities_stores_the_release_of_the_cities(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    await import_cities(db_conn, "ES", RELEASE, releases)
+    # The release has no locality of Belgium: nothing is imported, no release stored.
+    await import_cities(db_conn, "BE", RELEASE, releases)
+
+    rows = await db_conn.fetch(
+        "SELECT iso, cities_release FROM countries WHERE iso IN ('BE', 'ES') ORDER BY iso"
+    )
+    assert [tuple(r) for r in rows] == [("BE", None), ("ES", RELEASE)]
+
+
+async def test_ensure_cities_imports_missing_and_older_cities(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    """A read of the unreadable directory would raise: current cities are not read again."""
+    unreadable = "/nonexistent-releases"
+
+    imported = await ensure_cities(db_conn, "es", RELEASE, releases)
+
+    assert imported is not None
+    assert imported.localities == 4
+    assert await ensure_cities(db_conn, "ES", RELEASE, unreadable) is None
+    assert await ensure_cities(db_conn, "ES", "2026-10-21.0", unreadable) is None
+
+    # The cities are from an older release than the one asked for.
+    await db_conn.execute("UPDATE countries SET cities_release = '2026-10-21.0' WHERE iso = 'ES'")
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    # The cities were imported before their release was stored.
+    await db_conn.execute("UPDATE countries SET cities_release = NULL WHERE iso = 'ES'")
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    # The country lost its cities.
+    await db_conn.execute("DELETE FROM cities WHERE country = 'ES'")
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    assert await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 4
 
 
 async def test_import_cities_command(

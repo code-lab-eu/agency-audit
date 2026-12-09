@@ -25,7 +25,7 @@ from agency_audit.places import PlaceRefresh, RebuildResult
 from agency_audit.sources import OvertureSource, SourceRefresh, store_refresh
 from agency_audit.urls import NO_OVERRIDES, website_key
 from tests.db_helpers import insert_city, link_city
-from tests.overture_helpers import OverturePlace, write_places_release
+from tests.overture_helpers import OverturePlace, write_localities_release, write_places_release
 
 RELEASE = "2026-11-18.0"
 SOFIA = (23.3219, 42.6977)
@@ -77,6 +77,8 @@ def overture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncMock:
             _agency("be-a", country="BE", lng=4.35, lat=50.85),
         ],
     )
+    # The release has no city: a refresh keeps the cities of the test database.
+    write_localities_release(tmp_path, RELEASE)
     monkeypatch.setattr(settings, "discovery_sources", ["overture"])
     monkeypatch.setitem(sources.SOURCES, "overture", lambda: OvertureSource(str(tmp_path)))
     latest = AsyncMock(return_value=RELEASE)

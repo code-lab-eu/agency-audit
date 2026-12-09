@@ -27,7 +27,12 @@ from agency_audit.sources import (
 )
 from agency_audit.urls import IdentityRules
 from tests.db_helpers import insert_city
-from tests.overture_helpers import OverturePlace, write_places_release
+from tests.overture_helpers import (
+    OvertureLocality,
+    OverturePlace,
+    write_localities_release,
+    write_places_release,
+)
 
 RELEASE = "2026-11-18.0"
 NEXT = "2026-12-16.0"
@@ -92,6 +97,11 @@ def releases(tmp_path_factory: pytest.TempPathFactory) -> str:
         ],
     )
     write_places_release(root, NEXT, [_bg("kept"), _bg("new", lng=24.0, lat=42.0)])
+    # The cities of the releases: Madrid in the first one, none in the next.
+    write_localities_release(
+        root, RELEASE, [OvertureLocality("div-madrid", "Madrid", -3.70, 40.42, half=0.1)]
+    )
+    write_localities_release(root, NEXT)
     return str(root)
 
 
@@ -356,16 +366,39 @@ async def test_failed_overture_refresh_changes_nothing(
     assert [tuple(r) for r in rows] == [("BG", RELEASE)]
 
 
-async def test_overture_refresh_of_a_country_without_cities_reads_nothing(
-    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+async def test_overture_refresh_imports_the_cities_of_the_country_first(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    """Spain has no cities: the refresh imports them from its release, then reads the places."""
+    assert not await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'")
+
+    refresh = await OvertureSource(releases).refresh(db_conn, "ES", RELEASE)
+
+    cities = await db_conn.fetch("SELECT id, label FROM cities WHERE country = 'ES'")
+    assert [c["label"] for c in cities] == ["Madrid"]
+    assert (
+        await db_conn.fetchval("SELECT cities_release FROM countries WHERE iso = 'ES'") == RELEASE
+    )
+    # The places in the bounding box of Madrid, each in Madrid.
+    assert refresh.found == 6
+    assert (
+        await db_conn.fetchval(
+            "SELECT count(*) FROM places WHERE country = 'ES' AND city_id = $1", cities[0]["id"]
+        )
+        == 6
+    )
+
+
+async def test_overture_refresh_of_a_country_without_cities_in_the_release_reads_nothing(
+    db_conn: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def _read(*args: object) -> None:
         raise AssertionError("read without a bbox")
 
     monkeypatch.setattr(sources, "fetch_overture_places", _read)
 
-    with pytest.raises(ValueError, match="PT has no cities: import them first"):
-        await OvertureSource().refresh(db_conn, "pt", RELEASE)
+    with pytest.raises(ValueError, match=f"PT has no cities in Overture release {RELEASE}"):
+        await OvertureSource(releases).refresh(db_conn, "pt", RELEASE)
 
     assert not await db_conn.fetchval("SELECT count(*) FROM place_refreshes")
 

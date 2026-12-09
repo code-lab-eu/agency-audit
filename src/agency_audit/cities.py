@@ -533,11 +533,17 @@ async def import_cities(
     """Import the localities of *country* from an Overture release as its cities.
 
     The places of the country then get their city by their coordinates
-    (:func:`assign_place_cities`).
+    (:func:`assign_place_cities`), and *release* is stored as the release of
+    the cities of the country (``countries.cities_release``), unless the
+    release has no locality of it.
     """
     country = country.upper()
     localities = await asyncio.to_thread(fetch_localities, country, release, releases)
     stored = await store_localities(conn, country, localities)
+    if localities:
+        await conn.execute(
+            "UPDATE countries SET cities_release = $2 WHERE iso = $1", country, release
+        )
     located = await assign_place_cities(conn, country)
     logger.info(
         "Imported %d localities of %s from Overture %s: %d created, %d updated, %d deleted; "
@@ -551,3 +557,27 @@ async def import_cities(
         located,
     )
     return CityImport(country, release, len(localities), stored, located)
+
+
+async def ensure_cities(
+    conn: asyncpg.Connection, country: str, release: str, releases: str | None = None
+) -> CityImport | None:
+    """Import the cities of *country* from *release* unless it has them from it or a later one.
+
+    A country without cities is imported, and one whose cities have no stored
+    release: they were imported before the release was stored.
+
+    Returns:
+        The import, or ``None`` when the cities were current.
+    """
+    country = country.upper()
+    row = await conn.fetchrow(
+        "SELECT cities_release,"
+        " EXISTS (SELECT 1 FROM cities WHERE country = countries.iso) AS has_cities"
+        " FROM countries WHERE iso = $1",
+        country,
+    )
+    current = row is not None and row["cities_release"] is not None
+    if current and row["has_cities"] and row["cities_release"] >= release:
+        return None
+    return await import_cities(conn, country, release, releases)

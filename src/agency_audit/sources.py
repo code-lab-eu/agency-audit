@@ -17,8 +17,9 @@ not fail, so it holds up no other country.
 The Overture Maps Places source (:class:`OvertureSource`) reads a country with
 DuckDB, pushed down to the Parquet files on S3: the places in the bounding box
 of the cities of the country with that country in their first address, in the
-real-estate categories, and not permanently closed.  The cities must be
-imported first: a country without them is not read.
+real-estate categories, and not permanently closed.  The refresh imports the
+cities of the country from the release first, when it has none or they are
+from an older release: a country without cities is not read.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from typing import Any, Protocol
 import asyncpg
 
 from agency_audit import cities
-from agency_audit.cities import OVERTURE_RELEASES, check_release, connect_duckdb
+from agency_audit.cities import OVERTURE_RELEASES, check_release, connect_duckdb, ensure_cities
 from agency_audit.config import settings
 from agency_audit.places import Place, PlaceRefresh, refresh_places
 from agency_audit.urls import IdentityRules, is_excluded, load_identity_rules
@@ -310,15 +311,20 @@ class OvertureSource:
     async def refresh(self, conn: asyncpg.Connection, country: str, release: str) -> SourceRefresh:
         """Make the Overture places of *country* in *release* its ``overture`` places.
 
+        The cities of the country are imported from *release* first when it has
+        none or they are from an older release
+        (:func:`agency_audit.cities.ensure_cities`): they give the read its
+        bounding box and the places their city.  The import is not undone when
+        the refresh of the places fails after it.
+
         Raises:
-            ValueError: *country* has no cities, so no bounding box to read.
+            ValueError: *release* has no city of *country*, so no bounding box to read.
         """
         country = country.upper()
+        await ensure_cities(conn, country, release, self.releases)
         bbox = await country_bbox(conn, country)
         if bbox is None:
-            raise ValueError(
-                f"{country} has no cities: import them first with agency-audit import-cities"
-            )
+            raise ValueError(f"{country} has no cities in Overture release {release}")
         rules = await load_identity_rules(conn)
         places = await asyncio.to_thread(
             fetch_overture_places, country, release, bbox, rules, self.releases

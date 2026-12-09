@@ -1,12 +1,16 @@
-"""A local Overture Maps Places release for tests.
+"""A local Overture Maps release for tests.
 
 :func:`write_places_release` lays out ``{release}/theme=places/type=place/*.parquet``
 as the S3 bucket is, with the columns that :mod:`agency_audit.sources` reads,
-written by DuckDB.
+written by DuckDB.  :func:`write_localities_release` does the same for the
+divisions theme that :mod:`agency_audit.cities` reads: a refresh imports the
+cities of its country from the release first, so a release that a refresh
+reads needs that theme too, if only without rows.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +34,77 @@ class OverturePlace:
     locality: str | None = None
     postcode: str | None = None
     confidence: float | None = 0.9
+
+
+@dataclass(frozen=True)
+class OvertureLocality:
+    """A locality of the Overture divisions theme: a square area around a point."""
+
+    id: str
+    name: str
+    lng: float
+    lat: float
+    country: str = "ES"
+    half: float = 0.05
+    population: int | None = None
+
+
+def write_localities_release(
+    root: Path, release: str, localities: Sequence[OvertureLocality] = ()
+) -> Path:
+    """Write *localities* as the divisions theme of *release* under *root*; return *root*.
+
+    The theme also holds a locality of the country ``XX``, which no test has:
+    DuckDB writes the geometry type of a Parquet file only when it has a row.
+    Without *localities* the release has no city of any country of the tests,
+    so an import of cities from it changes nothing.
+    """
+    localities = [*localities, OvertureLocality("div-nowhere", "Nowhere", 0.0, 0.0, country="XX")]
+    divisions = root / release / "theme=divisions"
+    (divisions / "type=division_area").mkdir(parents=True, exist_ok=True)
+    (divisions / "type=division").mkdir(parents=True, exist_ok=True)
+    con = connect_duckdb()
+    try:
+        con.execute(
+            "CREATE TABLE locality (id VARCHAR, name VARCHAR, country VARCHAR,"
+            " population INTEGER, wkt VARCHAR)"
+        )
+        rows = [
+            (
+                loc.id,
+                loc.name,
+                loc.country,
+                loc.population,
+                f"POLYGON(({loc.lng - loc.half} {loc.lat - loc.half},"
+                f" {loc.lng + loc.half} {loc.lat - loc.half},"
+                f" {loc.lng + loc.half} {loc.lat + loc.half},"
+                f" {loc.lng - loc.half} {loc.lat + loc.half},"
+                f" {loc.lng - loc.half} {loc.lat - loc.half}))",
+            )
+            for loc in localities
+        ]
+        con.executemany("INSERT INTO locality VALUES (?, ?, ?, ?, ?)", rows)
+        con.execute(
+            f"""
+            COPY (SELECT 'area-' || id AS id, id AS division_id, {{'primary': name}} AS names,
+                         country, 'locality' AS subtype, true AS is_land,
+                         ST_GeomFromText(wkt) AS geometry
+                  FROM locality)
+            TO '{divisions}/type=division_area/part-0.parquet'
+            """
+        )
+        con.execute(
+            f"""
+            COPY (SELECT id, {{'primary': name}} AS names, country, 'locality' AS subtype,
+                         population, NULL::VARCHAR AS wikidata, 'city' AS class,
+                         ST_GeomFromText('POINT(0 0)') AS geometry
+                  FROM locality)
+            TO '{divisions}/type=division/part-0.parquet'
+            """
+        )
+    finally:
+        con.close()
+    return root
 
 
 def write_places_release(root: Path, release: str, places: list[OverturePlace]) -> Path:

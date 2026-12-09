@@ -35,6 +35,11 @@ CREATE TABLE place_refresh_failures (
     PRIMARY KEY (source, country)
 );
 
+-- The Overture release the cities of a country were imported from: the refresh
+-- of a country imports its cities first when it has none or they are older
+-- (agency_audit.cities.ensure_cities).  NULL for cities imported before.
+ALTER TABLE countries ADD COLUMN cities_release TEXT;
+
 ALTER TABLE places ADD COLUMN country TEXT;
 
 UPDATE places p SET country = c.country
