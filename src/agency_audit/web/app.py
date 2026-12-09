@@ -191,7 +191,19 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             settings.city_min_population,
         )
         refreshes = await _refreshes(conn)
-    return [{**dict(r), "refreshes": refreshes.get(r["iso"], [])} for r in rows]
+    countries = []
+    for row in rows:
+        of_country = refreshes.get(row["iso"], [])
+        refreshed = [r["refreshed_at"] for r in of_country if r["refreshed_at"] is not None]
+        countries.append(
+            {
+                **dict(row),
+                # The latest refresh by any source, and whether an attempt failed since.
+                "refreshed_at": max(refreshed, default=None),
+                "refresh_failed": any(r["failed_at"] is not None for r in of_country),
+            }
+        )
+    return countries
 
 
 async def _refreshes(

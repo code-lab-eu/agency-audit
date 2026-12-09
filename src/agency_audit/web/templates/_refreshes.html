@@ -1,25 +1,14 @@
-{# The refresh state of a country: the last refresh of each discovery source and the attempt
-   that failed since.  With `compact`, one short line each for a table cell, the error cut;
-   without, whole sentences. #}
+{# The refresh state of a country: the last refresh of each discovery source, and the
+   attempt that failed since, with its error. #}
 {% for r in refreshes %}
 {% if r.refreshed_at %}
-<div class="small">
-    {% if compact %}
-    {{ r.refreshed_at.strftime('%Y-%m-%d') }}, {{ r.source | source_name }} {{ r.release }}
-    {% else %}
+<p class="small text-muted mb-2">
     Places last refreshed on {{ r.refreshed_at.strftime('%Y-%m-%d') }} from {{ r.source | source_name }} release {{ r.release }}.
-    {% endif %}
-</div>
+</p>
 {% endif %}
 {% if r.failed_at %}
-<div class="small text-warning"{% if compact %} title="{{ r.error }}"{% endif %}>
-    {% if compact %}
-    Failed {{ r.failed_at.strftime('%Y-%m-%d') }}, {{ r.source | source_name }} {{ r.failed_release }}: {{ r.error | truncate(80, true) }}
-    {% else %}
+<div class="alert alert-danger" role="alert">
     The refresh from {{ r.source | source_name }} release {{ r.failed_release }} failed on {{ r.failed_at.strftime('%Y-%m-%d') }}: {{ r.error }}
-    {% endif %}
 </div>
 {% endif %}
-{% else %}
-<span class="text-muted">Not refreshed yet</span>
 {% endfor %}

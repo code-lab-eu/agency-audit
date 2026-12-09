@@ -274,18 +274,20 @@ async def test_countries_show_the_refresh_of_each_source(
         be = client.get("/country/BE").text
 
     date = r"\d{4}-\d{2}-\d{2}"
+    cells = {
+        iso: " ".join(re.sub(r"<[^>]+>", " ", cell).split())
+        for iso, cell in re.findall(
+            r'href="/country/(\w+)".*?<td class="text-nowrap">(.*?)</td>', countries, re.DOTALL
+        )
+    }
     assert "<th>Places refreshed</th>" in countries
-    assert re.search(rf"{date}, Overture Maps 2026-11-18\.0\s", countries)
-    assert re.search(rf"{date}, Overture Maps 2026-10-21\.0\s", countries)
-    assert re.search(
-        rf"Failed {date}, Overture Maps 2026-11-18\.0: RS has no cities: import", countries
-    )
-    assert "Not refreshed yet" in countries
-    # A long error is cut in the table and whole on the page of the country.
-    assert long_error not in re.sub(r'title="[^"]*"', "", countries)
-    assert re.search(
-        rf"Failed {date}, Overture Maps 2026-11-18\.0: IO Error: x+\.\.\.\s", countries
-    )
+    # The table has the date and a badge; the error is on the page of the country.
+    assert re.fullmatch(date, cells["ES"])
+    assert re.fullmatch(rf"{date} Refresh failed", cells["BG"])
+    assert cells["RS"] == "— Refresh failed"
+    assert cells["BE"] == "—"
+    assert "has no cities" not in countries
+    assert "IO Error" not in countries
     assert re.search(
         rf"Places last refreshed on {date} from Overture Maps release 2026-10-21\.0\.", bg
     )

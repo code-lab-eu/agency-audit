@@ -232,7 +232,7 @@
                                 {% if p.city_label %}<small class="text-muted">({{ p.city_label }})</small>{% endif %}
                                 {% if p.address %}<br><small>{{ p.address }}</small>{% endif %}
                                 {% if p.phone %}<br><small>{{ p.phone }}</small>{% endif %}
-                                {% if p.not_found %}<br><small class="text-warning">Not in the latest {{ p.source | source_name }} data. Last seen on {{ p.last_seen.strftime('%Y-%m-%d') }}.</small>{% endif %}
+                                {% if p.not_found %}<br><small class="text-muted">Not in the latest {{ p.source | source_name }} data. Last seen on {{ p.last_seen.strftime('%Y-%m-%d') }}.</small>{% endif %}
                             </td>
                             <td>
                                 <small>{{ p.source }}</small>

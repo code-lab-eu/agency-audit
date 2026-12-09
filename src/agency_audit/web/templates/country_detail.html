@@ -6,9 +6,7 @@
     <a href="/countries" class="btn btn-outline-secondary btn-sm me-3">← Back</a>
     <h2 class="mb-0">🌍 {{ data.country.label }} <small class="text-muted">({{ data.country.iso }})</small></h2>
 </div>
-{% if data.refreshes %}
-<div class="mb-3">{% with refreshes = data.refreshes, compact = false %}{% include "_refreshes.html" %}{% endwith %}</div>
-{% endif %}
+{% with refreshes = data.refreshes %}{% include "_refreshes.html" %}{% endwith %}
 
 <div class="row">
     <div class="col-md-7">
