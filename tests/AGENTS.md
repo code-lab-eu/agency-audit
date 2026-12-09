@@ -28,6 +28,9 @@ Rules for writing and running the tests in this directory.
   has the divisions theme too (`write_localities_release`), for the import of
   the cities
 - **Cities:** insert cities with `tests.db_helpers.insert_city`
+- **Wikidata in tests:** a test never reads Wikidata. Tests serve it with
+  `FakeWikidata` (`tests/test_cities.py`); a release of
+  `write_localities_release` without Wikidata ids makes no Wikidata request
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →
   `src/agency_audit/loop/`)

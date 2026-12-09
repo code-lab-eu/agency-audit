@@ -120,11 +120,18 @@ def import_cities_cmd(
 ):
     """Import the localities of Overture Maps divisions as the cities of each country.
 
-    Each country takes every locality with an area, with its population and
-    Wikidata id; its places then get their city by their coordinates, and the
-    websites are rebuilt, since a website key can depend on the country.
+    Each country takes every locality with an area, with its Wikidata id and its
+    population, from Wikidata where Wikidata has one, else from Overture; its
+    places then get their city by their coordinates, and the websites are
+    rebuilt, since a website key can depend on the country.  A country whose
+    Wikidata read fails keeps its cities, and the command exits with 1.
     """
-    from agency_audit.cities import check_release, import_cities, latest_release
+    from agency_audit.cities import (
+        WikidataError,
+        check_release,
+        import_cities,
+        latest_release,
+    )
     from agency_audit.places import rebuild_websites
 
     async def _run():
@@ -151,9 +158,17 @@ def import_cities_cmd(
             table.add_column("Created", justify="right")
             table.add_column("Deleted", justify="right")
             table.add_column("Places located", justify="right")
+            failed = []
             for code in codes:
                 console.print(f"[cyan]Importing the localities of {code}...[/]")
-                result = await import_cities(conn, code, chosen)
+                try:
+                    result = await import_cities(conn, code, chosen)
+                except WikidataError as exc:
+                    console.print(
+                        f"{code}: {exc}; its cities are left as they are", style="red", markup=False
+                    )
+                    failed.append(code)
+                    continue
                 large = await conn.fetchval(
                     "SELECT count(*) FROM cities WHERE country = $1 AND population >= $2",
                     code,
@@ -171,6 +186,8 @@ def import_cities_cmd(
             console.print(table)
         finally:
             await conn.close()
+        if failed:
+            raise typer.Exit(1)
 
     asyncio.run(_run())
 

@@ -2,13 +2,16 @@
 
 The Overture reads run against a local release directory laid out as the S3
 bucket is (``{release}/theme=divisions/type=…/*.parquet``), written by DuckDB;
-the database tests use the real database.
+the Wikidata Query Service is served by :class:`FakeWikidata` over
+``httpx.MockTransport``; the database tests use the real database.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import asyncpg
 import httpx
@@ -16,14 +19,19 @@ import pytest
 from typer.testing import CliRunner
 
 from agency_audit.cities import (
+    WIKIDATA_SPARQL_URL,
+    WIKIDATA_USER_AGENT,
     Locality,
     StoredCities,
+    WikidataError,
     assign_place_cities,
     check_release,
     connect_duckdb,
     ensure_cities,
     fetch_localities,
+    fetch_populations,
     import_cities,
+    latest_populations,
     latest_release,
     locate,
     store_localities,
@@ -32,8 +40,82 @@ from agency_audit.cities import (
 from agency_audit.cli import app
 from agency_audit.config import settings
 from tests.db_helpers import insert_city, square_wkb
+from tests.overture_helpers import OvertureLocality, write_localities_release
 
 RELEASE = "2026-11-18.0"
+
+NEXT_RELEASE = "2026-12-16.0"
+
+
+# ---------------------------------------------------------------------------
+# The Wikidata Query Service
+# ---------------------------------------------------------------------------
+
+Statement = tuple[int | str, str | None, str]
+"""A ``P1082`` statement: value, ``P585`` date (``None`` for none) and rank."""
+
+
+def statement(value: int | str, date: str | None = None, rank: str = "Normal") -> Statement:
+    return (value, date, rank)
+
+
+class FakeWikidata:
+    """The Wikidata Query Service, served over ``httpx.MockTransport``.
+
+    Answers a query of :func:`agency_audit.cities.population_query` with the
+    statements of the ids it names, as the SPARQL JSON results format has them;
+    with a *status* other than 200 every query fails with it.
+    """
+
+    def __init__(
+        self, statements: dict[str, list[Statement]] | None = None, status: int = 200
+    ) -> None:
+        self.statements = statements or {}
+        self.status = status
+        self.requests: list[httpx.Request] = []
+
+    def ids(self, request: httpx.Request) -> list[str]:
+        query = parse_qs(request.content.decode())["query"][0]
+        return re.findall(r"wd:(Q\d+)", query)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.status != 200:
+            return httpx.Response(self.status, text="Service Unavailable")
+        bindings = []
+        for wikidata_id in self.ids(request):
+            for value, date, rank in self.statements.get(wikidata_id, []):
+                binding = {
+                    "item": {
+                        "type": "uri",
+                        "value": f"http://www.wikidata.org/entity/{wikidata_id}",
+                    },
+                    "population": {
+                        "datatype": "http://www.w3.org/2001/XMLSchema#decimal",
+                        "type": "literal",
+                        "value": str(value),
+                    }
+                    if isinstance(value, int)
+                    else {"type": "bnode", "value": value},
+                    "rank": {"type": "uri", "value": f"http://wikiba.se/ontology#{rank}Rank"},
+                }
+                if date is not None:
+                    binding["date"] = {
+                        "datatype": "http://www.w3.org/2001/XMLSchema#dateTime",
+                        "type": "literal",
+                        "value": f"{date}T00:00:00Z",
+                    }
+                bindings.append(binding)
+        return httpx.Response(
+            200,
+            json={
+                "head": {"vars": ["item", "population", "date", "rank"]},
+                "results": {"bindings": bindings},
+            },
+        )
+
+    def client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
 
 
 def test_connect_duckdb_limits_memory_and_threads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -499,7 +581,8 @@ async def test_import_cities(db_conn: asyncpg.Connection, releases: str) -> None
     """The localities become the cities of the country, and the places get their city."""
     in_getafe = await _place(db_conn, "getafe-agency", -3.725, 40.305)
 
-    result = await import_cities(db_conn, "ES", RELEASE, releases)
+    async with FakeWikidata().client() as client:
+        result = await import_cities(db_conn, "ES", RELEASE, releases, client)
 
     assert result.localities == 4
     assert result.stored == StoredCities(created=4)
@@ -515,9 +598,10 @@ async def test_import_cities(db_conn: asyncpg.Connection, releases: str) -> None
 async def test_import_cities_stores_the_release_of_the_cities(
     db_conn: asyncpg.Connection, releases: str
 ) -> None:
-    await import_cities(db_conn, "ES", RELEASE, releases)
-    # The release has no locality of Belgium: nothing is imported, no release stored.
-    await import_cities(db_conn, "BE", RELEASE, releases)
+    async with FakeWikidata().client() as client:
+        await import_cities(db_conn, "ES", RELEASE, releases, client)
+        # The release has no locality of Belgium: nothing is imported, no release stored.
+        await import_cities(db_conn, "BE", RELEASE, releases, client)
 
     rows = await db_conn.fetch(
         "SELECT iso, cities_release FROM countries WHERE iso IN ('BE', 'ES') ORDER BY iso"
@@ -530,24 +614,28 @@ async def test_ensure_cities_imports_missing_and_older_cities(
 ) -> None:
     """A read of the unreadable directory would raise: current cities are not read again."""
     unreadable = "/nonexistent-releases"
+    wikidata = FakeWikidata()
+    client = wikidata.client()
 
-    imported = await ensure_cities(db_conn, "es", RELEASE, releases)
+    imported = await ensure_cities(db_conn, "es", RELEASE, releases, client)
 
     assert imported is not None
     assert imported.localities == 4
-    assert await ensure_cities(db_conn, "ES", RELEASE, unreadable) is None
-    assert await ensure_cities(db_conn, "ES", "2026-10-21.0", unreadable) is None
+    assert await ensure_cities(db_conn, "ES", RELEASE, unreadable, client) is None
+    assert await ensure_cities(db_conn, "ES", "2026-10-21.0", unreadable, client) is None
+    assert len(wikidata.requests) == 1
 
     # The cities are from an older release than the one asked for.
     await db_conn.execute("UPDATE countries SET cities_release = '2026-10-21.0' WHERE iso = 'ES'")
-    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases, client) is not None
     # The cities were imported before their release was stored.
     await db_conn.execute("UPDATE countries SET cities_release = NULL WHERE iso = 'ES'")
-    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases, client) is not None
     # The country lost its cities.
     await db_conn.execute("DELETE FROM cities WHERE country = 'ES'")
-    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases, client) is not None
     assert await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 4
+    await client.aclose()
 
 
 async def test_import_cities_command(
@@ -555,6 +643,7 @@ async def test_import_cities_command(
 ) -> None:
     """``import-cities`` imports the localities of each country it is given."""
     monkeypatch.setattr("agency_audit.cities.OVERTURE_RELEASES", releases)
+    monkeypatch.setattr("agency_audit.cities.wikidata_client", FakeWikidata().client)
 
     result = await asyncio.to_thread(
         CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", RELEASE]
@@ -577,3 +666,238 @@ async def test_import_cities_command_refuses_a_malformed_release(
     assert 'Not an Overture release name (YYYY-MM-DD.N): "x\'y"' in result.output
     assert "Traceback" not in result.output
     assert await fresh_db.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
+
+
+async def test_import_cities_command_keeps_the_cities_of_a_country_without_wikidata(
+    fresh_db: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed Wikidata read fails the import of that country; the command exits with 1."""
+    monkeypatch.setattr("agency_audit.cities.OVERTURE_RELEASES", releases)
+    monkeypatch.setattr("agency_audit.cities.wikidata_client", FakeWikidata(status=503).client)
+
+    result = await asyncio.to_thread(
+        CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", RELEASE]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Wikidata populations could not be read" in result.output
+    assert "ES:" in result.output
+    assert await fresh_db.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
+
+
+# ---------------------------------------------------------------------------
+# Populations from Wikidata
+# ---------------------------------------------------------------------------
+
+
+def _binding(
+    item: str, value: str | None, date: str | None = None, rank: str = "Normal"
+) -> dict[str, dict[str, str]]:
+    binding = {
+        "item": {"type": "uri", "value": f"http://www.wikidata.org/entity/{item}"},
+        "rank": {"type": "uri", "value": f"http://wikiba.se/ontology#{rank}Rank"},
+    }
+    if value is not None:
+        binding["population"] = {"type": "literal", "value": value}
+    else:
+        binding["population"] = {"type": "bnode", "value": "t1"}
+    if date is not None:
+        binding["date"] = {"type": "literal", "value": f"{date}T00:00:00Z"}
+    return binding
+
+
+class TestLatestPopulations:
+    def test_statement_with_the_latest_point_in_time_counts(self) -> None:
+        bindings = [
+            _binding("Q1", "64495", "2024-01-01"),
+            _binding("Q1", "70000", "2011-01-01"),
+            _binding("Q2", "100", "2001-03-01"),
+        ]
+
+        assert latest_populations(bindings) == {"Q1": 64495, "Q2": 100}
+
+    def test_deprecated_statement_is_skipped(self) -> None:
+        bindings = [
+            _binding("Q1", "64495", "2024-01-01"),
+            _binding("Q1", "99999", "2025-01-01", rank="Deprecated"),
+            _binding("Q2", "5", "2025-01-01", rank="Deprecated"),
+        ]
+
+        assert latest_populations(bindings) == {"Q1": 64495}
+
+    def test_undated_statement_comes_before_a_dated_one(self) -> None:
+        bindings = [
+            _binding("Q1", "500"),
+            _binding("Q1", "400", "1990-01-01"),
+            _binding("Q2", "300"),
+        ]
+
+        assert latest_populations(bindings) == {"Q1": 400, "Q2": 300}
+
+    def test_preferred_statement_comes_first_of_the_same_date(self) -> None:
+        bindings = [
+            _binding("Q1", "500", "2024-01-01", rank="Preferred"),
+            _binding("Q1", "600", "2024-01-01"),
+        ]
+
+        assert latest_populations(bindings) == {"Q1": 500}
+
+    def test_statement_without_a_value_is_skipped(self) -> None:
+        bindings = [
+            _binding("Q1", None, "2025-01-01"),
+            _binding("Q1", "1200.0", "2020-01-01"),
+            _binding("Q2", "not a number", "2020-01-01"),
+            _binding("Q3", "-5", "2020-01-01"),
+            _binding("Q4", "3000000000", "2020-01-01"),
+        ]
+
+        assert latest_populations(bindings) == {"Q1": 1200}
+
+
+class TestFetchPopulations:
+    async def test_posts_the_query_with_the_user_agent(self) -> None:
+        wikidata = FakeWikidata({"Q211037": [statement(64495, "2024-01-01")]})
+
+        async with wikidata.client() as client:
+            populations = await fetch_populations(["Q211037", "Q1"], client)
+
+        assert populations == {"Q211037": 64495}
+        [request] = wikidata.requests
+        assert request.method == "POST"
+        assert str(request.url) == WIKIDATA_SPARQL_URL
+        assert request.headers["User-Agent"] == WIKIDATA_USER_AGENT
+        assert WIKIDATA_USER_AGENT == "agency-audit (https://github.com/code-lab-eu/agency-audit)"
+        assert request.headers["Accept"] == "application/sparql-results+json"
+        assert sorted(wikidata.ids(request)) == ["Q1", "Q211037"]
+
+    async def test_reads_the_ids_in_batches(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("agency_audit.cities.WIKIDATA_BATCH", 2)
+        wikidata = FakeWikidata({f"Q{n}": [statement(n * 1000, "2024-01-01")] for n in (1, 2, 3)})
+
+        async with wikidata.client() as client:
+            populations = await fetch_populations(["Q3", "Q1", "Q2", "Q1"], client)
+
+        assert populations == {"Q1": 1000, "Q2": 2000, "Q3": 3000}
+        assert [wikidata.ids(r) for r in wikidata.requests] == [["Q1", "Q2"], ["Q3"]]
+
+    async def test_no_id_makes_no_request(self) -> None:
+        wikidata = FakeWikidata()
+
+        async with wikidata.client() as client:
+            assert await fetch_populations([], client) == {}
+            # An id of another form never reaches the query.
+            assert await fetch_populations(["Q1 } ?x ?y ?z {", "P1082", "q5"], client) == {}
+
+        assert wikidata.requests == []
+
+    async def test_failed_read_raises(self) -> None:
+        async with FakeWikidata(status=429).client() as client:
+            with pytest.raises(WikidataError, match="429"):
+                await fetch_populations(["Q1"], client)
+
+    async def test_response_other_than_a_sparql_result_raises(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="<html>Query timeout</html>")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(WikidataError):
+                await fetch_populations(["Q1"], client)
+
+
+async def _cities(conn: asyncpg.Connection, country: str) -> list[tuple[object, ...]]:
+    rows = await conn.fetch(
+        "SELECT division_id, label, population, wikidata FROM cities WHERE country = $1"
+        " ORDER BY division_id",
+        country,
+    )
+    return [tuple(r) for r in rows]
+
+
+async def test_import_cities_takes_the_latest_wikidata_population(
+    db_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """Roeselare has no population in Overture: OpenStreetMap has no tag for it."""
+    releases = write_localities_release(
+        tmp_path,
+        RELEASE,
+        [OvertureLocality("div-roeselare", "Roeselare", 3.12, 50.94, "BE", wikidata="Q211037")],
+    )
+    wikidata = FakeWikidata(
+        {"Q211037": [statement(64495, "2024-01-01"), statement(61000, "2011-01-01")]}
+    )
+
+    async with wikidata.client() as client:
+        result = await import_cities(db_conn, "BE", RELEASE, str(releases), client)
+
+    assert await _cities(db_conn, "BE") == [("div-roeselare", "Roeselare", 64495, "Q211037")]
+    assert (result.wikidata_populations, result.overture_populations) == (1, 0)
+
+
+async def test_import_cities_prefers_wikidata_to_overture(
+    db_conn: asyncpg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Wikidata population replaces Overture's; without one, Overture's stays."""
+    releases = write_localities_release(
+        tmp_path,
+        RELEASE,
+        [
+            OvertureLocality(
+                "div-brugge", "Brugge", 3.22, 51.21, "BE", population=117639, wikidata="Q12994"
+            ),
+            OvertureLocality(
+                "div-deinze", "Deinze", 3.53, 50.98, "BE", population=43000, wikidata="Q379484"
+            ),
+            OvertureLocality("div-tielt", "Tielt", 3.33, 51.0, "BE", population=20000),
+            OvertureLocality("div-hamlet", "Hamlet", 3.7, 51.1, "BE", wikidata="Q99"),
+        ],
+    )
+    wikidata = FakeWikidata({"Q12994": [statement(119485, "2024-01-01")]})
+
+    with caplog.at_level("INFO", logger="agency_audit.cities"):
+        async with wikidata.client() as client:
+            result = await import_cities(db_conn, "BE", RELEASE, str(releases), client)
+
+    assert await _cities(db_conn, "BE") == [
+        ("div-brugge", "Brugge", 119485, "Q12994"),
+        ("div-deinze", "Deinze", 43000, "Q379484"),
+        ("div-hamlet", "Hamlet", None, "Q99"),
+        ("div-tielt", "Tielt", 20000, None),
+    ]
+    assert (result.wikidata_populations, result.overture_populations) == (1, 2)
+    assert "populations: 1 from Wikidata, 2 from Overture" in caplog.text
+
+
+async def test_failed_wikidata_read_leaves_the_cities_unchanged(
+    db_conn: asyncpg.Connection, tmp_path: Path
+) -> None:
+    write_localities_release(
+        tmp_path,
+        RELEASE,
+        [
+            OvertureLocality(
+                "div-brugge", "Brugge", 3.22, 51.21, "BE", population=117639, wikidata="Q12994"
+            )
+        ],
+    )
+    write_localities_release(
+        tmp_path,
+        NEXT_RELEASE,
+        [
+            OvertureLocality(
+                "div-brugge", "Brugge", 3.22, 51.21, "BE", population=118000, wikidata="Q12994"
+            ),
+            OvertureLocality("div-roeselare", "Roeselare", 3.12, 50.94, "BE", wikidata="Q211037"),
+        ],
+    )
+    async with FakeWikidata({"Q12994": [statement(119485, "2024-01-01")]}).client() as client:
+        await import_cities(db_conn, "BE", RELEASE, str(tmp_path), client)
+    before = await _cities(db_conn, "BE")
+
+    async with FakeWikidata(status=503).client() as client:
+        with pytest.raises(WikidataError):
+            await ensure_cities(db_conn, "BE", NEXT_RELEASE, str(tmp_path), client)
+
+    assert await _cities(db_conn, "BE") == before == [("div-brugge", "Brugge", 119485, "Q12994")]
+    assert await db_conn.fetchval("SELECT cities_release FROM countries WHERE iso = 'BE'") == (
+        RELEASE
+    )

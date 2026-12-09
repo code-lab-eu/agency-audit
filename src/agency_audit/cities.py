@@ -2,9 +2,17 @@
 
 A city is an Overture locality: a division of subtype ``locality`` that has an
 area (``division_area``), with the population and Wikidata id of the division,
-all from OpenStreetMap.  :func:`import_cities` reads every locality of a
+both from OpenStreetMap.  :func:`import_cities` reads every locality of a
 country from an Overture release on S3 with DuckDB, replaces the cities of the
 country with them, and gives the places of the country their city again.
+
+The population of a city comes from Wikidata where Wikidata has one, else from
+Overture (:func:`fetch_populations`): OpenStreetMap has no ``population`` tag
+for many towns (Belgium, release 2026-11-18.0: 147 of 347 towns, Roeselare with
+64,495 inhabitants among them), and the tags it has can be old.  Of the
+``P1082`` (population) statements of a Wikidata item, the one with the latest
+``P585`` (point in time) counts.  A failed Wikidata read fails the import of
+the country and changes none of its cities.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it (:func:`assign_place_cities`).  Localities overlap: Overture files some
@@ -30,8 +38,9 @@ import asyncio
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 
 import asyncpg
 import duckdb
@@ -60,6 +69,39 @@ SAME_DISTANCE = 100
 
 METRIC_CRS = "EPSG:3035"
 """ETRS89-extended / LAEA Europe: coordinates in metres, for the distance to an area."""
+
+WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
+"""The Wikidata Query Service."""
+
+WIKIDATA_USER_AGENT = "agency-audit (https://github.com/code-lab-eu/agency-audit)"
+"""The User-Agent of the Wikidata reads, by the Wikimedia User-Agent policy."""
+
+WIKIDATA_HEADERS = {
+    "User-Agent": WIKIDATA_USER_AGENT,
+    "Accept": "application/sparql-results+json",
+}
+
+WIKIDATA_BATCH = 4000
+"""Wikidata ids per query.
+
+One query for the 8,455 ids of Spain took 11.8 s and returned 15.6 MB
+(measured on 2026-12-04); the service stops a query after 60 s, so a country
+with several times as many localities, such as France, is read in batches.
+"""
+
+WIKIDATA_ID = re.compile(r"Q[1-9]\d*")
+"""The form of a Wikidata item id, e.g. ``Q211037``."""
+
+MAX_POPULATION = 2**31 - 1
+"""The largest value of ``cities.population``, a PostgreSQL ``INTEGER``."""
+
+DEPRECATED_RANK = "http://wikiba.se/ontology#DeprecatedRank"
+PREFERRED_RANK = "http://wikiba.se/ontology#PreferredRank"
+ENTITY_PREFIX = "http://www.wikidata.org/entity/"
+
+
+class WikidataError(Exception):
+    """The Wikidata Query Service could not be read, or returned an unexpected response."""
 
 
 @dataclass(frozen=True)
@@ -102,6 +144,10 @@ class CityImport:
     localities: int
     stored: StoredCities
     places_located: int
+    wikidata_populations: int = 0
+    """Localities whose population came from Wikidata."""
+    overture_populations: int = 0
+    """Localities whose population came from Overture, Wikidata having none."""
 
 
 def connect_duckdb() -> duckdb.DuckDBPyConnection:
@@ -214,6 +260,88 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
         )
         for row in rows
     ]
+
+
+def wikidata_client() -> httpx.AsyncClient:
+    """An HTTP client for the Wikidata Query Service, which stops a query after 60 s."""
+    return httpx.AsyncClient(timeout=90, follow_redirects=True)
+
+
+def population_query(ids: Sequence[str]) -> str:
+    """The SPARQL query of every ``P1082`` statement of *ids*, with its rank and ``P585``."""
+    values = " ".join(f"wd:{wikidata_id}" for wikidata_id in ids)
+    return f"""SELECT ?item ?population ?date ?rank WHERE {{
+  VALUES ?item {{ {values} }}
+  ?item p:P1082 ?statement .
+  ?statement ps:P1082 ?population ; wikibase:rank ?rank .
+  OPTIONAL {{ ?statement pq:P585 ?date }}
+}}"""
+
+
+def latest_populations(bindings: Iterable[dict[str, dict[str, str]]]) -> dict[str, int]:
+    """The population of each item of a SPARQL result of :func:`population_query`.
+
+    Of the statements of an item that are not deprecated, the one with the
+    latest point in time counts; an undated statement comes before every dated
+    one, and of statements of the same date a preferred one comes first, then
+    the larger value.  A statement without a numeric value (``unknown value``)
+    or with one that ``cities.population`` cannot hold is skipped.
+    """
+    best: dict[str, tuple[str, bool, int]] = {}
+    for binding in bindings:
+        rank = binding.get("rank", {}).get("value")
+        if rank == DEPRECATED_RANK:
+            continue
+        item = binding["item"]["value"].removeprefix(ENTITY_PREFIX)
+        value = binding.get("population", {})
+        if value.get("type") != "literal":
+            continue
+        try:
+            population = int(Decimal(value["value"]))
+        except InvalidOperation, ValueError:
+            continue
+        if not 0 <= population <= MAX_POPULATION:
+            continue
+        date = binding.get("date", {})
+        when = date["value"] if date.get("type") == "literal" else ""
+        key = (when, rank == PREFERRED_RANK, population)
+        if item not in best or key > best[item]:
+            best[item] = key
+    return {item: key[2] for item, key in best.items()}
+
+
+async def fetch_populations(
+    ids: Iterable[str], client: httpx.AsyncClient | None = None
+) -> dict[str, int]:
+    """The Wikidata population (``P1082``) of each item of *ids* that has one.
+
+    The ids are sent in batches of :data:`WIKIDATA_BATCH` in the body of a POST,
+    the list being too long for a GET URL; an id of another form than
+    ``Q<number>`` is left out.  No id makes no request.
+
+    Raises:
+        WikidataError: A query failed or its response is not a SPARQL result.
+    """
+    wanted = sorted({i for i in ids if WIKIDATA_ID.fullmatch(i)}, key=lambda i: int(i[1:]))
+    if not wanted:
+        return {}
+    if client is None:
+        async with wikidata_client() as own_client:
+            return await fetch_populations(wanted, own_client)
+    populations: dict[str, int] = {}
+    for start in range(0, len(wanted), WIKIDATA_BATCH):
+        batch = wanted[start : start + WIKIDATA_BATCH]
+        try:
+            response = await client.post(
+                WIKIDATA_SPARQL_URL,
+                data={"query": population_query(batch)},
+                headers=WIKIDATA_HEADERS,
+            )
+            response.raise_for_status()
+            populations.update(latest_populations(response.json()["results"]["bindings"]))
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise WikidataError(f"Wikidata populations could not be read: {exc!r}") from exc
+    return populations
 
 
 def slugify(name: str) -> str:
@@ -529,16 +657,33 @@ async def import_cities(
     country: str,
     release: str,
     releases: str | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> CityImport:
     """Import the localities of *country* from an Overture release as its cities.
 
-    The places of the country then get their city by their coordinates
-    (:func:`assign_place_cities`), and *release* is stored as the release of
-    the cities of the country (``countries.cities_release``), unless the
-    release has no locality of it.
+    A locality takes the Wikidata population of its Wikidata id where there is
+    one, else that of Overture (:func:`fetch_populations`, with *client* when
+    given).  The places of the country then get their city by their
+    coordinates (:func:`assign_place_cities`), and *release* is stored as the
+    release of the cities of the country (``countries.cities_release``),
+    unless the release has no locality of it.
+
+    Raises:
+        WikidataError: The Wikidata read failed; the cities are left as they are.
     """
     country = country.upper()
     localities = await asyncio.to_thread(fetch_localities, country, release, releases)
+    populations = await fetch_populations(
+        (loc.wikidata for loc in localities if loc.wikidata), client
+    )
+    localities = [
+        replace(loc, population=populations[loc.wikidata]) if loc.wikidata in populations else loc
+        for loc in localities
+    ]
+    from_wikidata = sum(1 for loc in localities if loc.wikidata in populations)
+    from_overture = sum(
+        1 for loc in localities if loc.wikidata not in populations and loc.population is not None
+    )
     stored = await store_localities(conn, country, localities)
     if localities:
         await conn.execute(
@@ -547,20 +692,28 @@ async def import_cities(
     located = await assign_place_cities(conn, country)
     logger.info(
         "Imported %d localities of %s from Overture %s: %d created, %d updated, %d deleted; "
-        "%d places got another city",
+        "populations: %d from Wikidata, %d from Overture; %d places got another city",
         len(localities),
         country,
         release,
         stored.created,
         stored.updated,
         stored.deleted,
+        from_wikidata,
+        from_overture,
         located,
     )
-    return CityImport(country, release, len(localities), stored, located)
+    return CityImport(
+        country, release, len(localities), stored, located, from_wikidata, from_overture
+    )
 
 
 async def ensure_cities(
-    conn: asyncpg.Connection, country: str, release: str, releases: str | None = None
+    conn: asyncpg.Connection,
+    country: str,
+    release: str,
+    releases: str | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> CityImport | None:
     """Import the cities of *country* from *release* unless it has them from it or a later one.
 
@@ -580,4 +733,4 @@ async def ensure_cities(
     current = row is not None and row["cities_release"] is not None
     if current and row["has_cities"] and row["cities_release"] >= release:
         return None
-    return await import_cities(conn, country, release, releases)
+    return await import_cities(conn, country, release, releases, client)

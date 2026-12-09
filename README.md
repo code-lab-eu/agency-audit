@@ -58,7 +58,8 @@ agency-audit application serving the dashboard.
    ```
 
    `import-cities` reads the [cities](#cities) of the active countries from
-   Overture Maps; run it again after a country is unlocked.
+   Overture Maps, with their populations from Wikidata; run it again after a
+   country is unlocked.
 
 4. Verify everything is running:
 
@@ -192,9 +193,21 @@ Run any command inside the running stack by prefixing it with
 
 The cities of a country are its [Overture Maps](https://overturemaps.org/)
 localities: the divisions of subtype `locality` that have an area, with their
-population and Wikidata id, all from OpenStreetMap. `import-cities` reads them
-with DuckDB from the Overture release on S3, without credentials, and replaces
-the cities of each country with them; a city whose locality is gone is deleted.
+Wikidata id from OpenStreetMap. `import-cities` reads them with DuckDB from the
+Overture release on S3, without credentials, and replaces the cities of each
+country with them; a city whose locality is gone is deleted.
+
+The population of a city comes from [Wikidata](https://www.wikidata.org/)
+where Wikidata has one, else from Overture, which copies the `population` tag
+of OpenStreetMap: OpenStreetMap has no such tag for many towns (Belgium,
+release 2026-11-18.0: 147 of 347 towns, Roeselare and Anderlecht among them),
+and some of its tags are old. `import-cities` reads the population statements
+(`P1082`) of the Wikidata ids of a country from the
+[Wikidata Query Service](https://query.wikidata.org/), in a POST per batch of
+ids, and takes the statement with the latest point in time (`P585`); a
+deprecated statement does not count. When that read fails, the country keeps
+its cities as they are and the command exits with 1. The import log reports
+how many populations came from Wikidata and how many from Overture.
 
 ```bash
 # The active countries, from the latest Overture release
