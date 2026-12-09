@@ -702,18 +702,32 @@ async def test_import_cities_command_refuses_a_malformed_release(
 async def test_import_cities_command_keeps_the_cities_of_a_country_without_wikidata(
     fresh_db: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed Wikidata read fails the import of that country; the command exits with 1."""
+    """A failed Wikidata read fails the import of that country only; the command exits with 1."""
+    async with FakeWikidata({"Q2807": [statement(3300000, "2024-01-01")]}).client() as client:
+        await import_cities(fresh_db, "ES", RELEASE, releases, client)
+    spain = await _cities(fresh_db, "ES")
+    assert len(spain) == 4
+    await fresh_db.execute("UPDATE countries SET cities_release = '2026-10-21.0' WHERE iso = 'ES'")
     monkeypatch.setattr("agency_audit.cities.OVERTURE_RELEASES", releases)
-    monkeypatch.setattr("agency_audit.cities.wikidata_client", FakeWikidata(status=503).client)
+    # The queries of Spain name Madrid (Q2807) and fail; that of Portugal names Lisboa (Q597).
+    wikidata = FakeWikidata({"Q597": [statement(567131, "2024-01-01")]}, failing_ids={"Q2807"})
+    monkeypatch.setattr("agency_audit.cities.wikidata_client", wikidata.client)
 
     result = await asyncio.to_thread(
-        CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", RELEASE]
+        CliRunner().invoke, app, ["import-cities", "--countries", "es,pt", "--release", RELEASE]
     )
 
     assert result.exit_code == 1, result.output
     assert "Wikidata populations could not be read" in result.output
     assert "ES:" in result.output
-    assert await fresh_db.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
+    assert await _cities(fresh_db, "ES") == spain
+    assert await fresh_db.fetchval("SELECT cities_release FROM countries WHERE iso = 'ES'") == (
+        "2026-10-21.0"
+    )
+    assert await _cities(fresh_db, "PT") == [("div-lisboa", "Lisboa", 567131, "Q597")]
+    assert await fresh_db.fetchval("SELECT cities_release FROM countries WHERE iso = 'PT'") == (
+        RELEASE
+    )
 
 
 # ---------------------------------------------------------------------------
