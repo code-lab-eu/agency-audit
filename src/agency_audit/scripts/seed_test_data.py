@@ -7,11 +7,12 @@ import asyncpg
 
 from agency_audit.config import settings
 from agency_audit.places import Place, record_place
-from agency_audit.urls import website_key
+from agency_audit.urls import load_identity_rules, website_key
 
 
 async def main():
     conn = await asyncpg.connect(dsn=settings.dsn)
+    rules = await load_identity_rules(conn)
 
     websites = [
         (
@@ -107,7 +108,7 @@ async def main():
 
     for url, label, score, status, audit_data in websites:
         existing = await conn.fetchval(
-            "SELECT id FROM websites WHERE url_key = $1", website_key(url)
+            "SELECT id FROM websites WHERE url_key = $1", website_key(url, rules=rules)
         )
         if existing:
             await conn.execute(
@@ -123,7 +124,7 @@ async def main():
                 "INSERT INTO websites (url, url_key, label, score, audit_status, audit_data, "
                 "last_audited_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now())",
                 url,
-                website_key(url),
+                website_key(url, rules=rules),
                 label,
                 score,
                 status,
@@ -139,7 +140,7 @@ async def main():
                 conn,
                 Place(
                     source="google",
-                    source_id=f"seed-{website_key(url)}-{city_id}",
+                    source_id=f"seed-{website_key(url, rules=rules)}-{city_id}",
                     url=url,
                     name=label,
                     city_id=city_id,

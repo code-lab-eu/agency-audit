@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Website Identity — Agency Audit{% endblock %}
+{% block content %}
+<h2 class="mb-2">🪪 Website Identity</h2>
+<p class="text-secondary">
+    A website is the registrable domain of its places' URLs by the Public Suffix List:
+    the branch pages and subdomains of a chain are one website.  These overrides are the
+    exceptions.  A change rebuilds the websites from the places at once; a website with a
+    Phorge task keeps its row.
+</p>
+{% include "_identity_overrides.html" %}
+{% endblock %}

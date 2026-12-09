@@ -19,7 +19,7 @@ import pytest
 from agency_audit.config import settings
 from agency_audit.discovery import DiscoveryPipeline
 from agency_audit.loop.tick import run_tick
-from agency_audit.urls import website_key
+from agency_audit.urls import NO_OVERRIDES, website_key
 from tests.db_helpers import insert_city, link_city
 
 WEBSITES_FOUND = 7
@@ -90,7 +90,7 @@ async def _add_website(
         "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at) "
         "VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5)) RETURNING id",
         url,
-        website_key(url),
+        website_key(url, rules=NO_OVERRIDES),
         name,
         audit_status,
         claimed_minutes_ago,

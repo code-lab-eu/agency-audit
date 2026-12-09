@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
 
 import asyncpg
 import pytest
 from typer.testing import CliRunner
 
-from agency_audit import urls
 from agency_audit.cli import app
+from agency_audit.config import settings
 from agency_audit.places import (
     Place,
     RebuildResult,
+    add_identity_override,
+    link_phorge_task,
     log_found,
     rebuild_websites,
     record_place,
+    remove_identity_override,
 )
 from tests.db_helpers import insert_city
 
@@ -210,6 +212,26 @@ async def test_record_place_leaves_out_excluded_domains(db_conn: asyncpg.Connect
     assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
 
 
+async def test_record_place_follows_the_stored_overrides(db_conn: asyncpg.Connection) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await _override(db_conn, "excluded_domains", "portal-test.es")
+    await _override(db_conn, "split_by_subdomain", "platform-test.es")
+    await _override(db_conn, "split_by_country", "group-test.com")
+
+    assert (
+        await record_place(db_conn, _place("p", url="https://portal-test.es/", city_id=sofia))
+        is None
+    )
+    await record_place(db_conn, _place("a", url="https://a.platform-test.es/x", city_id=sofia))
+    await record_place(db_conn, _place("g", url="https://www.group-test.com/bg", city_id=sofia))
+
+    websites = await db_conn.fetch("SELECT url, url_key FROM websites ORDER BY url_key")
+    assert [tuple(w) for w in websites] == [
+        ("https://a.platform-test.es/", "a.platform-test.es"),
+        ("https://www.group-test.com/bg", "group-test.com|BG"),
+    ]
+
+
 # --- rebuild_websites ------------------------------------------------------------
 
 
@@ -254,9 +276,11 @@ async def _websites(conn: asyncpg.Connection) -> list[tuple[object, ...]]:
     return [tuple(r) for r in rows]
 
 
-def _with_rules(monkeypatch: pytest.MonkeyPatch, **lists: frozenset[str]) -> None:
-    rules = replace(urls.identity_rules(), **lists)
-    monkeypatch.setattr(urls, "identity_rules", lambda: rules)
+async def _override(conn: asyncpg.Connection, rule: str, domain: str) -> None:
+    """Store an identity override without rebuilding the websites."""
+    await conn.execute(
+        "INSERT INTO website_identity_overrides (rule, domain) VALUES ($1, $2)", rule, domain
+    )
 
 
 async def test_rebuild_websites_replaces_the_websites_whose_key_changed(
@@ -303,14 +327,14 @@ async def test_rebuild_websites_takes_the_url_of_a_place_on_the_home_host(
 
 
 async def test_rebuild_websites_follows_a_new_split_by_country_domain(
-    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    db_conn: asyncpg.Connection,
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
     madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
     url = "https://www.sothebys-test.com/"
     await record_place(db_conn, _place("s-bg", url=url, city_id=sofia))
     await record_place(db_conn, _place("s-es", url=url, city_id=madrid))
-    _with_rules(monkeypatch, split_by_country=frozenset({"sothebys-test.com"}))
+    await _override(db_conn, "split_by_country", "sothebys-test.com")
 
     result = await rebuild_websites(db_conn)
 
@@ -320,12 +344,12 @@ async def test_rebuild_websites_follows_a_new_split_by_country_domain(
 
 
 async def test_rebuild_websites_deletes_a_newly_excluded_domain(
-    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    db_conn: asyncpg.Connection,
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
     await record_place(db_conn, _place("portal", url="https://portal-test.es/x", city_id=sofia))
     await record_place(db_conn, _place("agency", url="https://agency-test.es/", city_id=sofia))
-    _with_rules(monkeypatch, excluded_domains=frozenset({"portal-test.es"}))
+    await _override(db_conn, "excluded_domains", "portal-test.es")
 
     result = await rebuild_websites(db_conn)
 
@@ -374,7 +398,7 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
 
 
 async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_places(
-    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    db_conn: asyncpg.Connection,
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
     plovdiv = await _city_id(db_conn, "plovdiv")
@@ -384,7 +408,7 @@ async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_p
         await record_place(db_conn, _place(source_id, url=url, city_id=city))
     linked = await db_conn.fetchval("SELECT id FROM websites")
     await db_conn.execute("UPDATE websites SET phorge_task_id = 7 WHERE id = $1", linked)
-    _with_rules(monkeypatch, split_by_country=frozenset({"sothebys-test.com"}))
+    await _override(db_conn, "split_by_country", "sothebys-test.com")
 
     await rebuild_websites(db_conn)
 
@@ -416,21 +440,246 @@ async def test_rebuild_websites_deletes_a_duplicate_phorge_task_website_with_a_w
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any("T3 becomes tecnocasa.es" in w for w in warnings)
     assert any("T5 becomes redpiso.es" in w for w in warnings)
+    assert result.phorge_tasks_lost == (3, 5)
 
 
 async def test_rebuild_websites_warns_when_a_phorge_task_website_loses_its_places(
-    db_conn: asyncpg.Connection,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+    db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
     await _stored(db_conn, "portal", "https://portal-test.es/", "portal-test.es", sofia, 7)
-    _with_rules(monkeypatch, excluded_domains=frozenset({"portal-test.es"}))
+    await _override(db_conn, "excluded_domains", "portal-test.es")
 
-    await rebuild_websites(db_conn)
+    result = await rebuild_websites(db_conn)
 
     assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
     assert any("T7 has no place left" in r.getMessage() for r in caplog.records)
+    assert result.phorge_tasks_lost == (7,)
+
+
+# --- identity overrides ----------------------------------------------------------
+
+
+async def _overrides(conn: asyncpg.Connection, rule: str) -> list[str]:
+    rows = await conn.fetch(
+        "SELECT domain FROM website_identity_overrides WHERE rule = $1 ORDER BY domain", rule
+    )
+    return [r["domain"] for r in rows]
+
+
+async def test_adding_a_split_by_country_domain_splits_its_websites_by_country(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
+    await record_place(
+        db_conn, _place("s-bg", url="https://www.sothebysrealty.com/bg", city_id=sofia)
+    )
+    await record_place(db_conn, _place("s-es", url="https://sothebysrealty.com/es", city_id=madrid))
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 1
+
+    stored, rebuilt = await add_identity_override(
+        db_conn, "split_by_country", "https://www.SothebysRealty.com/es/madrid"
+    )
+
+    assert stored == "sothebysrealty.com"
+    assert "sothebysrealty.com" in await _overrides(db_conn, "split_by_country")
+    assert rebuilt == RebuildResult(
+        places_rekeyed=2, places_deleted=0, websites_moved=0, websites_deleted=1, websites_created=2
+    )
+    websites = await db_conn.fetch("SELECT url, url_key FROM websites ORDER BY url_key")
+    assert [tuple(w) for w in websites] == [
+        ("https://www.sothebysrealty.com/bg", "sothebysrealty.com|BG"),
+        ("https://sothebysrealty.com/es", "sothebysrealty.com|ES"),
+    ]
+
+
+async def test_removing_a_split_by_country_domain_merges_its_websites(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
+    url = "https://www.engelvoelkers.com/es/madrid"
+    await record_place(db_conn, _place("ev-bg", url=url, city_id=sofia))
+    await record_place(db_conn, _place("ev-es", url=url, city_id=madrid))
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 2
+
+    rebuilt = await remove_identity_override(db_conn, "split_by_country", "engelvoelkers.com")
+
+    assert await _overrides(db_conn, "split_by_country") == []
+    assert (rebuilt.places_rekeyed, rebuilt.websites_deleted, rebuilt.websites_created) == (2, 2, 1)
+    websites = await db_conn.fetch("SELECT url, url_key FROM websites")
+    assert [tuple(w) for w in websites] == [("https://www.engelvoelkers.com/", "engelvoelkers.com")]
+
+
+async def test_adding_an_excluded_domain_deletes_its_places_and_websites(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await record_place(db_conn, _place("portal", url="https://www.portal-test.es/x", city_id=sofia))
+
+    stored, rebuilt = await add_identity_override(db_conn, "excluded_domains", "portal-test.es")
+
+    assert stored == "portal-test.es"
+    assert (rebuilt.places_deleted, rebuilt.websites_deleted) == (1, 1)
+    assert await db_conn.fetchval("SELECT count(*) FROM places") == 0
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
+
+
+async def test_adding_a_listed_domain_or_removing_an_unlisted_one_skips_the_rebuild(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await record_place(db_conn, _place("a", url="https://agency-test.es/", city_id=sofia))
+    before = await _overrides(db_conn, "split_by_subdomain")
+
+    stored, added = await add_identity_override(db_conn, "split_by_subdomain", "webnode.es")
+    removed = await remove_identity_override(db_conn, "split_by_subdomain", "unlisted-test.es")
+
+    assert (stored, added, removed) == ("webnode.es", None, None)
+    assert await _overrides(db_conn, "split_by_subdomain") == before
+
+
+async def test_removing_an_override_ignores_case_and_spaces(db_conn: asyncpg.Connection) -> None:
+    rebuilt = await remove_identity_override(db_conn, "split_by_subdomain", " WebNode.ES ")
+
+    assert rebuilt == RebuildResult(0, 0, 0, 0, 0)
+    assert "webnode.es" not in await _overrides(db_conn, "split_by_subdomain")
+
+
+async def test_identity_override_rejects_an_unknown_rule_or_an_empty_domain(
+    db_conn: asyncpg.Connection,
+) -> None:
+    before = await db_conn.fetchval("SELECT count(*) FROM website_identity_overrides")
+    with pytest.raises(ValueError, match="unknown identity override"):
+        await add_identity_override(db_conn, "split_by_city", "agency-test.es")
+    with pytest.raises(ValueError, match="unknown identity override"):
+        await remove_identity_override(db_conn, "split_by_city", "agency-test.es")
+    with pytest.raises(ValueError, match="not a domain"):
+        await add_identity_override(db_conn, "excluded_domains", "  ")
+    # A domain without its TLD, not a host, and a public suffix match no place.
+    for domain in ("sothebysrealty", "Sotheby's Realty", "wixsite.com"):
+        with pytest.raises(ValueError, match="not a registrable domain"):
+            await add_identity_override(db_conn, "split_by_subdomain", domain)
+    assert await db_conn.fetchval("SELECT count(*) FROM website_identity_overrides") == before
+
+
+async def test_a_domain_is_listed_in_one_rule_only(db_conn: asyncpg.Connection) -> None:
+    with pytest.raises(ValueError, match="webnode.es is already listed in split_by_subdomain"):
+        await add_identity_override(db_conn, "excluded_domains", "https://shop.webnode.es/")
+    assert "webnode.es" not in await _overrides(db_conn, "excluded_domains")
+    # The table holds one rule per domain, also for a write that bypasses the function.
+    with pytest.raises(asyncpg.UniqueViolationError):
+        async with db_conn.transaction():
+            await _override(db_conn, "split_by_country", "webnode.es")
+
+
+# --- lock order (see agency_audit.places) ------------------------------------------
+
+
+async def _wait_until_blocked(conn: asyncpg.Connection, waiting: int, holder: int) -> None:
+    """Wait until the backend *waiting* waits for a lock that the backend *holder* holds."""
+    for _ in range(1000):
+        if await conn.fetchval("SELECT $2::int = ANY(pg_blocking_pids($1))", waiting, holder):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"backend {waiting} does not wait for backend {holder}")
+
+
+async def test_a_place_recorded_during_a_rule_change_follows_the_new_rule(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        change = fresh_db.transaction()
+        await change.start()
+        await add_identity_override(fresh_db, "split_by_subdomain", "agency-test.es")
+        recording = asyncio.create_task(
+            record_place(other, _place("a", url="https://madrid.agency-test.es/", city_id=sofia))
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await change.commit()
+        await recording
+    finally:
+        await other.close()
+
+    assert await fresh_db.fetchval("SELECT url_key FROM places") == "madrid.agency-test.es"
+
+
+async def test_a_rebuild_waits_for_a_place_being_recorded(fresh_db: asyncpg.Connection) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        recording = fresh_db.transaction()
+        await recording.start()
+        await record_place(fresh_db, _place("a", url="https://agency-test.es/", city_id=sofia))
+        rebuild = asyncio.create_task(rebuild_websites(other))
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await recording.commit()
+        result = await rebuild
+    finally:
+        await other.close()
+
+    # The rebuild saw the place and its website: nothing to change.
+    assert result == RebuildResult(0, 0, 0, 0, 0)
+    assert await fresh_db.fetchval("SELECT url_key FROM websites") == "agency-test.es"
+
+
+async def test_a_phorge_task_linked_before_a_rebuild_keeps_its_website(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://madrid.agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        linking = fresh_db.transaction()
+        await linking.start()
+        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7")
+        change = asyncio.create_task(
+            add_identity_override(other, "split_by_subdomain", "agency-test.es")
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await linking.commit()
+        _, rebuilt = await change
+    finally:
+        await other.close()
+
+    assert rebuilt is not None
+    assert (rebuilt.websites_moved, rebuilt.phorge_tasks_lost) == (1, ())
+    url = "https://madrid.agency-test.es/"
+    assert await _websites(fresh_db) == [
+        (recorded.website_id, url, "madrid.agency-test.es", "pending", 7)
+    ]
+
+
+async def test_a_phorge_task_linked_after_a_rebuild_deleted_its_website_is_refused(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://madrid.agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        change = fresh_db.transaction()
+        await change.start()
+        await add_identity_override(fresh_db, "split_by_subdomain", "agency-test.es")
+        linking = asyncio.create_task(
+            link_phorge_task(other, recorded.website_id, 7, "PHID-TASK-7")
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await change.commit()
+        linked = await linking
+    finally:
+        await other.close()
+
+    assert not linked
+    assert await fresh_db.fetchval("SELECT count(*) FROM websites WHERE phorge_task_id = 7") == 0
 
 
 async def test_db_init_rebuilds_the_websites(fresh_db: asyncpg.Connection) -> None:

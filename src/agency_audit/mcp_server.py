@@ -111,7 +111,7 @@ async def report_website(
         {"website_id": int, "place_id": int, "city_id": int, "created": bool}
         where *created* is True if a new website row was inserted — or
         {"error": ...} when nothing was stored, e.g. because the URL is on a
-        portal or social network domain (``website_identity.yaml``).
+        portal or social network domain (identity override ``excluded_domains``).
     """
     if source not in PLACE_SOURCES:
         return {"error": f"unknown source: {source} (one of {', '.join(PLACE_SOURCES)})"}

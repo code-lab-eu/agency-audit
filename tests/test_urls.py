@@ -2,20 +2,37 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
+import asyncpg
 import pytest
 
 from agency_audit.urls import (
+    NO_OVERRIDES,
     IdentityRules,
     clean_website_url,
-    identity_rules,
     is_excluded,
     is_home_host,
     load_identity_rules,
+    override_domain,
     registrable_domain,
     website_key,
     website_url,
+)
+
+#: The overrides that migration 015 seeds (test_seeded_identity_rules).
+RULES = IdentityRules(
+    excluded_domains=frozenset(
+        {
+            "idealista.com",
+            "fotocasa.es",
+            "habitaclia.com",
+            "facebook.com",
+            "instagram.com",
+            "linkedin.com",
+            "linktr.ee",
+        }
+    ),
+    split_by_subdomain=frozenset({"webnode.es", "ueniweb.com"}),
+    split_by_country=frozenset({"engelvoelkers.com"}),
 )
 
 HEYLEN = (
@@ -29,7 +46,7 @@ HEYLEN = (
 
 
 def test_branch_tracking_links_give_one_key() -> None:
-    assert {website_key(url) for url in HEYLEN} == {"heylenvastgoed.be"}
+    assert {website_key(url, rules=RULES) for url in HEYLEN} == {"heylenvastgoed.be"}
 
 
 @pytest.mark.parametrize(
@@ -47,7 +64,7 @@ def test_branch_tracking_links_give_one_key() -> None:
     ],
 )
 def test_spelling_variants_give_one_key(variant: str) -> None:
-    assert website_key(variant) == "heylenvastgoed.be"
+    assert website_key(variant, rules=RULES) == "heylenvastgoed.be"
 
 
 @pytest.mark.parametrize(
@@ -70,7 +87,7 @@ def test_spelling_variants_give_one_key(variant: str) -> None:
     ],
 )
 def test_key_is_the_registrable_domain(url: str, key: str) -> None:
-    assert website_key(url) == key
+    assert website_key(url, rules=RULES) == key
     assert registrable_domain(url) == key
 
 
@@ -80,24 +97,27 @@ def test_key_is_the_registrable_domain(url: str, key: str) -> None:
         # Private section of the Public Suffix List: each subdomain is a website.
         ("https://foo.wixsite.com/agency", "foo.wixsite.com"),
         ("https://foo.lovable.app/", "foo.lovable.app"),
-        # split_by_subdomain in website_identity.yaml.
+        # split_by_subdomain overrides.
         ("https://foo.webnode.es", "foo.webnode.es"),
         ("https://www.foo.webnode.es/contacto", "foo.webnode.es"),
         ("https://foo.ueniweb.com/", "foo.ueniweb.com"),
     ],
 )
 def test_hosting_platform_subdomains_are_separate_websites(url: str, key: str) -> None:
-    assert website_key(url) == key
+    assert website_key(url, rules=RULES) == key
 
 
 def test_split_by_country_domain_is_keyed_by_the_country_of_the_place() -> None:
     url = "https://www.engelvoelkers.com/es/madrid"
-    assert website_key(url, "ES") == "engelvoelkers.com|ES"
-    assert website_key(url, "es") == "engelvoelkers.com|ES"
-    assert website_key("https://www.engelvoelkers.com/de/berlin", "DE") == "engelvoelkers.com|DE"
-    assert website_key(url) == "engelvoelkers.com"
+    assert website_key(url, "ES", rules=RULES) == "engelvoelkers.com|ES"
+    assert website_key(url, "es", rules=RULES) == "engelvoelkers.com|ES"
+    assert (
+        website_key("https://www.engelvoelkers.com/de/berlin", "DE", rules=RULES)
+        == "engelvoelkers.com|DE"
+    )
+    assert website_key(url, rules=RULES) == "engelvoelkers.com"
     # The country counts only for a domain listed under split_by_country.
-    assert website_key("https://www.jll.es/", "ES") == "jll.es"
+    assert website_key("https://www.jll.es/", "ES", rules=RULES) == "jll.es"
 
 
 @pytest.mark.parametrize(
@@ -108,16 +128,45 @@ def test_split_by_country_domain_is_keyed_by_the_country_of_the_place() -> None:
     ],
 )
 def test_different_websites_keep_different_keys(first: str, second: str) -> None:
-    assert website_key(first) != website_key(second)
+    assert website_key(first, rules=RULES) != website_key(second, rules=RULES)
 
 
 def test_hosts_without_registrable_domain_are_kept() -> None:
-    assert website_key("http://127.0.0.1:8000/x") == "127.0.0.1"
-    assert website_key("http://localhost/") == "localhost"
+    assert website_key("http://127.0.0.1:8000/x", rules=RULES) == "127.0.0.1"
+    assert website_key("http://localhost/", rules=RULES) == "localhost"
+
+
+@pytest.mark.parametrize(
+    ("url", "domain"),
+    [
+        ("https://www.SothebysRealty.com/es/madrid", "sothebysrealty.com"),
+        ("webnode.es", "webnode.es"),
+        ("foo.wixsite.com", "foo.wixsite.com"),
+    ],
+)
+def test_override_domain_is_the_registrable_domain(url: str, domain: str) -> None:
+    assert override_domain(url) == domain
+
+
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        ("  ", "not a domain"),
+        ("sothebysrealty", "not a registrable domain"),
+        ("Sotheby's Realty", "not a registrable domain"),
+        ("x y.com", "not a registrable domain"),
+        ("wixsite.com", "not a registrable domain"),
+        ("http://127.0.0.1/", "not a registrable domain"),
+        ("localhost", "not a registrable domain"),
+    ],
+)
+def test_override_domain_refuses_a_host_without_registrable_domain(url: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        override_domain(url)
 
 
 def test_a_url_without_host_is_its_own_key() -> None:
-    assert website_key("/contact?utm_source=gmb") == "/contact"
+    assert website_key("/contact?utm_source=gmb", rules=RULES) == "/contact"
 
 
 @pytest.mark.parametrize(
@@ -132,34 +181,46 @@ def test_a_url_without_host_is_its_own_key() -> None:
     ],
 )
 def test_portals_and_social_networks_are_excluded(url: str) -> None:
-    assert is_excluded(url)
+    assert is_excluded(url, rules=RULES)
 
 
 def test_agency_websites_are_not_excluded() -> None:
-    assert not is_excluded("https://madrid68.tecnocasa.es/")
+    assert not is_excluded("https://madrid68.tecnocasa.es/", rules=RULES)
 
 
-def test_shipped_identity_rules() -> None:
-    rules = identity_rules()
-    assert {"idealista.com", "facebook.com", "linktr.ee"} <= rules.excluded_domains
-    assert rules.split_by_subdomain == {"webnode.es", "ueniweb.com"}
-    assert rules.split_by_country == {"engelvoelkers.com"}
+async def test_seeded_identity_rules(db_conn: asyncpg.Connection) -> None:
+    assert await load_identity_rules(db_conn) == RULES
 
 
 def test_split_by_subdomain_lists_only_platforms_missing_from_the_psl() -> None:
     """A platform in the PSL private section needs no override (wixsite.com, lovable.app)."""
-    for domain in identity_rules().split_by_subdomain:
+    for domain in RULES.split_by_subdomain:
         assert registrable_domain(f"https://foo.{domain}/") == domain
     for domain in ("wixsite.com", "lovable.app"):
         assert registrable_domain(f"https://foo.{domain}/") == f"foo.{domain}"
 
 
-def test_load_identity_rules_lowercases_and_defaults_missing_lists(tmp_path: Path) -> None:
-    path = tmp_path / "website_identity.yaml"
-    path.write_text("excluded_domains:\n  - Portal.ES\nsplit_by_country:\n", encoding="utf-8")
-    assert load_identity_rules(path) == IdentityRules(excluded_domains=frozenset({"portal.es"}))
-    path.write_text("", encoding="utf-8")
-    assert load_identity_rules(path) == IdentityRules()
+async def test_load_identity_rules_reads_the_stored_overrides(db_conn: asyncpg.Connection) -> None:
+    await db_conn.execute("DELETE FROM website_identity_overrides")
+    assert await load_identity_rules(db_conn) == NO_OVERRIDES
+    await db_conn.execute(
+        "INSERT INTO website_identity_overrides (rule, domain)"
+        " VALUES ('excluded_domains', 'portal.es'), ('split_by_country', 'group.com')"
+    )
+    assert await load_identity_rules(db_conn) == IdentityRules(
+        excluded_domains=frozenset({"portal.es"}), split_by_country=frozenset({"group.com"})
+    )
+
+
+def test_without_overrides_a_website_is_its_registrable_domain() -> None:
+    assert website_key("https://foo.webnode.es/", rules=NO_OVERRIDES) == "webnode.es"
+    assert website_key("https://www.engelvoelkers.com/es", "ES", rules=NO_OVERRIDES) == (
+        "engelvoelkers.com"
+    )
+    assert website_url("https://www.engelvoelkers.com/es", rules=NO_OVERRIDES) == (
+        "https://www.engelvoelkers.com/"
+    )
+    assert not is_excluded("https://www.idealista.com/", rules=NO_OVERRIDES)
 
 
 def test_clean_url_removes_only_tracking_and_fragment() -> None:
@@ -194,7 +255,7 @@ def test_clean_url_removes_only_tracking_and_fragment() -> None:
     ],
 )
 def test_website_url_is_the_home_page_of_the_host(url: str, address: str) -> None:
-    assert website_url(url) == address
+    assert website_url(url, rules=RULES) == address
 
 
 def test_is_home_host() -> None:
