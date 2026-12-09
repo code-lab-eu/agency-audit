@@ -426,8 +426,10 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     way.  When that key is taken by another website with a task, one whose key
     is unchanged or one with a lower task id, the website keeps its old key and
     a warning names its task.  A website with a task whose places are all
-    gone keeps its row and key too: it stays listed and queued, found by no
-    source.
+    gone keeps its row and key too and stays queued for audits; it is in no
+    list of a city or country, which is why a refresh keeps its last place
+    (:func:`refresh_places`) and an exclusion of its domain is refused
+    (:func:`add_identity_override`).
     """
     async with conn.transaction():
         await _lock_identity_overrides(conn)
@@ -565,6 +567,43 @@ def _check_rule(rule: str) -> None:
         raise ValueError(f"unknown identity override: {rule!r}")
 
 
+class ScraperPlannedError(ValueError):
+    """The exclusion of a domain would take a website with a Phorge task off its lists."""
+
+    def __init__(self, domain: str, website_id: int, label: str) -> None:
+        super().__init__(
+            f"{domain} cannot be excluded: a scraper exists or is planned for its website"
+            f" {label}. Excluding the domain would remove that website from the lists of"
+            " its cities."
+        )
+        self.domain = domain
+        self.website_id = website_id
+        self.label = label
+
+
+async def _website_with_task_on(conn: asyncpg.Connection, domain: str) -> asyncpg.Record | None:
+    """A website with a Phorge task that is on *domain*, or has a place on it; ``None`` if none.
+
+    The row has the ``id`` of the website and the ``label`` the dashboard shows for it.
+    """
+    rules = IdentityRules(excluded_domains=frozenset({domain}))
+    rows = await conn.fetch(
+        """
+        SELECT w.id, coalesce(wp.name, w.label, w.url) AS label, w.url, p.url AS place_url
+        FROM websites w
+        LEFT JOIN website_place wp ON wp.website_id = w.id
+        LEFT JOIN places p ON p.url_key = w.url_key
+        WHERE w.phorge_task_id IS NOT NULL
+        ORDER BY w.phorge_task_id, w.id, p.id
+        """
+    )
+    for row in rows:
+        urls = (row["url"], row["place_url"])
+        if any(url is not None and is_excluded(url, rules=rules) for url in urls):
+            return row
+    return None
+
+
 async def add_identity_override(
     conn: asyncpg.Connection, rule: str, domain: str
 ) -> tuple[str, RebuildResult | None]:
@@ -582,6 +621,9 @@ async def add_identity_override(
     Raises:
         ValueError: *rule* is not one of :data:`agency_audit.urls.OVERRIDE_RULES`,
             *domain* has no registrable domain, or it is listed in another rule.
+        ScraperPlannedError: *rule* is ``excluded_domains`` and a website with a
+            Phorge task is on *domain*: the exclusion would delete its places,
+            and with them the website from the lists of its cities.
     """
     _check_rule(rule)
     stored = override_domain(domain)
@@ -594,6 +636,10 @@ async def add_identity_override(
             return stored, None
         if listed is not None:
             raise ValueError(f"{stored} is already listed in {listed}: remove it there first")
+        if rule == "excluded_domains":
+            website = await _website_with_task_on(conn, stored)
+            if website is not None:
+                raise ScraperPlannedError(stored, website["id"], website["label"])
         await conn.execute(
             "INSERT INTO website_identity_overrides (rule, domain) VALUES ($1, $2)", rule, stored
         )

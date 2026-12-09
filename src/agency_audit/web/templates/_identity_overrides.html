@@ -5,6 +5,13 @@
     {% if error %}
     <div class="alert alert-danger" role="alert">{{ error }}</div>
     {% endif %}
+    {% if blocked %}
+    <div class="alert alert-danger" role="alert">
+        {{ blocked.domain }} cannot be excluded: a scraper exists or is planned for its website
+        <a href="/website/{{ blocked.website_id }}" class="alert-link">{{ blocked.label }}</a>.
+        Excluding the domain would remove that website from the lists of its cities.
+    </div>
+    {% endif %}
     {% if notice %}
     <div class="alert alert-info" role="status">{{ notice }}</div>
     {% endif %}

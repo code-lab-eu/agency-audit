@@ -273,16 +273,28 @@ async def test_countries_show_the_refresh_of_each_source(
         bg = client.get("/country/BG").text
         be = client.get("/country/BE").text
 
-    assert "<th>Refreshed</th>" in countries
-    assert "overture 2026-11-18.0, refreshed 20" in countries
-    assert "overture 2026-10-21.0, refreshed 20" in countries
-    assert re.search(r"overture 2026-11-18\.0 failed [-\d]+: RS has no cities: import", countries)
+    date = r"\d{4}-\d{2}-\d{2}"
+    assert "<th>Places refreshed</th>" in countries
+    assert re.search(rf"{date}, Overture Maps 2026-11-18\.0\s", countries)
+    assert re.search(rf"{date}, Overture Maps 2026-10-21\.0\s", countries)
+    assert re.search(
+        rf"Failed {date}, Overture Maps 2026-11-18\.0: RS has no cities: import", countries
+    )
+    assert "Not refreshed yet" in countries
     # A long error is cut in the table and whole on the page of the country.
     assert long_error not in re.sub(r'title="[^"]*"', "", countries)
-    assert re.search(r"overture 2026-11-18\.0 failed [-\d]+: IO Error: x+\.\.\.<", countries)
-    assert "overture 2026-10-21.0, refreshed 20" in bg
-    assert f": {long_error}</div>" in bg
-    assert "refreshed 20" not in be
+    assert re.search(
+        rf"Failed {date}, Overture Maps 2026-11-18\.0: IO Error: x+\.\.\.\s", countries
+    )
+    assert re.search(
+        rf"Places last refreshed on {date} from Overture Maps release 2026-10-21\.0\.", bg
+    )
+    assert re.search(
+        rf"The refresh from Overture Maps release 2026-11-18\.0 failed on {date}:"
+        r" IO Error: x{200}\s",
+        bg,
+    )
+    assert "refreshed" not in be
     assert "failed" not in be
 
 
@@ -491,9 +503,10 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
     assert f'href="/website/{linked}"' in country
     assert f'href="/website/{linked}"' in city
     assert ">Agency linked</a>" in city
-    assert "No longer found by any source" in linked_page
-    assert "No longer found; last found " in linked_page
+    assert "No longer found by any source. This website is kept because a scraper" in linked_page
+    assert "Not in the latest Overture Maps data. Last seen on 20" in linked_page
     assert "No longer found" not in other_page
+    assert "Not in the latest" not in other_page
 
 
 async def test_country_websites_list_a_website_whose_place_has_no_city(
@@ -1808,12 +1821,19 @@ def test_the_forms_ask_for_confirmation(client: TestClient) -> None:
     )
 
 
-async def test_excluding_the_domain_of_a_phorge_task_website_keeps_the_website(
+async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
     client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
 ) -> None:
+    """The exclusion would delete the places that keep the website in its lists."""
     await record_place(
         fresh_db,
-        Place("overture", "portal", "https://www.portal-test.es/x", city_id=sofia_city_id),
+        Place(
+            "overture",
+            "portal",
+            "https://www.portal-test.es/x",
+            "Portal Test",
+            city_id=sofia_city_id,
+        ),
     )
     await fresh_db.execute("UPDATE websites SET phorge_task_id = 7")
 
@@ -1822,8 +1842,16 @@ async def test_excluding_the_domain_of_a_phorge_task_website_keeps_the_website(
     )
 
     assert response.status_code == 200
-    assert "Added portal-test.es to excluded_domains" in response.text
-    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+    text = " ".join(response.text.split())
+    website_id = await fresh_db.fetchval("SELECT id FROM websites")
+    assert (
+        "portal-test.es cannot be excluded: a scraper exists or is planned for its website"
+        f' <a href="/website/{website_id}" class="alert-link">Portal Test</a>.'
+        " Excluding the domain would remove that website from the lists of its cities."
+    ) in text
+    assert "Added portal-test.es" not in text
+    assert "<span>portal-test.es</span>" not in text
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 1
     assert await fresh_db.fetchval("SELECT phorge_task_id FROM websites") == 7
 
 

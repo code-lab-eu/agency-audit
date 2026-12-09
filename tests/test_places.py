@@ -15,6 +15,7 @@ from agency_audit.config import settings
 from agency_audit.places import (
     Place,
     RebuildResult,
+    ScraperPlannedError,
     add_identity_override,
     link_phorge_task,
     log_found,
@@ -544,6 +545,34 @@ async def test_adding_a_listed_domain_or_removing_an_unlisted_one_skips_the_rebu
 
     assert (stored, added, removed) == ("webnode.es", None, None)
     assert await _overrides(db_conn, "split_by_subdomain") == before
+
+
+async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """The exclusion would delete the places that keep the website in its lists."""
+    sofia = await _city_id(db_conn, "sofia")
+    await record_place(db_conn, _place("a", url="https://www.agency-test.es/sofia", city_id=sofia))
+    await record_place(db_conn, _place("b", url="https://other-test.es/", city_id=sofia))
+    website = await db_conn.fetchval(
+        "UPDATE websites SET phorge_task_id = 7 WHERE url_key = 'agency-test.es' RETURNING id"
+    )
+    before = await _overrides(db_conn, "excluded_domains")
+
+    with pytest.raises(ScraperPlannedError, match="agency-test.es cannot be excluded") as refused:
+        await add_identity_override(db_conn, "excluded_domains", "https://agency-test.es/")
+
+    assert (refused.value.domain, refused.value.website_id) == ("agency-test.es", website)
+    assert refused.value.label == "Agency a"
+    assert await _overrides(db_conn, "excluded_domains") == before
+    assert await db_conn.fetchval("SELECT count(*) FROM places") == 2
+
+    # A domain without such a website is excluded, and another rule is no exclusion.
+    _, rebuilt = await add_identity_override(db_conn, "excluded_domains", "other-test.es")
+    assert rebuilt is not None
+    assert rebuilt.places_deleted == 1
+    _, rebuilt = await add_identity_override(db_conn, "split_by_subdomain", "agency-test.es")
+    assert rebuilt is not None
 
 
 async def test_removing_an_override_ignores_case_and_spaces(db_conn: asyncpg.Connection) -> None:

@@ -347,7 +347,9 @@ the changes on a fresh branch without rewriting history on the shared one.
   place is left.  A change of the overrides (`add_identity_override`, which
   stores an eTLD+1 only, and `remove_identity_override`) runs it in the same
   transaction, unless the change is a no-op, and `db-init` and `serve` run it
-  after the migrations, for a `tldextract` upgrade.  Link a Phorge task with
+  after the migrations, for a `tldextract` upgrade.  Excluding the domain of a
+  website with a Phorge task is refused (`ScraperPlannedError`): it would
+  delete the places that keep the website in its lists.  Link a Phorge task with
   `agency_audit.places.link_phorge_task`, which takes the overrides lock so that
   a rebuild cannot delete the website meanwhile.  The cities of
   a website are the cities of its places (view `website_cities`); its

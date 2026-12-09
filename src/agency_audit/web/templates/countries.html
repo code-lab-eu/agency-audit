@@ -15,7 +15,7 @@
                     <th class="text-end">Websites</th>
                     <th class="text-end">Audited</th>
                     <th class="text-end">Avg Score</th>
-                    <th>Refreshed</th>
+                    <th>Places refreshed</th>
                 </tr>
             </thead>
             <tbody>
@@ -48,7 +48,7 @@
                         <span class="text-muted">—</span>
                         {% endif %}
                     </td>
-                    <td>{% with refreshes = c.refreshes, error_length = 80 %}{% include "_refreshes.html" %}{% endwith %}</td>
+                    <td>{% with refreshes = c.refreshes, compact = true %}{% include "_refreshes.html" %}{% endwith %}</td>
                 </tr>
                 {% endfor %}
             </tbody>

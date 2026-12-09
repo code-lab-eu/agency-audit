@@ -20,6 +20,7 @@ from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.places import (
     RebuildResult,
+    ScraperPlannedError,
     add_identity_override,
     link_phorge_task,
     remove_identity_override,
@@ -79,6 +80,17 @@ def _population(population: int | None) -> str:
 
 
 templates.env.filters["population"] = _population
+
+#: The discovery sources as the dashboard names them, by ``places.source``.
+SOURCE_NAMES = {"overture": "Overture Maps", "osm": "OpenStreetMap", "google": "Google Maps"}
+
+
+def _source_name(source: str) -> str:
+    """The name of a discovery source for a reader, e.g. ``Overture Maps`` for ``overture``."""
+    return SOURCE_NAMES.get(source, source)
+
+
+templates.env.filters["source_name"] = _source_name
 templates.env.globals["phorge_task_url"] = phorge.task_url
 
 
@@ -984,9 +996,10 @@ async def _render_identity_overrides(
     error: str | None = None,
     *,
     notice: str | None = None,
+    blocked: ScraperPlannedError | None = None,
 ) -> HTMLResponse:
-    """Re-render the overrides with a *message* of success, an *error* or a
-    *notice* that nothing changed."""
+    """Re-render the overrides with a *message* of success, an *error*, a
+    *notice* that nothing changed, or the website that *blocked* an exclusion."""
     pool = await get_pool()
     return templates.TemplateResponse(
         request,
@@ -997,6 +1010,7 @@ async def _render_identity_overrides(
             "message": message,
             "error": error,
             "notice": notice,
+            "blocked": blocked,
         },
     )
 
@@ -1010,6 +1024,8 @@ async def htmx_add_identity_override(
     try:
         async with pool.acquire() as conn:
             stored, rebuilt = await add_identity_override(conn, rule, domain)
+    except ScraperPlannedError as exc:
+        return await _render_identity_overrides(request, blocked=exc)
     except ValueError as exc:
         return await _render_identity_overrides(request, error=str(exc))
     if rebuilt is None:
