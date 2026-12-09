@@ -229,8 +229,9 @@ async def refresh_places(
 
     Each place is upserted on ``(source, source_id)``: a new one gets
     ``first_seen``, every one ``last_seen`` now.  A place gets the city of the
-    country whose area contains it (:func:`agency_audit.cities.locate`), none
-    when no city does or it has no coordinates; its key is that of its URL for
+    country whose area contains it, or the nearest one within 20 km
+    (:func:`agency_audit.cities.locate`), none when no city is that near or
+    it has no coordinates; its key is that of its URL for
     *country*.  A place without a URL is stored without a website; a place
     whose URL is on an excluded domain is left out.  The key and the exclusion
     follow the identity overrides stored now.

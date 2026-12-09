@@ -386,7 +386,9 @@ the changes on a fresh branch without rewriting history on the shared one.
   the polygon as WKB, `bbox_*` its bounding box, `division_id` the Overture id;
   `population` is NULL for most small localities, so order by it with
   `NULLS LAST`.  A place gets its city by point-in-polygon in DuckDB `spatial`
-  (`assign_place_cities`); PostgreSQL has no PostGIS.  Every locality is
+  (`cities.locate`); PostgreSQL has no PostGIS.  A place that no city area
+  contains, such as an agency on a pier, gets the nearest city within 20 km
+  (`NEAREST_WITHIN`).  Every locality is
   imported; `AGENCY_AUDIT_CITY_MIN_POPULATION` orders the audits, selects
   the cities of the dashboard list and limits Google discovery
   (`claim_next_city`); every query of pending discovery work (queue, pending

@@ -400,6 +400,40 @@ class TestLocate:
 
         assert locate([(10, 0.01, 0.01)], areas) == {10: 2}
 
+    def test_point_outside_every_area_gets_the_nearest_within_20_km(self) -> None:
+        """An agency on a pier belongs to the city whose area ends at the coastline."""
+        # Two cities on the coast; 0.001 degree of latitude is 111 m.
+        areas = [
+            (1, square_wkb(-4.88, 36.51, 0.02), True),
+            (2, square_wkb(-4.42, 36.72, 0.02), True),
+        ]
+        points = [
+            (10, -4.88, 36.489),  # 111 m south of area 1
+            (11, -4.88, 36.33),  # 17.8 km south of it
+            (12, -4.88, 36.29),  # 22.2 km south of it
+        ]
+
+        assert locate(points, areas) == {10: 1, 11: 1}
+
+    def test_preferred_area_comes_first_of_those_equally_near(self) -> None:
+        """A city and a region around it end at the same coastline."""
+        areas = [
+            (1, square_wkb(-4.88, 36.60, 0.10), False),
+            (2, square_wkb(-4.88, 36.52, 0.02), True),
+            (3, square_wkb(-4.88, 36.53, 0.03), True),
+        ]
+
+        assert locate([(10, -4.88, 36.495)], areas) == {10: 2}
+
+    def test_nearest_area_comes_before_a_preferred_one_farther_away(self) -> None:
+        areas = [
+            (1, square_wkb(-4.88, 36.52, 0.02), False),
+            (2, square_wkb(-4.88, 36.40, 0.02), True),
+        ]
+
+        # 555 m from area 1, 8.3 km from area 2.
+        assert locate([(10, -4.88, 36.495)], areas) == {10: 1}
+
     def test_nothing_to_locate(self) -> None:
         assert locate([], [(1, square_wkb(0, 0, 1), True)]) == {}
         assert locate([(10, 0.0, 0.0)], []) == {}
@@ -418,16 +452,30 @@ class TestAssignPlaceCities:
         assert await _city_of(db_conn, in_getafe) == getafe
         assert await _city_of(db_conn, moved) == pinto
 
-    async def test_place_outside_every_city_loses_its_city(
+    async def test_place_outside_every_city_gets_the_nearest_city(
+        self, db_conn: asyncpg.Connection
+    ) -> None:
+        getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
+        pinto = await insert_city(db_conn, "pinto", 53000, country="ES", lng=-3.6, lat=40.24)
+        # 0.85 km west of Pinto, 1.7 km east of Getafe.
+        between = await _place(db_conn, "between", -3.66, 40.27, getafe)
+
+        assert await assign_place_cities(db_conn, "ES") == 1
+
+        assert await _city_of(db_conn, between) == pinto
+
+    async def test_place_far_from_every_city_loses_its_city(
         self, db_conn: asyncpg.Connection
     ) -> None:
         getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
         await insert_city(db_conn, "pinto", 53000, country="ES", lng=-3.6, lat=40.24)
-        between = await _place(db_conn, "between", -3.665, 40.27, getafe)
+        await insert_city(db_conn, "toledo", 86000, country="ES", lng=-4.02, lat=39.86)
+        # More than 30 km from Pinto and from Toledo, inside the bounding box of the cities.
+        far = await _place(db_conn, "far", -3.6, 39.9, getafe)
 
         assert await assign_place_cities(db_conn, "ES") == 1
 
-        assert await _city_of(db_conn, between) is None
+        assert await _city_of(db_conn, far) is None
 
     async def test_places_without_coordinates_or_abroad_are_left(
         self, db_conn: asyncpg.Connection

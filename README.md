@@ -291,7 +291,8 @@ amount of work:
    `real_estate_agent`, `apartment_agent`, `real_estate_service` and
    `commercial_real_estate`, and not permanently closed (Spain: about 51,000
    places, 45 s, 455 MB received). The places found are upserted and get the
-   city that contains them; the places of the source and country that the
+   city that contains them, or the nearest city within 20 km when none does
+   (an agency on a pier lies outside the area of its city); the places of the source and country that the
    refresh did not find are deleted, with the websites left without places and
    their audits. A website with a Phorge task is never deleted and stays in the
    lists of its cities and countries: its last place in a city, or in the
