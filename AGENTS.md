@@ -198,7 +198,7 @@ agency-audit/
       tick.py                 # Daily bounded run (`agency-audit tick`): refresh one country, audit
       retry.py                # Exponential backoff retry (3 attempts)
       tracking.py             # Progress tracking via discovery_log / audit_log
-    migrations/               # SQL migrations, applied in file name order (001_init … 017_place_refreshes)
+    migrations/               # SQL migrations, applied in file name order (001_init … 018_add_cities_release)
     seed/                     # Seed data (countries.sql)
     web/                      # FastAPI + HTMX + Jinja2 dashboard
       app.py                  # FastAPI app, routes, template filters
