@@ -21,6 +21,7 @@ from agency_audit.cities import (
     assign_place_cities,
     check_release,
     connect_duckdb,
+    ensure_cities,
     fetch_localities,
     import_cities,
     latest_release,
@@ -29,9 +30,25 @@ from agency_audit.cities import (
     unique_slugs,
 )
 from agency_audit.cli import app
+from agency_audit.config import settings
 from tests.db_helpers import insert_city, square_wkb
 
 RELEASE = "2026-11-18.0"
+
+
+def test_connect_duckdb_limits_memory_and_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "duckdb_memory_limit", "2GiB")
+    monkeypatch.setattr(settings, "duckdb_threads", 2)
+
+    con = connect_duckdb()
+    try:
+        limits = con.execute(
+            "SELECT current_setting('memory_limit'), current_setting('threads')"
+        ).fetchone()
+    finally:
+        con.close()
+
+    assert limits == ("2.0 GiB", 2)
 
 
 def _square_wkt(lng: float, lat: float, half: float) -> str:
@@ -384,6 +401,40 @@ class TestLocate:
 
         assert locate([(10, 0.01, 0.01)], areas) == {10: 2}
 
+    def test_point_outside_every_area_gets_the_nearest_within_20_km(self) -> None:
+        """An agency on a pier belongs to the city whose area ends at the coastline."""
+        # Two cities on the coast; 0.001 degree of latitude is 111 m.
+        areas = [
+            (1, square_wkb(-4.88, 36.51, 0.02), True),
+            (2, square_wkb(-4.42, 36.72, 0.02), True),
+        ]
+        points = [
+            (10, -4.88, 36.489),  # 111 m south of area 1
+            (11, -4.88, 36.33),  # 17.8 km south of it
+            (12, -4.88, 36.29),  # 22.2 km south of it
+        ]
+
+        assert locate(points, areas) == {10: 1, 11: 1}
+
+    def test_preferred_area_comes_first_of_those_equally_near(self) -> None:
+        """A city and a region around it end at the same coastline."""
+        areas = [
+            (1, square_wkb(-4.88, 36.60, 0.10), False),
+            (2, square_wkb(-4.88, 36.52, 0.02), True),
+            (3, square_wkb(-4.88, 36.53, 0.03), True),
+        ]
+
+        assert locate([(10, -4.88, 36.495)], areas) == {10: 2}
+
+    def test_nearest_area_comes_before_a_preferred_one_farther_away(self) -> None:
+        areas = [
+            (1, square_wkb(-4.88, 36.52, 0.02), False),
+            (2, square_wkb(-4.88, 36.40, 0.02), True),
+        ]
+
+        # 555 m from area 1, 8.3 km from area 2.
+        assert locate([(10, -4.88, 36.495)], areas) == {10: 1}
+
     def test_nothing_to_locate(self) -> None:
         assert locate([], [(1, square_wkb(0, 0, 1), True)]) == {}
         assert locate([(10, 0.0, 0.0)], []) == {}
@@ -402,16 +453,30 @@ class TestAssignPlaceCities:
         assert await _city_of(db_conn, in_getafe) == getafe
         assert await _city_of(db_conn, moved) == pinto
 
-    async def test_place_outside_every_city_loses_its_city(
+    async def test_place_outside_every_city_gets_the_nearest_city(
+        self, db_conn: asyncpg.Connection
+    ) -> None:
+        getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
+        pinto = await insert_city(db_conn, "pinto", 53000, country="ES", lng=-3.6, lat=40.24)
+        # 0.85 km west of Pinto, 1.7 km east of Getafe.
+        between = await _place(db_conn, "between", -3.66, 40.27, getafe)
+
+        assert await assign_place_cities(db_conn, "ES") == 1
+
+        assert await _city_of(db_conn, between) == pinto
+
+    async def test_place_far_from_every_city_loses_its_city(
         self, db_conn: asyncpg.Connection
     ) -> None:
         getafe = await insert_city(db_conn, "getafe", 185180, country="ES", lng=-3.73, lat=40.3)
         await insert_city(db_conn, "pinto", 53000, country="ES", lng=-3.6, lat=40.24)
-        between = await _place(db_conn, "between", -3.665, 40.27, getafe)
+        await insert_city(db_conn, "toledo", 86000, country="ES", lng=-4.02, lat=39.86)
+        # More than 30 km from Pinto and from Toledo, inside the bounding box of the cities.
+        far = await _place(db_conn, "far", -3.6, 39.9, getafe)
 
         assert await assign_place_cities(db_conn, "ES") == 1
 
-        assert await _city_of(db_conn, between) is None
+        assert await _city_of(db_conn, far) is None
 
     async def test_places_without_coordinates_or_abroad_are_left(
         self, db_conn: asyncpg.Connection
@@ -445,6 +510,44 @@ async def test_import_cities(db_conn: asyncpg.Connection, releases: str) -> None
         in_getafe,
     )
     assert tuple(city) == ("Getafe", "getafe", 185180, "Q8807")
+
+
+async def test_import_cities_stores_the_release_of_the_cities(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    await import_cities(db_conn, "ES", RELEASE, releases)
+    # The release has no locality of Belgium: nothing is imported, no release stored.
+    await import_cities(db_conn, "BE", RELEASE, releases)
+
+    rows = await db_conn.fetch(
+        "SELECT iso, cities_release FROM countries WHERE iso IN ('BE', 'ES') ORDER BY iso"
+    )
+    assert [tuple(r) for r in rows] == [("BE", None), ("ES", RELEASE)]
+
+
+async def test_ensure_cities_imports_missing_and_older_cities(
+    db_conn: asyncpg.Connection, releases: str
+) -> None:
+    """A read of the unreadable directory would raise: current cities are not read again."""
+    unreadable = "/nonexistent-releases"
+
+    imported = await ensure_cities(db_conn, "es", RELEASE, releases)
+
+    assert imported is not None
+    assert imported.localities == 4
+    assert await ensure_cities(db_conn, "ES", RELEASE, unreadable) is None
+    assert await ensure_cities(db_conn, "ES", "2026-10-21.0", unreadable) is None
+
+    # The cities are from an older release than the one asked for.
+    await db_conn.execute("UPDATE countries SET cities_release = '2026-10-21.0' WHERE iso = 'ES'")
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    # The cities were imported before their release was stored.
+    await db_conn.execute("UPDATE countries SET cities_release = NULL WHERE iso = 'ES'")
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    # The country lost its cities.
+    await db_conn.execute("DELETE FROM cities WHERE country = 'ES'")
+    assert await ensure_cities(db_conn, "ES", RELEASE, releases) is not None
+    assert await db_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 4
 
 
 async def test_import_cities_command(

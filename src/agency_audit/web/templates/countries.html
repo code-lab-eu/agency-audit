@@ -15,6 +15,7 @@
                     <th class="text-end">Websites</th>
                     <th class="text-end">Audited</th>
                     <th class="text-end">Avg Score</th>
+                    <th>Places refreshed</th>
                 </tr>
             </thead>
             <tbody>
@@ -46,6 +47,10 @@
                         {% else %}
                         <span class="text-muted">—</span>
                         {% endif %}
+                    </td>
+                    <td class="text-nowrap">
+                        {% if c.refreshed_at %}{{ c.refreshed_at.strftime('%Y-%m-%d') }}{% else %}<span class="text-muted">—</span>{% endif %}
+                        {% if c.refresh_failed %}<span class="badge bg-danger ms-1">Refresh failed</span>{% endif %}
                     </td>
                 </tr>
                 {% endfor %}

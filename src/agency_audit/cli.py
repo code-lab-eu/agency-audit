@@ -743,8 +743,8 @@ def run_all_cmd(
 
 @app.command("tick")
 def tick_cmd():
-    """Daily run: audit up to AGENCY_AUDIT_DAILY_AUDIT_LIMIT websites, then discover one city
-    when no audit is pending."""
+    """Daily run: refresh the places of one country when a source has a newer release, then
+    audit up to AGENCY_AUDIT_DAILY_AUDIT_LIMIT websites."""
     settings.ensure_ready_for("db")
     settings.ensure_ready_for("audit")
 

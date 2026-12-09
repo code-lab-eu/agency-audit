@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.places import (
     RebuildResult,
+    ScraperPlannedError,
     add_identity_override,
     link_phorge_task,
     remove_identity_override,
@@ -80,6 +80,17 @@ def _population(population: int | None) -> str:
 
 
 templates.env.filters["population"] = _population
+
+#: The discovery sources as the dashboard names them, by ``places.source``.
+SOURCE_NAMES = {"overture": "Overture Maps", "osm": "OpenStreetMap", "google": "Google Maps"}
+
+
+def _source_name(source: str) -> str:
+    """The name of a discovery source for a reader, e.g. ``Overture Maps`` for ``overture``."""
+    return SOURCE_NAMES.get(source, source)
+
+
+templates.env.filters["source_name"] = _source_name
 templates.env.globals["phorge_task_url"] = phorge.task_url
 
 
@@ -179,20 +190,63 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             """,
             settings.city_min_population,
         )
-    return [dict(r) for r in rows]
+        refreshes = await _refreshes(conn)
+    countries = []
+    for row in rows:
+        of_country = refreshes.get(row["iso"], [])
+        refreshed = [r["refreshed_at"] for r in of_country if r["refreshed_at"] is not None]
+        countries.append(
+            {
+                **dict(row),
+                # The latest refresh by any source, and whether an attempt failed since.
+                "refreshed_at": max(refreshed, default=None),
+                "refresh_failed": any(r["failed_at"] is not None for r in of_country),
+            }
+        )
+    return countries
+
+
+async def _refreshes(
+    conn: asyncpg.Connection, iso: str | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """The refresh state of each discovery source per country, of *iso* alone when given.
+
+    An entry has the ``release`` and ``refreshed_at`` of the last refresh of
+    the ``source``, ``None`` when it never refreshed the country, and the
+    ``failed_release``, ``failed_at`` and ``error`` of the attempt that failed
+    since, ``None`` when the last attempt succeeded: a refresh forgets the
+    failure before it (:func:`agency_audit.sources.store_refresh`).
+    """
+    rows = await conn.fetch(
+        """
+        SELECT coalesce(r.country, f.country) AS country,
+               coalesce(r.source, f.source) AS source,
+               r.release, r.refreshed_at,
+               f.release AS failed_release, f.failed_at, f.error
+        FROM place_refreshes r
+        FULL JOIN place_refresh_failures f ON f.source = r.source AND f.country = r.country
+        WHERE $1::text IS NULL OR coalesce(r.country, f.country) = $1
+        ORDER BY 1, 2
+        """,
+        iso,
+    )
+    by_country: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_country.setdefault(row["country"], []).append(dict(row))
+    return by_country
 
 
 WEBSITES_PER_PAGE = 50
 
-# The websites of country $1, or of its city with slug $2 when $2 is not NULL, with
-# their display places (wp).
+# The websites of country $1, with a place there, or of its city with slug $2 when $2
+# is not NULL, with their display places (wp).
 _WEBSITES_OF_PLACE = """
     FROM websites w
     LEFT JOIN website_place wp ON wp.website_id = w.id
     WHERE EXISTS (
-        SELECT 1 FROM website_cities wc
-        JOIN cities ci ON ci.id = wc.city_id
-        WHERE wc.website_id = w.id AND ci.country = $1
+        SELECT 1 FROM places p
+        LEFT JOIN cities ci ON ci.id = p.city_id
+        WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $1
           AND ($2::text IS NULL OR ci.slug = $2)
     )
 """
@@ -273,9 +327,9 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> di
             LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
               AND EXISTS (
-                  SELECT 1 FROM website_cities wc
-                  JOIN cities ci ON ci.id = wc.city_id
-                  WHERE wc.website_id = w.id AND ci.country = $2
+                  SELECT 1 FROM places p
+                  LEFT JOIN cities ci ON ci.id = p.city_id
+                  WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $2
               )
             """,
             website_id,
@@ -334,11 +388,13 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
             iso.upper(),
             settings.city_min_population,
         )
+        refreshes = await _refreshes(conn, country["iso"])
 
     return {
         "country": dict(country),
         "cities": [dict(r) for r in cities],
         "min_population": settings.city_min_population,
+        "refreshes": refreshes.get(country["iso"], []),
     }
 
 
@@ -371,37 +427,6 @@ async def _city_row_data(pool: asyncpg.Pool, city_id: int, iso: str) -> dict[str
     return dict(row) if row else None
 
 
-async def _run_city_discovery(city_id: int, iso: str) -> None:
-    """Background task: run Google Maps discovery for a single city.
-
-    ``DiscoveryPipeline.discover_claimed_city`` flips ``discovery_status`` to
-    ``done`` when it finishes and to ``failed`` when it fails, so the polling
-    row stops spinning. The city's own stored ``country`` is used for the
-    discovery query templates — never the caller-supplied ISO — and the lookup
-    is bound to that country so a mismatched request finds nothing.
-    """
-    from agency_audit.discovery import DiscoveryPipeline
-
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT id, label, slug, country, bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax"
-            " FROM cities WHERE id = $1 AND country = $2",
-            city_id,
-            iso.upper(),
-        )
-    if row is None:
-        return
-
-    pipeline = DiscoveryPipeline()
-    try:
-        await pipeline.discover_claimed_city(row)
-    except Exception:
-        logger.exception("Background discovery failed for city %s", city_id)
-    finally:
-        await pipeline.close()
-
-
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -424,7 +449,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
                    co.label AS country_label,
                    string_agg(DISTINCT p.source, ', ' ORDER BY p.source) AS sources
             FROM websites w
-            JOIN places p ON p.url_key = w.url_key AND p.retired_at IS NULL
+            JOIN places p ON p.url_key = w.url_key
             JOIN cities c ON c.id = p.city_id
             JOIN countries co ON co.iso = c.country
             WHERE w.id = $1
@@ -437,13 +462,16 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         places = await conn.fetch(
             """
             SELECT p.id, p.source, p.source_id, p.url, p.name, p.address, p.phone,
-                   p.confidence, p.last_seen, p.retired_at, c.label AS city_label
+                   p.confidence, p.last_seen, c.label AS city_label,
+                   coalesce(p.last_seen < r.refreshed_at, false) AS not_found
             FROM websites w
             JOIN places p ON p.url_key = w.url_key
             LEFT JOIN cities c ON c.id = p.city_id
+            -- A place older than the refresh of its source and country was not
+            -- found by it: the refresh kept it for a website with a Phorge task.
+            LEFT JOIN place_refreshes r ON r.source = p.source AND r.country = p.country
             WHERE w.id = $1
-            ORDER BY p.retired_at IS NOT NULL, p.source = 'osm', p.confidence DESC NULLS LAST,
-                     p.last_seen DESC, p.id
+            ORDER BY p.source = 'osm', p.confidence DESC NULLS LAST, p.last_seen DESC, p.id
             """,
             website_id,
         )
@@ -468,6 +496,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "website": {**dict(row), "audit_data": audit_data},
         "cities": [dict(c) for c in cities],
         "places": [dict(p) for p in places],
+        "found": any(not p["not_found"] for p in places),
         "discovery_logs": [dict(d) for d in discovery_logs],
     }
 
@@ -589,14 +618,6 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
         f"{rebuilt.websites_moved} websites with a Phorge task moved, "
         f"{rebuilt.websites_deleted} websites deleted, {rebuilt.websites_created} created."
     )
-
-
-def _phorge_tasks_lost(rebuilt: RebuildResult) -> list[str]:
-    """One warning per Phorge task whose website the rebuild deleted."""
-    return [
-        f"Website of T{task} deleted: close or relink the task in Phorge."
-        for task in rebuilt.phorge_tasks_lost
-    ]
 
 
 # --- Routes --------------------------------------------------------------------
@@ -729,69 +750,6 @@ async def htmx_discovery_queue(request: Request):
         request,
         "_discovery_queue.html",
         {"data": data},
-    )
-
-
-@app.post("/htmx/discovery/rediscover/{city_id}", response_class=HTMLResponse)
-async def htmx_rediscover_city(request: Request, city_id: int):
-    """Reset a city's discovery_status to 'pending' for re-discovery."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute("UPDATE cities SET discovery_status = 'pending' WHERE id = $1", city_id)
-    data = await _discovery_queue(pool)
-    return templates.TemplateResponse(
-        request,
-        "_discovery_queue.html",
-        {"data": data},
-    )
-
-
-@app.post(
-    "/htmx/country/{iso}/cities/{city_id}/discover",
-    response_class=HTMLResponse,
-)
-async def htmx_discover_city(
-    request: Request,
-    iso: str,
-    city_id: int,
-    background_tasks: BackgroundTasks,
-):
-    """Trigger discovery for a single city in the background and return its row."""
-    pool = await get_pool()
-    city = await _city_row_data(pool, city_id, iso)
-    if city is None:
-        return HTMLResponse("Not found", status_code=404)
-
-    # Guard: a Maps API key is required, else discovery would mark the city
-    # 'done' with zero results. Surface the misconfiguration instead.
-    if not settings.google_maps_api_key:
-        return templates.TemplateResponse(
-            request,
-            "_city_row.html",
-            {"ci": city, "iso": iso, "error": "No Google Maps API key configured"},
-        )
-
-    # Atomic, idempotent transition: only the request that actually flips the row
-    # out of 'in_progress' enqueues a discovery job. Concurrent double-clicks see
-    # no rows updated and fall through to re-rendering the already-running row,
-    # so we never enqueue duplicate Google Places runs for the same city.
-    async with pool.acquire() as conn:
-        transitioned = await conn.fetchval(
-            "UPDATE cities SET discovery_status = 'in_progress', "
-            "discovery_claimed_at = now(), discovery_error = NULL "
-            "WHERE id = $1 AND country = $2 AND discovery_status <> 'in_progress' "
-            "RETURNING id",
-            city_id,
-            iso.upper(),
-        )
-    if transitioned is not None:
-        background_tasks.add_task(_run_city_discovery, city_id, iso)
-
-    city["discovery_status"] = "in_progress"
-    return templates.TemplateResponse(
-        request,
-        "_city_row.html",
-        {"ci": city, "iso": iso},
     )
 
 
@@ -970,10 +928,10 @@ async def _render_identity_overrides(
     error: str | None = None,
     *,
     notice: str | None = None,
-    warnings: Sequence[str] = (),
+    blocked: ScraperPlannedError | None = None,
 ) -> HTMLResponse:
     """Re-render the overrides with a *message* of success, an *error*, a
-    *notice* that nothing changed, and *warnings* of deleted Phorge task websites."""
+    *notice* that nothing changed, or the website that *blocked* an exclusion."""
     pool = await get_pool()
     return templates.TemplateResponse(
         request,
@@ -984,7 +942,7 @@ async def _render_identity_overrides(
             "message": message,
             "error": error,
             "notice": notice,
-            "warnings": warnings,
+            "blocked": blocked,
         },
     )
 
@@ -998,6 +956,8 @@ async def htmx_add_identity_override(
     try:
         async with pool.acquire() as conn:
             stored, rebuilt = await add_identity_override(conn, rule, domain)
+    except ScraperPlannedError as exc:
+        return await _render_identity_overrides(request, blocked=exc)
     except ValueError as exc:
         return await _render_identity_overrides(request, error=str(exc))
     if rebuilt is None:
@@ -1005,9 +965,7 @@ async def htmx_add_identity_override(
             request, notice=f"{stored} is already listed in {rule}: nothing changed."
         )
     return await _render_identity_overrides(
-        request,
-        message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}",
-        warnings=_phorge_tasks_lost(rebuilt),
+        request, message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}"
     )
 
 
@@ -1029,9 +987,7 @@ async def htmx_remove_identity_override(
     message = f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}"
     if rule == "excluded_domains":
         message += " Its places return with the next discovery."
-    return await _render_identity_overrides(
-        request, message=message, warnings=_phorge_tasks_lost(rebuilt)
-    )
+    return await _render_identity_overrides(request, message=message)
 
 
 @app.get("/htmx/recent-activity", response_class=HTMLResponse)

@@ -6,6 +6,7 @@
     <a href="/countries" class="btn btn-outline-secondary btn-sm me-3">← Back</a>
     <h2 class="mb-0">🌍 {{ data.country.label }} <small class="text-muted">({{ data.country.iso }})</small></h2>
 </div>
+{% with refreshes = data.refreshes %}{% include "_refreshes.html" %}{% endwith %}
 
 <div class="row">
     <div class="col-md-7">
@@ -20,14 +21,13 @@
                             <th class="text-end">Websites</th>
                             <th class="text-end">Audited</th>
                             <th>Status</th>
-                            <th class="text-end">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for ci in data.cities %}
                         {% include "_city_row.html" %}
                         {% else %}
-                        <tr><td colspan="6" class="text-muted text-center py-3">No cities imported</td></tr>
+                        <tr><td colspan="5" class="text-muted text-center py-3">No cities imported</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

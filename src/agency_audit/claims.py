@@ -26,13 +26,14 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     """Claim up to *limit* pending websites for audit.
 
     The websites in a city of at least ``AGENCY_AUDIT_CITY_MIN_POPULATION``
-    come first, those of the most populous city first; then the others,
-    oldest first.
+    come first, those of the most populous city first; then the other
+    websites with a city, then those without a city, oldest first.
 
     Args:
         limit: Maximum number of websites to claim.
-        country: ISO code; when given, only websites linked to a city in that
-            country are claimed.
+        country: ISO code; when given, only the websites with a place in that
+            country are claimed, and those without any place: a website with a
+            Phorge task that no source finds any more stays queued.
 
     Returns:
         The claimed rows (id, url, label), now
@@ -46,24 +47,23 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
         WHERE id IN (
             SELECT w.id
             FROM websites w
+            LEFT JOIN LATERAL (
+                SELECT max(c.population) FILTER (WHERE c.population >= $3) AS population,
+                       count(c.id) > 0 AS has_city,
+                       count(*) > 0 AS has_place
+                FROM places p
+                LEFT JOIN cities c ON c.id = p.city_id
+                WHERE p.url_key = w.url_key
+                  AND ($2::text IS NULL OR coalesce(p.country, c.country) = $2)
+            ) wp ON true
             WHERE w.audit_status = 'pending'
               AND w.audit_attempts < 3
-              AND ($2::text IS NULL OR EXISTS (
-                  SELECT 1
-                  FROM website_cities wc
-                  JOIN cities c ON c.id = wc.city_id
-                  WHERE wc.website_id = w.id AND c.country = $2
+              AND ($2::text IS NULL OR wp.has_place OR NOT EXISTS (
+                  SELECT 1 FROM places p WHERE p.url_key = w.url_key
               ))
-            ORDER BY (
-                SELECT max(c.population)
-                FROM website_cities wc
-                JOIN cities c ON c.id = wc.city_id
-                WHERE wc.website_id = w.id
-                  AND c.population >= $3
-                  AND ($2::text IS NULL OR c.country = $2)
-            ) DESC NULLS LAST, w.id
+            ORDER BY wp.population DESC NULLS LAST, wp.has_city DESC, w.id
             LIMIT $1
-            FOR UPDATE SKIP LOCKED
+            FOR UPDATE OF w SKIP LOCKED
         )
         RETURNING id, url, label
         """,
@@ -74,9 +74,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     return claimed
 
 
-async def claim_next_city(
-    country: str | None = None, among_largest: int | None = None
-) -> asyncpg.Record | None:
+async def claim_next_city(country: str | None = None) -> asyncpg.Record | None:
     """Claim the largest pending city for discovery.
 
     Only a city with at least ``AGENCY_AUDIT_CITY_MIN_POPULATION`` people is
@@ -86,8 +84,6 @@ async def claim_next_city(
     Args:
         country: ISO code; when omitted, the largest pending city of any
             country is claimed.
-        among_largest: When given, only a city among the *among_largest*
-            most populous cities of its country is claimed.
 
     Returns:
         The claimed row (id, country, label, slug, population and the
@@ -103,15 +99,8 @@ async def claim_next_city(
             SELECT c.id
             FROM cities c
             WHERE c.discovery_status = 'pending'
-              AND c.population >= $3
+              AND c.population >= $2
               AND ($1::text IS NULL OR c.country = $1)
-              AND ($2::int IS NULL OR c.id IN (
-                  SELECT l.id
-                  FROM cities l
-                  WHERE l.country = c.country
-                  ORDER BY l.population DESC NULLS LAST, l.id
-                  LIMIT $2
-              ))
             ORDER BY c.population DESC, c.id
             LIMIT 1
             FOR UPDATE OF c SKIP LOCKED
@@ -120,7 +109,6 @@ async def claim_next_city(
                   bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
         """,
         country.upper() if country else None,
-        among_largest,
         settings.city_min_population,
     )
 

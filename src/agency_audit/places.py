@@ -9,20 +9,24 @@ its website is the registrable domain, with the home page of a place host as
 its URL (:func:`agency_audit.urls.website_url`).  A place whose URL is on an excluded
 domain (a portal or a social network) is not recorded.
 
-The cities of a website are the cities of its active places (the
-``website_cities`` view); its display name, phone and address come from its
-active place with the highest confidence, OpenStreetMap records last (the
-``website_place`` view).
+The cities of a website are the cities of its places (the ``website_cities``
+view); its display name, phone and address come from its place with the
+highest confidence, OpenStreetMap records last (the ``website_place`` view).
+
+A source refreshes the places of a country at once (:func:`refresh_places`):
+the places it found are upserted, those of the source and country it did not
+find are deleted.  A place without a website is stored without one.
 
 Websites are derived from places: :func:`rebuild_websites` recomputes the keys
 when the identity rules change and rebuilds the websites from the places,
-keeping each website's link to its Phorge scraping task.  The rules are the
+keeping each website with a Phorge scraping task.  The rules are the
 rows of ``website_identity_overrides``; :func:`add_identity_override` and
 :func:`remove_identity_override` change them and rebuild the websites.
 
-Lock order: a transaction that changes the overrides or rebuilds the websites
-holds ``website_identity_overrides`` in SHARE ROW EXCLUSIVE mode, and
-:func:`record_place` and :func:`link_phorge_task` hold it in SHARE mode.
+Lock order: a transaction that changes the overrides, refreshes the places of
+a country or rebuilds the websites holds ``website_identity_overrides`` in
+SHARE ROW EXCLUSIVE mode, before it writes a place, and :func:`record_place`
+and :func:`link_phorge_task` hold it in SHARE mode.
 Recording places goes on in parallel, a rebuild waits for the places being
 recorded, and a place is recorded before a rule change and its rebuild or after
 them, by the new rules.  A Phorge task is linked before a rebuild, which then
@@ -31,6 +35,7 @@ keeps the website, or after it, to a website that still exists.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections import Counter, defaultdict
@@ -40,6 +45,8 @@ from typing import Any
 
 import asyncpg
 
+from agency_audit.cities import locate
+from agency_audit.config import settings
 from agency_audit.urls import (
     OVERRIDE_RULES,
     IdentityRules,
@@ -62,12 +69,14 @@ class Place:
     """A place record as a source delivers it.
 
     ``url`` is the URL as the source gives it, e.g. the branch URL
-    ``https://www.redpiso.es/oficina/madrid-retiro``; ``raw`` is the source record.
+    ``https://www.redpiso.es/oficina/madrid-retiro``, ``None`` for a place
+    without a website; ``country`` is the country the source found the place
+    in, the country of its city when not given; ``raw`` is the source record.
     """
 
     source: str
     source_id: str
-    url: str
+    url: str | None
     name: str | None = None
     address: str | None = None
     phone: str | None = None
@@ -75,7 +84,14 @@ class Place:
     lng: float | None = None
     confidence: float | None = None
     city_id: int | None = None
+    country: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict)
+
+
+def _check_source(source: str) -> None:
+    """Raise ``ValueError`` when *source* is not one of :data:`PLACE_SOURCES`."""
+    if source not in PLACE_SOURCES:
+        raise ValueError(f"unknown place source: {source!r}")
 
 
 @dataclass(frozen=True)
@@ -90,8 +106,8 @@ class RecordedPlace:
 async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace | None:
     """Store a place and make sure its website exists.
 
-    A place seen before is updated with the new record, marked seen now and
-    active again; it keeps the city it was first recorded with, so a place
+    A place seen before is updated with the new record and marked seen now;
+    it keeps the city it was first recorded with, so a place
     found by the searches of two cities stays in the first one.  A website is
     created, with the place name as its label and the home page of the place
     host as its URL, when no website has the ``url_key`` of the place: the key
@@ -106,13 +122,15 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
         website are left out.
 
     Raises:
-        ValueError: The source is not one of :data:`PLACE_SOURCES`, or the
-            source id is empty.
+        ValueError: The source is not one of :data:`PLACE_SOURCES`, the source
+            id is empty, or the place has no URL (:func:`refresh_places`
+            stores such places).
     """
-    if place.source not in PLACE_SOURCES:
-        raise ValueError(f"unknown place source: {place.source!r}")
+    _check_source(place.source)
     if not place.source_id:
         raise ValueError("empty place source id")
+    if place.url is None:
+        raise ValueError("place without a URL")
 
     async with conn.transaction():
         await conn.execute("LOCK TABLE website_identity_overrides IN SHARE MODE")
@@ -120,7 +138,7 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
         if is_excluded(place.url, rules=rules):
             return None
         # The city of a place seen before stays the one it was first recorded with.
-        country: str | None = await conn.fetchval(
+        country: str | None = place.country or await conn.fetchval(
             """
             SELECT country FROM cities
             WHERE id = coalesce(
@@ -135,8 +153,8 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
         place_id: int = await conn.fetchval(
             """
             INSERT INTO places (source, source_id, url, url_key, name, address, phone,
-                                lat, lng, confidence, city_id, raw)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+                                lat, lng, confidence, city_id, raw, country)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
             ON CONFLICT (source, source_id) DO UPDATE SET
                 url        = EXCLUDED.url,
                 url_key    = EXCLUDED.url_key,
@@ -148,8 +166,8 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
                 confidence = EXCLUDED.confidence,
                 city_id    = coalesce(places.city_id, EXCLUDED.city_id),
                 raw        = EXCLUDED.raw,
-                last_seen  = now(),
-                retired_at = NULL
+                country    = EXCLUDED.country,
+                last_seen  = now()
             RETURNING id
             """,
             place.source,
@@ -164,6 +182,7 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
             place.confidence,
             place.city_id,
             json.dumps(dict(place.raw), default=str),
+            country,
         )
         website_id: int | None = await conn.fetchval(
             """
@@ -194,20 +213,183 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
 
 
 @dataclass(frozen=True)
-class RebuildResult:
-    """The rows :func:`rebuild_websites` changed.
+class PlaceRefresh:
+    """What :func:`refresh_places` changed."""
 
-    *phorge_tasks_lost* holds the ids of the Phorge tasks whose website was
-    deleted, counted in *websites_deleted*: the task links to a website that is
-    gone, so a person has to close or relink it.
+    created: int
+    updated: int
+    deleted: int
+    websites: RebuildResult
+
+
+async def refresh_places(
+    conn: asyncpg.Connection, source: str, country: str, places: Sequence[Place]
+) -> PlaceRefresh:
+    """Make the places of *source* in *country* the places of a complete refresh.
+
+    Each place is upserted on ``(source, source_id)``: a new one gets
+    ``first_seen``, every one ``last_seen`` now.  A place gets the city of the
+    country whose area contains it, or the nearest one within 20 km
+    (:func:`agency_audit.cities.locate`), none when no city is that near or
+    it has no coordinates; its key is that of its URL for
+    *country*.  A place without a URL is stored without a website; a place
+    whose URL is on an excluded domain is left out.  The key and the exclusion
+    follow the identity overrides stored now.
+
+    The places of *source* in *country* that *places* does not hold are then
+    deleted (AGENTS.md, "Data is disposable"), and the websites follow the
+    places (:func:`rebuild_websites`): those left without places are deleted
+    with their audits, and those of new keys are created.  A website with a
+    Phorge task stays where it is listed: its last place in a city, or in the
+    country when the place has no city, is not deleted.  Such a place keeps
+    its ``last_seen``, so it is older than the refresh of its source and
+    country (``place_refreshes.refreshed_at``), and goes once the website has
+    another place there.  It all happens in one transaction, so a refresh that
+    fails changes nothing.
+
+    Raises:
+        ValueError: *source* is not one of :data:`PLACE_SOURCES`; *places* is
+            empty: a read that found nothing is taken for a failed one; or the
+            places to store are fewer than
+            ``AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO`` of those *source* has in
+            *country*: a faulty read would delete the rest, with their websites
+            and audits.
     """
+    _check_source(source)
+    country = country.upper()
+    if not places:
+        raise ValueError(f"no {source} places found in {country}; nothing changed")
+
+    by_id = {p.source_id: p for p in places}
+    areas = await conn.fetch(
+        "SELECT id, geometry, division_class IS NOT NULL AS preferred FROM cities"
+        " WHERE country = $1",
+        country,
+    )
+    cities = await asyncio.to_thread(
+        locate,
+        [
+            (n, p.lng, p.lat)
+            for n, p in enumerate(by_id.values())
+            if p.lng is not None and p.lat is not None
+        ],
+        [(a["id"], a["geometry"], a["preferred"]) for a in areas],
+    )
+
+    async with conn.transaction():
+        await _lock_identity_overrides(conn)
+        rules = await load_identity_rules(conn)
+        records = [
+            (
+                p.source_id,
+                p.url,
+                website_key(p.url, country, rules=rules) if p.url is not None else None,
+                p.name,
+                p.address,
+                p.phone,
+                p.lat,
+                p.lng,
+                p.confidence,
+                cities.get(n),
+                json.dumps(dict(p.raw), default=str),
+            )
+            for n, p in enumerate(by_id.values())
+            if p.url is None or not is_excluded(p.url, rules=rules)
+        ]
+        stored: int = await conn.fetchval(
+            "SELECT count(*) FROM places WHERE source = $1 AND country = $2", source, country
+        )
+        if len(records) < settings.refresh_min_found_ratio * stored:
+            raise ValueError(
+                f"{source} found {len(records)} places in {country}, fewer than"
+                f" {settings.refresh_min_found_ratio:.0%} of the {stored} stored; nothing changed"
+            )
+        await conn.execute(
+            """
+            CREATE TEMPORARY TABLE refreshed_places (
+                source_id TEXT, url TEXT, url_key TEXT, name TEXT, address TEXT, phone TEXT,
+                lat DOUBLE PRECISION, lng DOUBLE PRECISION, confidence DOUBLE PRECISION,
+                city_id INTEGER, raw TEXT
+            ) ON COMMIT DROP
+            """
+        )
+        await conn.copy_records_to_table("refreshed_places", records=records)
+        upserted = await conn.fetch(
+            """
+            INSERT INTO places (source, source_id, url, url_key, name, address, phone,
+                                lat, lng, confidence, city_id, country, raw)
+            SELECT $1, source_id, url, url_key, name, address, phone,
+                   lat, lng, confidence, city_id, $2, raw::jsonb
+            FROM refreshed_places
+            ON CONFLICT (source, source_id) DO UPDATE SET
+                url        = EXCLUDED.url,
+                url_key    = EXCLUDED.url_key,
+                name       = EXCLUDED.name,
+                address    = EXCLUDED.address,
+                phone      = EXCLUDED.phone,
+                lat        = EXCLUDED.lat,
+                lng        = EXCLUDED.lng,
+                confidence = EXCLUDED.confidence,
+                city_id    = EXCLUDED.city_id,
+                country    = EXCLUDED.country,
+                raw        = EXCLUDED.raw,
+                last_seen  = now()
+            RETURNING (xmax = 0) AS created
+            """,
+            source,
+            country,
+        )
+        deleted = await conn.fetchval(
+            """
+            WITH deleted AS (
+                DELETE FROM places p
+                WHERE p.source = $1 AND p.country = $2
+                  AND NOT EXISTS (SELECT 1 FROM refreshed_places r
+                                  WHERE r.source_id = p.source_id)
+                  -- The last place of a website with a Phorge task in its city,
+                  -- or in the country when it has no city, stays: o is another
+                  -- place of the website there that this refresh does not delete.
+                  AND NOT (
+                      EXISTS (SELECT 1 FROM websites w
+                              WHERE w.url_key = p.url_key AND w.phorge_task_id IS NOT NULL)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM places o
+                          WHERE o.url_key = p.url_key AND o.id <> p.id
+                            AND CASE WHEN p.city_id IS NULL THEN o.country = p.country
+                                     ELSE o.city_id = p.city_id END
+                            AND (o.source <> $1 OR o.country IS DISTINCT FROM $2
+                                 OR EXISTS (SELECT 1 FROM refreshed_places r
+                                            WHERE r.source_id = o.source_id))
+                      )
+                  )
+                RETURNING 1
+            )
+            SELECT count(*) FROM deleted
+            """,
+            source,
+            country,
+        )
+        # ON COMMIT DROP does not fire when the caller's transaction goes on.
+        await conn.execute("DROP TABLE refreshed_places")
+        websites = await rebuild_websites(conn)
+    created = sum(1 for row in upserted if row["created"])
+    return PlaceRefresh(
+        created=created,
+        updated=len(upserted) - created,
+        deleted=int(deleted),
+        websites=websites,
+    )
+
+
+@dataclass(frozen=True)
+class RebuildResult:
+    """The rows :func:`rebuild_websites` changed."""
 
     places_rekeyed: int
     places_deleted: int
     websites_moved: int
     websites_deleted: int
     websites_created: int
-    phorge_tasks_lost: tuple[int, ...] = ()
 
 
 def _home_page(urls: Sequence[str], rules: IdentityRules) -> str:
@@ -236,21 +418,25 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     discovery and audits regenerate all of it.
 
     The exception is the link to a Phorge scraping task, a person's decision
-    that nothing regenerates.  A website with a task keeps its row, and so its
-    id, which the task description links to: it takes the new key most of its
-    places have, the home page of that key as its URL, and waits for a new
-    audit.  A website without a task that holds that key gives way.  When the
-    key is taken by another website with a task, one whose key is unchanged or
-    one with a lower task id, or when no place of the website is left, the
-    website is deleted, a warning names its task and the result lists it
-    (:attr:`RebuildResult.phorge_tasks_lost`).
+    that nothing regenerates (AGENTS.md, "Data is disposable"): a website with
+    a task is never deleted, and keeps its row, and so its id, which the task
+    description links to.  When the key of its places changed, it takes the
+    new key most of its places have, the home page of that key as its URL, and
+    waits for a new audit; a website without a task that holds that key gives
+    way.  When that key is taken by another website with a task, one whose key
+    is unchanged or one with a lower task id, the website keeps its old key and
+    a warning names its task.  A website with a task whose places are all
+    gone keeps its row and key too and stays queued for audits; it is in no
+    list of a city or country, which is why a refresh keeps its last place
+    (:func:`refresh_places`) and an exclusion of its domain is refused
+    (:func:`add_identity_override`).
     """
     async with conn.transaction():
         await _lock_identity_overrides(conn)
         rules = await load_identity_rules(conn)
         places = await conn.fetch(
             """
-            SELECT p.id, p.url, p.url_key, p.name, c.country
+            SELECT p.id, p.url, p.url_key, p.name, coalesce(p.country, c.country) AS country
             FROM places p
             LEFT JOIN cities c ON c.id = p.city_id
             WHERE p.url IS NOT NULL
@@ -271,7 +457,7 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
             by_key[key].append(place)
             new_keys[place["url_key"]][key] += 1
 
-        moves, tasks_lost = await _move_linked_websites(conn, by_key, new_keys, rules)
+        moves = await _move_linked_websites(conn, by_key, new_keys, rules)
 
         await conn.execute("DELETE FROM places WHERE id = ANY($1::int[])", excluded)
         await conn.execute(
@@ -288,6 +474,7 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
             WITH deleted AS (
                 DELETE FROM websites w
                 WHERE NOT EXISTS (SELECT 1 FROM places p WHERE p.url_key = w.url_key)
+                  AND w.phorge_task_id IS NULL
                 RETURNING 1
             )
             SELECT count(*) FROM deleted
@@ -308,7 +495,6 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
         websites_moved=moves,
         websites_deleted=websites_deleted,
         websites_created=len(created),
-        phorge_tasks_lost=tasks_lost,
     )
 
 
@@ -317,12 +503,13 @@ async def _move_linked_websites(
     by_key: Mapping[str, Sequence[asyncpg.Record]],
     new_keys: Mapping[str | None, Counter[str]],
     rules: IdentityRules,
-) -> tuple[int, tuple[int, ...]]:
+) -> int:
     """Give each website with a Phorge task whose key changed the new key of its places.
 
     *by_key* holds the places of each new key, *new_keys* the new keys of the
-    places of each old key.  Returns the number of websites moved and the ids
-    of the tasks whose website is left to be deleted.
+    places of each old key.  A website that has no place left, or whose new
+    key another website with a task holds, keeps its key.  Returns the number
+    of websites moved.
     """
     linked = await conn.fetch(
         "SELECT id, url, url_key, phorge_task_id FROM websites"
@@ -330,31 +517,29 @@ async def _move_linked_websites(
     )
     held = {w["url_key"] for w in linked if w["url_key"] in by_key}
     moves: dict[int, str] = {}
-    lost: list[int] = []
     for website in linked:
         if website["url_key"] in by_key:
             continue
         counts = new_keys.get(website["url_key"])
         if not counts:
-            logger.warning(
-                "Website %d (%s) of Phorge task T%d has no place left and is deleted",
+            logger.info(
+                "Website %d (%s) of Phorge task T%d is found by no source; it stays",
                 website["id"],
                 website["url"],
                 website["phorge_task_id"],
             )
-            lost.append(website["phorge_task_id"])
             continue
         key = min(counts, key=lambda k: (-counts[k], k))
         if key in held:
             logger.warning(
                 "Website %d (%s) of Phorge task T%d becomes %s, which has another Phorge task;"
-                " it is deleted: close the duplicate task in Phorge",
+                " it keeps its key %s: close the duplicate task in Phorge",
                 website["id"],
                 website["url"],
                 website["phorge_task_id"],
                 key,
+                website["url_key"],
             )
-            lost.append(website["phorge_task_id"])
             continue
         held.add(key)
         moves[website["id"]] = key
@@ -374,12 +559,49 @@ async def _move_linked_websites(
         list(moves.values()),
         [_home_page([p["url"] for p in by_key[key]], rules) for key in moves.values()],
     )
-    return len(moves), tuple(lost)
+    return len(moves)
 
 
 def _check_rule(rule: str) -> None:
     if rule not in OVERRIDE_RULES:
         raise ValueError(f"unknown identity override: {rule!r}")
+
+
+class ScraperPlannedError(ValueError):
+    """The exclusion of a domain would take a website with a Phorge task off its lists."""
+
+    def __init__(self, domain: str, website_id: int, label: str) -> None:
+        super().__init__(
+            f"{domain} cannot be excluded: a scraper exists or is planned for its website"
+            f" {label}. Excluding the domain would remove that website from the lists of"
+            " its cities."
+        )
+        self.domain = domain
+        self.website_id = website_id
+        self.label = label
+
+
+async def _website_with_task_on(conn: asyncpg.Connection, domain: str) -> asyncpg.Record | None:
+    """A website with a Phorge task that is on *domain*, or has a place on it; ``None`` if none.
+
+    The row has the ``id`` of the website and the ``label`` the dashboard shows for it.
+    """
+    rules = IdentityRules(excluded_domains=frozenset({domain}))
+    rows = await conn.fetch(
+        """
+        SELECT w.id, coalesce(wp.name, w.label, w.url) AS label, w.url, p.url AS place_url
+        FROM websites w
+        LEFT JOIN website_place wp ON wp.website_id = w.id
+        LEFT JOIN places p ON p.url_key = w.url_key
+        WHERE w.phorge_task_id IS NOT NULL
+        ORDER BY w.phorge_task_id, w.id, p.id
+        """
+    )
+    for row in rows:
+        urls = (row["url"], row["place_url"])
+        if any(url is not None and is_excluded(url, rules=rules) for url in urls):
+            return row
+    return None
 
 
 async def add_identity_override(
@@ -399,6 +621,9 @@ async def add_identity_override(
     Raises:
         ValueError: *rule* is not one of :data:`agency_audit.urls.OVERRIDE_RULES`,
             *domain* has no registrable domain, or it is listed in another rule.
+        ScraperPlannedError: *rule* is ``excluded_domains`` and a website with a
+            Phorge task is on *domain*: the exclusion would delete its places,
+            and with them the website from the lists of its cities.
     """
     _check_rule(rule)
     stored = override_domain(domain)
@@ -411,6 +636,10 @@ async def add_identity_override(
             return stored, None
         if listed is not None:
             raise ValueError(f"{stored} is already listed in {listed}: remove it there first")
+        if rule == "excluded_domains":
+            website = await _website_with_task_on(conn, stored)
+            if website is not None:
+                raise ScraperPlannedError(stored, website["id"], website["label"])
         await conn.execute(
             "INSERT INTO website_identity_overrides (rule, domain) VALUES ($1, $2)", rule, stored
         )

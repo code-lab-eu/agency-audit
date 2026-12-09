@@ -10,7 +10,11 @@ A place gets its city by its coordinates: the locality whose polygon contains
 it (:func:`assign_place_cities`).  Localities overlap: Overture files some
 administrative areas as localities too, without a class, such as the comarca
 Barcelonès around Barcelona or the districts of Sofia.  A locality with a class
-(city, town, village, hamlet) is preferred, then the smallest one.
+(city, town, village, hamlet) is preferred, then the smallest one.  A place
+that no polygon contains gets the nearest locality within 20 km
+(:data:`NEAREST_WITHIN`): the polygon of a city ends at the coastline, and an
+agency on a pier or in a marina lies some metres outside it (Spain, release
+2026-11-18.0: 18 of 50,115 places, 1 to 312 m outside).
 
 The point-in-polygon test runs in DuckDB ``spatial``, the engine the Overture
 data is read with: PostgreSQL stores the polygons as WKB and needs no PostGIS.
@@ -33,6 +37,8 @@ import asyncpg
 import duckdb
 import httpx
 
+from agency_audit.config import settings
+
 logger = logging.getLogger(__name__)
 
 OVERTURE_RELEASES = "s3://overturemaps-us-west-2/release"
@@ -45,6 +51,15 @@ STAC_CATALOG_URL = "https://stac.overturemaps.org/catalog.json"
 
 RELEASE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}\.\d+")
 """The form of an Overture release name, e.g. ``2026-11-18.0``."""
+
+NEAREST_WITHIN = 20_000
+"""Metres within which a point that no area contains gets the nearest area."""
+
+SAME_DISTANCE = 100
+"""Metres by which two areas may differ in distance to a point and count as equally near."""
+
+METRIC_CRS = "EPSG:3035"
+"""ETRS89-extended / LAEA Europe: coordinates in metres, for the distance to an area."""
 
 
 @dataclass(frozen=True)
@@ -93,11 +108,16 @@ def connect_duckdb() -> duckdb.DuckDBPyConnection:
     """An in-memory DuckDB connection with ``httpfs`` and ``spatial`` loaded.
 
     The image build installs both extensions (``Dockerfile``), so ``INSTALL``
-    downloads nothing there; elsewhere it downloads them once.
+    downloads nothing there; elsewhere it downloads them once.  Its memory and
+    threads are limited to ``AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT`` and
+    ``AGENCY_AUDIT_DUCKDB_THREADS``: by default DuckDB takes 80% of the RAM and
+    every core.
     """
     con = duckdb.connect()
     con.execute("INSTALL httpfs; LOAD httpfs; INSTALL spatial; LOAD spatial;")
     con.execute(f"SET s3_region = '{OVERTURE_REGION}'")
+    con.execute(f"SET memory_limit = '{settings.duckdb_memory_limit}'")
+    con.execute(f"SET threads = {settings.duckdb_threads}")
     return con
 
 
@@ -341,7 +361,12 @@ def locate(
 
     Returns:
         The id of the area that contains each point that one contains.  Of
-        several, a preferred area comes first, then the smallest.
+        several, a preferred area comes first, then the smallest.  A point
+        that no area contains, such as an agency on a pier, gets the nearest
+        area within :data:`NEAREST_WITHIN`; of the areas no more than
+        :data:`SAME_DISTANCE` farther than the nearest, as overlapping areas
+        with the same coastline are, a preferred one comes first, then the
+        smallest.  A point farther from every area gets none.
     """
     if not points or not areas:
         return {}
@@ -372,19 +397,73 @@ def locate(
                 "lat": [p[2] for p in points],
             },
         )
-        rows = con.execute(
-            """
-            SELECT p.id, a.id
-            FROM point p
-            JOIN area a ON ST_Contains(a.geometry, p.geometry)
-            QUALIFY row_number() OVER (
-                PARTITION BY p.id ORDER BY a.preferred DESC, a.size, a.id
-            ) = 1
-            """
-        ).fetchall()
+        located = dict(
+            con.execute(
+                """
+                SELECT p.id, a.id
+                FROM point p
+                JOIN area a ON ST_Contains(a.geometry, p.geometry)
+                QUALIFY row_number() OVER (
+                    PARTITION BY p.id ORDER BY a.preferred DESC, a.size, a.id
+                ) = 1
+                """
+            ).fetchall()
+        )
+        if len(located) < len(points):
+            located.update(_nearest(con, list(located)))
     finally:
         con.close()
-    return {point_id: area_id for point_id, area_id in rows}
+    return located
+
+
+def _nearest(con: duckdb.DuckDBPyConnection, located: Sequence[int]) -> dict[int, int]:
+    """The nearest area within :data:`NEAREST_WITHIN` of each point not in *located*.
+
+    Reads the tables ``point`` and ``area`` of :func:`locate`.  Distances are
+    in metres, in :data:`METRIC_CRS`.
+    """
+    transform = f"ST_Transform(geometry, 'EPSG:4326', '{METRIC_CRS}', always_xy := true)"
+    con.execute(
+        f"""
+        CREATE TABLE outside AS
+        SELECT id, geometry, ST_X(geometry) AS x, ST_Y(geometry) AS y
+        FROM (SELECT id, {transform} AS geometry FROM point WHERE id NOT IN (SELECT unnest($ids)))
+        """,
+        {"ids": list(located)},
+    )
+    con.execute(
+        f"""
+        CREATE TABLE metric AS
+        SELECT id, preferred, size, geometry,
+               ST_XMin(geometry) AS xmin, ST_XMax(geometry) AS xmax,
+               ST_YMin(geometry) AS ymin, ST_YMax(geometry) AS ymax
+        FROM (SELECT id, preferred, size, {transform} AS geometry FROM area)
+        """
+    )
+    rows = con.execute(
+        """
+        WITH near AS (
+            SELECT o.id AS point_id, a.id AS area_id, a.preferred, a.size,
+                   ST_Distance(a.geometry, o.geometry) AS metres
+            FROM outside o
+            JOIN metric a ON o.x BETWEEN a.xmin - $within AND a.xmax + $within
+                         AND o.y BETWEEN a.ymin - $within AND a.ymax + $within
+        ),
+        within AS (
+            SELECT *, min(metres) OVER (PARTITION BY point_id) AS least
+            FROM near
+            WHERE metres <= $within
+        )
+        SELECT point_id, area_id
+        FROM within
+        WHERE metres <= least + $same
+        QUALIFY row_number() OVER (
+            PARTITION BY point_id ORDER BY preferred DESC, size, area_id
+        ) = 1
+        """,
+        {"within": NEAREST_WITHIN, "same": SAME_DISTANCE},
+    ).fetchall()
+    return dict(rows)
 
 
 async def assign_place_cities(conn: asyncpg.Connection, country: str) -> int:
@@ -392,7 +471,8 @@ async def assign_place_cities(conn: asyncpg.Connection, country: str) -> int:
 
     The places tested are those inside the bounding box of the cities of the
     country that have no city or a city of the country; one that no city of
-    the country contains is left without a city.
+    the country contains gets the nearest one within :data:`NEAREST_WITHIN`
+    (:func:`locate`), and is left without a city when none is that near.
 
     Returns:
         The number of places whose city changed.
@@ -453,11 +533,17 @@ async def import_cities(
     """Import the localities of *country* from an Overture release as its cities.
 
     The places of the country then get their city by their coordinates
-    (:func:`assign_place_cities`).
+    (:func:`assign_place_cities`), and *release* is stored as the release of
+    the cities of the country (``countries.cities_release``), unless the
+    release has no locality of it.
     """
     country = country.upper()
     localities = await asyncio.to_thread(fetch_localities, country, release, releases)
     stored = await store_localities(conn, country, localities)
+    if localities:
+        await conn.execute(
+            "UPDATE countries SET cities_release = $2 WHERE iso = $1", country, release
+        )
     located = await assign_place_cities(conn, country)
     logger.info(
         "Imported %d localities of %s from Overture %s: %d created, %d updated, %d deleted; "
@@ -471,3 +557,27 @@ async def import_cities(
         located,
     )
     return CityImport(country, release, len(localities), stored, located)
+
+
+async def ensure_cities(
+    conn: asyncpg.Connection, country: str, release: str, releases: str | None = None
+) -> CityImport | None:
+    """Import the cities of *country* from *release* unless it has them from it or a later one.
+
+    A country without cities is imported, and one whose cities have no stored
+    release: they were imported before the release was stored.
+
+    Returns:
+        The import, or ``None`` when the cities were current.
+    """
+    country = country.upper()
+    row = await conn.fetchrow(
+        "SELECT cities_release,"
+        " EXISTS (SELECT 1 FROM cities WHERE country = countries.iso) AS has_cities"
+        " FROM countries WHERE iso = $1",
+        country,
+    )
+    current = row is not None and row["cities_release"] is not None
+    if current and row["has_cities"] and row["cities_release"] >= release:
+        return None
+    return await import_cities(conn, country, release, releases)

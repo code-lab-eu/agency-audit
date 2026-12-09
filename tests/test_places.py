@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import asyncpg
 import pytest
@@ -14,11 +15,13 @@ from agency_audit.config import settings
 from agency_audit.places import (
     Place,
     RebuildResult,
+    ScraperPlannedError,
     add_identity_override,
     link_phorge_task,
     log_found,
     rebuild_websites,
     record_place,
+    refresh_places,
     remove_identity_override,
 )
 from tests.db_helpers import insert_city
@@ -79,18 +82,15 @@ async def test_record_place_creates_place_and_website(db_conn: asyncpg.Connectio
     assert json.loads(row["raw"]) == {"id": "ov-1", "categories": {"primary": "real_estate_agent"}}
     assert row["first_seen"] is not None
     assert row["last_seen"] is not None
-    assert row["retired_at"] is None
+    assert row["country"] == "BG"
 
 
-async def test_record_place_again_updates_reactivates_and_keeps_city(
-    db_conn: asyncpg.Connection,
-) -> None:
+async def test_record_place_again_updates_and_keeps_city(db_conn: asyncpg.Connection) -> None:
     sofia = await _city_id(db_conn, "sofia")
     plovdiv = await _city_id(db_conn, "plovdiv")
     first = await record_place(db_conn, _place("ov-2", city_id=sofia, phone="+34 1"))
     await db_conn.execute(
-        "UPDATE places SET retired_at = now(), last_seen = now() - interval '1 day' WHERE id = $1",
-        first.place_id,
+        "UPDATE places SET last_seen = now() - interval '1 day' WHERE id = $1", first.place_id
     )
 
     again = await record_place(db_conn, _place("ov-2", name="Renamed", city_id=plovdiv, phone=None))
@@ -99,15 +99,13 @@ async def test_record_place_again_updates_reactivates_and_keeps_city(
     assert again.website_id == first.website_id
     assert again.website_created is False
     row = await db_conn.fetchrow(
-        "SELECT name, phone, city_id, retired_at,"
-        " last_seen > now() - interval '1 hour' AS seen_again"
+        "SELECT name, phone, city_id, last_seen > now() - interval '1 hour' AS seen_again"
         " FROM places WHERE id = $1",
         first.place_id,
     )
     assert row["name"] == "Renamed"
     assert row["phone"] is None
     assert row["city_id"] == sofia
-    assert row["retired_at"] is None
     assert row["seen_again"] is True
 
 
@@ -116,6 +114,8 @@ async def test_record_place_rejects_unknown_source(db_conn: asyncpg.Connection) 
         await record_place(db_conn, _place("x", source="google_maps"))
     with pytest.raises(ValueError, match="empty"):
         await record_place(db_conn, _place(""))
+    with pytest.raises(ValueError, match="without a URL"):
+        await record_place(db_conn, _place("no-url", url=None))
     assert await db_conn.fetchval("SELECT count(*) FROM places") == 0
 
 
@@ -417,44 +417,51 @@ async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_p
     assert websites[1][2:] == ("sothebys-test.com|ES", "pending", None)
 
 
-async def test_rebuild_websites_deletes_a_duplicate_phorge_task_website_with_a_warning(
+async def test_rebuild_websites_keeps_a_duplicate_phorge_task_website_with_a_warning(
     db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A website with a task whose new key another website with a task holds keeps its key."""
     sofia = await _city_id(db_conn, "sofia")
     unchanged = await _stored(
         db_conn, "tc-www", "https://www.tecnocasa.es/", "tecnocasa.es", sofia, 9
     )
-    await _stored(
+    loser = await _stored(
         db_conn, "tc-68", "https://madrid68.tecnocasa.es/", "madrid68.tecnocasa.es", sofia, 3
     )
     first = await _stored(db_conn, "rp-1", "https://www.redpiso.es/a", "redpiso.es/a", sofia, 4)
-    await _stored(db_conn, "rp-2", "https://www.redpiso.es/b", "redpiso.es/b", sofia, 5)
+    second = await _stored(db_conn, "rp-2", "https://www.redpiso.es/b", "redpiso.es/b", sofia, 5)
 
     result = await rebuild_websites(db_conn)
 
-    assert (result.websites_moved, result.websites_deleted) == (1, 2)
+    assert (result.websites_moved, result.websites_deleted) == (1, 0)
     assert await _websites(db_conn) == [
+        (loser, "https://madrid68.tecnocasa.es/", "madrid68.tecnocasa.es", "audited", 3),
         (first, "https://www.redpiso.es/", "redpiso.es", "pending", 4),
+        (second, "https://www.redpiso.es/b", "redpiso.es/b", "audited", 5),
         (unchanged, "https://www.tecnocasa.es/", "tecnocasa.es", "audited", 9),
     ]
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert any("T3 becomes tecnocasa.es" in w for w in warnings)
+    assert any("T3 becomes tecnocasa.es" in w and "keeps its key" in w for w in warnings)
     assert any("T5 becomes redpiso.es" in w for w in warnings)
-    assert result.phorge_tasks_lost == (3, 5)
 
 
-async def test_rebuild_websites_warns_when_a_phorge_task_website_loses_its_places(
+async def test_rebuild_websites_keeps_a_phorge_task_website_that_loses_its_places(
     db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
-    await _stored(db_conn, "portal", "https://portal-test.es/", "portal-test.es", sofia, 7)
+    linked = await _stored(db_conn, "portal", "https://portal-test.es/", "portal-test.es", sofia, 7)
+    await _stored(db_conn, "other", "https://other-test.es/", "other-test.es", sofia)
     await _override(db_conn, "excluded_domains", "portal-test.es")
+    await _override(db_conn, "excluded_domains", "other-test.es")
 
-    result = await rebuild_websites(db_conn)
+    with caplog.at_level(logging.INFO, logger="agency_audit.places"):
+        result = await rebuild_websites(db_conn)
 
-    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
-    assert any("T7 has no place left" in r.getMessage() for r in caplog.records)
-    assert result.phorge_tasks_lost == (7,)
+    assert result.websites_deleted == 1
+    assert await _websites(db_conn) == [
+        (linked, "https://portal-test.es/", "portal-test.es", "audited", 7)
+    ]
+    assert any("T7 is found by no source" in r.getMessage() for r in caplog.records)
 
 
 # --- identity overrides ----------------------------------------------------------
@@ -538,6 +545,34 @@ async def test_adding_a_listed_domain_or_removing_an_unlisted_one_skips_the_rebu
 
     assert (stored, added, removed) == ("webnode.es", None, None)
     assert await _overrides(db_conn, "split_by_subdomain") == before
+
+
+async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """The exclusion would delete the places that keep the website in its lists."""
+    sofia = await _city_id(db_conn, "sofia")
+    await record_place(db_conn, _place("a", url="https://www.agency-test.es/sofia", city_id=sofia))
+    await record_place(db_conn, _place("b", url="https://other-test.es/", city_id=sofia))
+    website = await db_conn.fetchval(
+        "UPDATE websites SET phorge_task_id = 7 WHERE url_key = 'agency-test.es' RETURNING id"
+    )
+    before = await _overrides(db_conn, "excluded_domains")
+
+    with pytest.raises(ScraperPlannedError, match="agency-test.es cannot be excluded") as refused:
+        await add_identity_override(db_conn, "excluded_domains", "https://agency-test.es/")
+
+    assert (refused.value.domain, refused.value.website_id) == ("agency-test.es", website)
+    assert refused.value.label == "Agency a"
+    assert await _overrides(db_conn, "excluded_domains") == before
+    assert await db_conn.fetchval("SELECT count(*) FROM places") == 2
+
+    # A domain without such a website is excluded, and another rule is no exclusion.
+    _, rebuilt = await add_identity_override(db_conn, "excluded_domains", "other-test.es")
+    assert rebuilt is not None
+    assert rebuilt.places_deleted == 1
+    _, rebuilt = await add_identity_override(db_conn, "split_by_subdomain", "agency-test.es")
+    assert rebuilt is not None
 
 
 async def test_removing_an_override_ignores_case_and_spaces(db_conn: asyncpg.Connection) -> None:
@@ -649,7 +684,7 @@ async def test_a_phorge_task_linked_before_a_rebuild_keeps_its_website(
         await other.close()
 
     assert rebuilt is not None
-    assert (rebuilt.websites_moved, rebuilt.phorge_tasks_lost) == (1, ())
+    assert rebuilt.websites_moved == 1
     url = "https://madrid.agency-test.es/"
     assert await _websites(fresh_db) == [
         (recorded.website_id, url, "madrid.agency-test.es", "pending", 7)
@@ -718,7 +753,7 @@ async def test_log_found_records_place_and_source(db_conn: asyncpg.Connection) -
 # --- website_cities --------------------------------------------------------------
 
 
-async def test_website_cities_are_the_cities_of_active_places(
+async def test_website_cities_are_the_cities_of_its_places(
     db_conn: asyncpg.Connection,
 ) -> None:
     sofia = await _city_id(db_conn, "sofia")
@@ -728,8 +763,7 @@ async def test_website_cities_are_the_cities_of_active_places(
     await record_place(db_conn, _place("b", city_id=sofia))
     await record_place(db_conn, _place("c", city_id=plovdiv))
     await record_place(db_conn, _place("no-city"))
-    retired = await record_place(db_conn, _place("retired", city_id=varna))
-    await db_conn.execute("UPDATE places SET retired_at = now() WHERE id = $1", retired.place_id)
+    await record_place(db_conn, _place("elsewhere", url="https://other-test.es/", city_id=varna))
 
     rows = await db_conn.fetch(
         "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id",
@@ -773,12 +807,294 @@ async def test_website_is_shown_with_osm_place_last(db_conn: asyncpg.Connection)
     assert await _shown(db_conn, osm.website_id) == "Agency overture"
 
 
-async def test_website_is_not_shown_with_a_retired_place(db_conn: asyncpg.Connection) -> None:
-    best = await record_place(db_conn, _place("best", confidence=0.9))
-    await record_place(db_conn, _place("other", confidence=0.5))
-    await db_conn.execute("UPDATE places SET retired_at = now() WHERE id = $1", best.place_id)
+# --- refresh_places --------------------------------------------------------------
 
-    assert await _shown(db_conn, best.website_id) == "Agency other"
+SOFIA = (23.3219, 42.6977)
+"""The centre of the area of Sofia in the test cities."""
 
-    await db_conn.execute("UPDATE places SET retired_at = now() WHERE source_id = 'other'")
-    assert await _shown(db_conn, best.website_id) is None
+
+def _found(source_id: str, url: str | None = None, **fields: object) -> Place:
+    """A place a refresh of BG found, in Sofia."""
+    values: dict[str, object] = {
+        "url": url if url is not None else f"https://{source_id}-test.bg/",
+        "lng": SOFIA[0],
+        "lat": SOFIA[1],
+        "country": "BG",
+    }
+    values.update(fields)
+    return _place(source_id, **values)
+
+
+async def _place_rows(conn: asyncpg.Connection) -> dict[str, asyncpg.Record]:
+    rows = await conn.fetch("SELECT * FROM places ORDER BY source_id")
+    return {r["source_id"]: r for r in rows}
+
+
+async def test_refresh_places_upserts_the_places_found(db_conn: asyncpg.Connection) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+
+    refresh = await refresh_places(
+        db_conn,
+        "overture",
+        "bg",
+        [_found("a", phone="+359 1", confidence=0.7, raw={"release": "r1"}), _found("b")],
+    )
+
+    assert (refresh.created, refresh.updated, refresh.deleted) == (2, 0, 0)
+    assert refresh.websites.websites_created == 2
+    places = await _place_rows(db_conn)
+    assert places["a"]["url_key"] == "a-test.bg"
+    assert (places["a"]["city_id"], places["a"]["country"]) == (sofia, "BG")
+    assert (places["a"]["phone"], places["a"]["confidence"]) == ("+359 1", 0.7)
+    assert json.loads(places["a"]["raw"]) == {"release": "r1"}
+    websites = await db_conn.fetch("SELECT url, url_key, label FROM websites ORDER BY url_key")
+    assert [tuple(w) for w in websites] == [
+        ("https://a-test.bg/", "a-test.bg", "Agency a"),
+        ("https://b-test.bg/", "b-test.bg", "Agency b"),
+    ]
+
+
+async def test_refresh_places_deletes_the_places_not_seen(db_conn: asyncpg.Connection) -> None:
+    """The places of the source and country the refresh did not find go, with their websites."""
+    await refresh_places(db_conn, "overture", "BG", [_found("kept"), _found("gone")])
+    await db_conn.execute(
+        "UPDATE places SET first_seen = now() - interval '30 days',"
+        " last_seen = now() - interval '30 days'"
+    )
+    await db_conn.execute(
+        "UPDATE websites SET audit_status = 'audited', score = 70, audit_data = '{}'::jsonb"
+    )
+
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("kept", name="Renamed")])
+
+    assert (refresh.created, refresh.updated, refresh.deleted) == (0, 1, 1)
+    assert refresh.websites.websites_deleted == 1
+    places = await _place_rows(db_conn)
+    assert list(places) == ["kept"]
+    assert places["kept"]["name"] == "Renamed"
+    assert places["kept"]["last_seen"] > places["kept"]["first_seen"]
+    assert [r["url_key"] for r in await db_conn.fetch("SELECT url_key FROM websites")] == [
+        "kept-test.bg"
+    ]
+
+
+async def test_refresh_places_leaves_other_sources_and_countries(
+    db_conn: asyncpg.Connection,
+) -> None:
+    await insert_city(db_conn, "madrid-test", 3000000, country="ES", lng=-3.7, lat=40.4)
+    await refresh_places(db_conn, "overture", "BG", [_found("bg")])
+    await refresh_places(
+        db_conn, "overture", "ES", [_found("es", lng=-3.7, lat=40.4, country="ES")]
+    )
+    await refresh_places(db_conn, "osm", "BG", [_found("osm-bg", source="osm")])
+
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("bg-new")])
+
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["bg-new", "es", "osm-bg"]
+
+
+async def test_a_place_that_returns_is_a_new_row(db_conn: asyncpg.Connection) -> None:
+    await refresh_places(db_conn, "overture", "BG", [_found("back"), _found("other")])
+    first = (await _place_rows(db_conn))["back"]
+    await refresh_places(db_conn, "overture", "BG", [_found("other")])
+
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("back"), _found("other")])
+
+    assert (refresh.created, refresh.updated) == (1, 1)
+    again = (await _place_rows(db_conn))["back"]
+    assert again["id"] != first["id"]
+    assert again["first_seen"] >= first["last_seen"]
+
+
+LINKED = "https://linked-test.bg/"
+"""The URL of the website with a Phorge task in the refresh tests."""
+
+
+async def _link(conn: asyncpg.Connection) -> int:
+    """Give the website of :data:`LINKED` a Phorge task; return its id."""
+    website_id: int = await conn.fetchval(
+        "UPDATE websites SET phorge_task_id = 42, audit_status = 'audited'"
+        " WHERE url_key = 'linked-test.bg' RETURNING id"
+    )
+    return website_id
+
+
+async def test_refresh_places_keeps_the_last_place_of_a_phorge_task_website_in_its_city(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """The website stays in the lists of its city and country, with its place."""
+    sofia = await _city_id(db_conn, "sofia")
+    await refresh_places(db_conn, "overture", "BG", [_found("linked"), _found("other")])
+    linked = await _link(db_conn)
+    await db_conn.execute("UPDATE places SET last_seen = now() - interval '30 days'")
+    before = (await _place_rows(db_conn))["linked"]
+
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("other")])
+
+    assert refresh.deleted == 0
+    assert refresh.websites.websites_deleted == 0
+    places = await _place_rows(db_conn)
+    assert (places["linked"]["id"], places["linked"]["city_id"]) == (before["id"], sofia)
+    # The place the refresh did not find keeps its last_seen.
+    assert places["linked"]["last_seen"] == before["last_seen"] < places["other"]["last_seen"]
+    website = await db_conn.fetchrow("SELECT * FROM websites WHERE id = $1", linked)
+    assert (website["url_key"], website["phorge_task_id"]) == ("linked-test.bg", 42)
+    assert website["audit_status"] == "audited"
+    assert (
+        await db_conn.fetchval("SELECT city_id FROM website_cities WHERE website_id = $1", linked)
+        == sofia
+    )
+
+    # Found again, it is the same place.
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("linked"), _found("other")])
+    assert (refresh.created, refresh.updated, refresh.deleted) == (0, 2, 0)
+    assert (await _place_rows(db_conn))["linked"]["id"] == before["id"]
+
+
+async def test_refresh_places_deletes_a_place_of_a_phorge_task_website_with_another_there(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """A place not found goes when the website has another place in that city."""
+    await refresh_places(db_conn, "overture", "BG", [_found("old-id", LINKED), _found("other")])
+    await _link(db_conn)
+
+    # The source gives the agency a new id.
+    refresh = await refresh_places(
+        db_conn, "overture", "BG", [_found("new-id", LINKED), _found("other")]
+    )
+    assert (refresh.created, refresh.deleted) == (1, 1)
+    assert list(await _place_rows(db_conn)) == ["new-id", "other"]
+
+    # Another source has the agency in the city.
+    await refresh_places(db_conn, "osm", "BG", [_found("osm-id", LINKED, source="osm")])
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("other")])
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["osm-id", "other"]
+
+
+async def test_refresh_places_keeps_a_phorge_task_website_in_each_of_its_cities(
+    db_conn: asyncpg.Connection,
+) -> None:
+    plovdiv = await _city_id(db_conn, "plovdiv")
+    branches = [
+        _found("sofia-1", LINKED),
+        _found("sofia-2", LINKED),
+        _found("plovdiv-1", LINKED, lng=24.75, lat=42.14),
+    ]
+    await refresh_places(db_conn, "overture", "BG", [*branches, _found("other")])
+    linked = await _link(db_conn)
+
+    # One branch of Sofia is found, the one of Plovdiv is not.
+    refresh = await refresh_places(db_conn, "overture", "BG", [branches[0], _found("other")])
+
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["other", "plovdiv-1", "sofia-1"]
+    cities = await db_conn.fetch("SELECT city_id FROM website_cities WHERE website_id = $1", linked)
+    assert {c["city_id"] for c in cities} == {await _city_id(db_conn, "sofia"), plovdiv}
+
+
+async def test_refresh_places_keeps_a_phorge_task_website_without_a_city_in_its_country(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """A place outside every city goes when the website has another place in the country."""
+    rural = _found("rural", LINKED, lng=24.0, lat=42.0)
+    await refresh_places(db_conn, "overture", "BG", [rural, _found("other")])
+    await _link(db_conn)
+
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("other")])
+
+    assert refresh.deleted == 0
+    kept = (await _place_rows(db_conn))["rural"]
+    assert (kept["city_id"], kept["country"]) == (None, "BG")
+
+    refresh = await refresh_places(
+        db_conn, "overture", "BG", [_found("sofia", LINKED), _found("other")]
+    )
+
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["other", "sofia"]
+
+
+async def test_refresh_places_stores_a_place_without_a_website(
+    db_conn: asyncpg.Connection,
+) -> None:
+    refresh = await refresh_places(db_conn, "overture", "BG", [_place("no-url", url=None)])
+
+    assert refresh.created == 1
+    place = (await _place_rows(db_conn))["no-url"]
+    assert (place["url"], place["url_key"], place["country"]) == (None, None, "BG")
+    assert place["city_id"] is None
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 0
+
+
+async def test_refresh_places_leaves_out_excluded_domains(db_conn: asyncpg.Connection) -> None:
+    await refresh_places(
+        db_conn,
+        "overture",
+        "BG",
+        [_found("portal", url="https://www.facebook.com/agency"), _found("own")],
+    )
+
+    assert list(await _place_rows(db_conn)) == ["own"]
+
+
+async def test_refresh_places_gives_places_the_city_that_contains_them(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await refresh_places(db_conn, "overture", "BG", [_found("first", city_id=None)])
+    await db_conn.execute("UPDATE places SET city_id = NULL")
+
+    await refresh_places(
+        db_conn, "overture", "BG", [_found("first"), _found("rural", lng=24.0, lat=42.0)]
+    )
+
+    places = await _place_rows(db_conn)
+    assert places["first"]["city_id"] == sofia
+    assert places["rural"]["city_id"] is None
+
+
+async def test_refresh_places_split_by_country_key_is_that_of_the_country(
+    db_conn: asyncpg.Connection,
+) -> None:
+    await _override(db_conn, "split_by_country", "sothebys-test.com")
+
+    await refresh_places(
+        db_conn, "overture", "BG", [_found("s", url="https://www.sothebys-test.com/", lng=24.0)]
+    )
+
+    assert (await _place_rows(db_conn))["s"]["url_key"] == "sothebys-test.com|BG"
+    assert await rebuild_websites(db_conn) == RebuildResult(0, 0, 0, 0, 0)
+
+
+async def test_refresh_places_refuses_a_refresh_that_finds_fewer_than_half(
+    db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await refresh_places(db_conn, "overture", "BG", [_found("a"), _found("b"), _found("c")])
+
+    with pytest.raises(ValueError, match="overture found 1 places in BG, fewer than 50% of the 3"):
+        await refresh_places(db_conn, "overture", "BG", [_found("a")])
+
+    assert list(await _place_rows(db_conn)) == ["a", "b", "c"]
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 3
+
+    monkeypatch.setattr(settings, "refresh_min_found_ratio", 0)
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("a")])
+
+    assert refresh.deleted == 2
+    assert list(await _place_rows(db_conn)) == ["a"]
+
+
+async def test_refresh_places_without_places_changes_nothing(
+    db_conn: asyncpg.Connection,
+) -> None:
+    await refresh_places(db_conn, "overture", "BG", [_found("a")])
+
+    with pytest.raises(ValueError, match="no overture places found in BG"):
+        await refresh_places(db_conn, "overture", "BG", [])
+    with pytest.raises(ValueError, match="unknown place source"):
+        await refresh_places(db_conn, "google_maps", "BG", [_found("b")])
+
+    assert list(await _place_rows(db_conn)) == ["a"]
+    assert await db_conn.fetchval("SELECT count(*) FROM websites") == 1

@@ -18,7 +18,7 @@ from agency_audit.urls import (
     website_url,
 )
 
-#: The overrides that migration 015 seeds (test_seeded_identity_rules).
+#: The overrides that migrations 016 and 017 seed (test_seeded_identity_rules).
 RULES = IdentityRules(
     excluded_domains=frozenset(
         {
@@ -29,9 +29,29 @@ RULES = IdentityRules(
             "instagram.com",
             "linkedin.com",
             "linktr.ee",
+            "youtube.com",
+            "tiktok.com",
+            "twitter.com",
+            "bit.ly",
+            "wa.me",
+            "whatsapp.com",
+            "t.me",
+            "immoweb.be",
+            "airbnb.com",
+            "biv.be",
+            "google.com",
         }
     ),
-    split_by_subdomain=frozenset({"webnode.es", "ueniweb.com"}),
+    split_by_subdomain=frozenset(
+        {
+            "webnode.es",
+            "ueniweb.com",
+            "wordpress.com",
+            "negocio.site",
+            "blogspot.com.es",
+            "weebly.com",
+        }
+    ),
     split_by_country=frozenset({"engelvoelkers.com"}),
 )
 

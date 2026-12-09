@@ -154,6 +154,10 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_PG_DATABASE` | `agency_audit` | PostgreSQL database |
 | `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and searched by Google discovery |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
+| `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places the daily run refreshes per country, in order (JSON list) |
+| `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
+| `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
+| `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
 | `AGENCY_AUDIT_GOOGLE_MAPS_API_KEY` | *(empty)* | Google Maps API key (Places), **required** for the `discover` command |
 
 The Docker Compose stack sets the database variables automatically; you only
@@ -269,19 +273,50 @@ agency-audit run-all --countries "BG,RO,GR"
 ### Daily run
 
 `agency-audit tick` is the command to schedule once a day. It does a bounded
-amount of work, so Places API spending follows the pace at which websites are
-audited:
+amount of work:
 
 1. Return stale claims to `pending`.
-2. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
-   of the active countries, lowest `discovery_rank` first.
-3. When no pending audit is left, discover one city: the largest pending city
-   of at least `AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants among the 5
-   largest cities of the lowest-ranked active country that has one. A failed
-   city waits for the rediscover button of the dashboard. When those of the 5
-   largest cities of every active country are discovered, the run logs that
-   the next country can be unlocked.
+2. Refresh the places of at most one country. The run reads the latest release
+   of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
+   `["overture", "osm"]`; a source that does not exist yet is skipped with a
+   warning; Overture: the
+   [STAC catalog](https://stac.overturemaps.org/catalog.json); releases are
+   monthly). An active country is due for a source when its stored release of
+   that source is older. Of the due, the run refreshes the country that its
+   source refreshed the longest ago, a country never refreshed first, so that
+   no country and no source waits for the others forever; between equals the
+   lowest `discovery_rank` goes first, then the first source. Overture is read per
+   country with DuckDB from S3: the places in the bounding box of the cities of
+   the country with that country in their first address, in the categories
+   `real_estate_agent`, `apartment_agent`, `real_estate_service` and
+   `commercial_real_estate`, and not permanently closed (Spain: about 51,000
+   places, 45 s, 455 MB received). The places found are upserted and get the
+   city that contains them, or the nearest city within 20 km when none does
+   (an agency on a pier lies outside the area of its city); the places of the source and country that the
+   refresh did not find are deleted, with the websites left without places and
+   their audits. A website with a Phorge task is never deleted and stays in the
+   lists of its cities and countries: its last place in a city, or in the
+   country when the place has no city, is kept, and the website page shows it
+   as no longer found. It stays queued for audits. The release and
+   the refresh time are stored per country and source (`place_refreshes`). A
+   failed refresh changes nothing; it is stored with its error
+   (`place_refresh_failures`), and the country is tried again after 7 days,
+   once the countries whose refresh did not fail have the release, so the next
+   run refreshes the next due country. The dashboard shows both per country,
+   on `/countries` and on the page of the country: the release and date of the
+   last refresh of each source, and the attempt that failed since, with its
+   error. When every active country has the latest release, the run only
+   audits.
+3. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
+   of the active countries, lowest `discovery_rank` first; within a country,
+   the websites of the most populous city first, then those without a city.
 4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
+
+The cities of a country give the places their city and the refresh its
+bounding box. The refresh imports them from its release first, when the country
+has none or they come from an older release (Serbia: 4,734 localities in 50 s;
+Spain: 8,653 in 69 s), so a country that is made active needs no other step.
+`agency-audit import-cities` does the same by hand.
 
 ```bash
 agency-audit tick

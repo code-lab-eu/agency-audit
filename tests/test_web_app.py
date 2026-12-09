@@ -26,7 +26,8 @@ from fastapi.testclient import TestClient
 
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
-from agency_audit.places import Place, record_place
+from agency_audit.places import Place, record_place, refresh_places
+from agency_audit.sources import store_failure, store_refresh
 from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
 from tests.db_helpers import insert_city, link_city
 
@@ -256,6 +257,49 @@ def test_countries_route(client: TestClient) -> None:
     assert response.status_code == 200
 
 
+async def test_countries_show_the_refresh_of_each_source(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """A country shows its last refresh, and the attempt that failed since."""
+    no_cities = "RS has no cities: import them first with agency-audit import-cities"
+    long_error = "IO Error: " + "x" * 200
+    await store_refresh(fresh_db, "overture", "ES", "2026-11-18.0", 50115)
+    await store_refresh(fresh_db, "overture", "BG", "2026-10-21.0", 900)
+    await store_failure(fresh_db, "overture", "BG", "2026-11-18.0", long_error)
+    await store_failure(fresh_db, "overture", "RS", "2026-11-18.0", no_cities)
+
+    with client:
+        countries = client.get("/countries").text
+        bg = client.get("/country/BG").text
+        be = client.get("/country/BE").text
+
+    date = r"\d{4}-\d{2}-\d{2}"
+    cells = {
+        iso: " ".join(re.sub(r"<[^>]+>", " ", cell).split())
+        for iso, cell in re.findall(
+            r'href="/country/(\w+)".*?<td class="text-nowrap">(.*?)</td>', countries, re.DOTALL
+        )
+    }
+    assert "<th>Places refreshed</th>" in countries
+    # The table has the date and a badge; the error is on the page of the country.
+    assert re.fullmatch(date, cells["ES"])
+    assert re.fullmatch(rf"{date} Refresh failed", cells["BG"])
+    assert cells["RS"] == "— Refresh failed"
+    assert cells["BE"] == "—"
+    assert "has no cities" not in countries
+    assert "IO Error" not in countries
+    assert re.search(
+        rf"Places last refreshed on {date} from Overture Maps release 2026-10-21\.0\.", bg
+    )
+    assert re.search(
+        rf"The refresh from Overture Maps release 2026-11-18\.0 failed on {date}:"
+        r" IO Error: x{200}\s",
+        bg,
+    )
+    assert "refreshed" not in be
+    assert "failed" not in be
+
+
 def test_countries_rows_link_to_country(client: TestClient) -> None:
     """Each country row has a real link to its detail page, not a script handler."""
     response = client.get("/countries")
@@ -375,18 +419,16 @@ def test_website_detail_route_found(client: TestClient, _test_website: int) -> N
 
 
 async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
-    """Give the website of ``_seed_bg_website`` an Overture, an OSM and a retired place."""
+    """Give the website of ``_seed_bg_website`` two Overture places and an OSM place."""
     await conn.execute(
         """\
-        INSERT INTO places (source, source_id, url, url_key, name, address, phone, confidence,
-                            retired_at)
+        INSERT INTO places (source, source_id, url, url_key, name, address, phone, confidence)
         VALUES ('overture', 'ov-retiro', 'https://test-bg.example.com/retiro',
-                'test-bg.example.com', 'Agencia Retiro', 'Calle Retiro 1', '+34 91 000', 0.8,
-                NULL),
+                'test-bg.example.com', 'Agencia Retiro', 'Calle Retiro 1', '+34 91 000', 0.8),
+               ('overture', 'ov-low', 'https://test-bg.example.com/low',
+                'test-bg.example.com', 'Low Name', NULL, '+34 low', 0.2),
                ('osm', 'node/42', 'https://test-bg.example.com', 'test-bg.example.com',
-                'OSM Name', NULL, '+34 osm', NULL, NULL),
-               ('overture', 'ov-closed', 'https://test-bg.example.com', 'test-bg.example.com',
-                'Closed Name', NULL, '+34 closed', 1.0, now())\
+                'OSM Name', NULL, '+34 osm', 1.0)\
         """
     )
 
@@ -394,8 +436,8 @@ async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
 async def test_website_page_shows_name_and_phone_of_most_confident_place(
     client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
-    """The name, phone and address come from the active place with the highest confidence;
-    every place of the website is listed."""
+    """The name, phone and address come from the place with the highest confidence, OSM
+    records last; every place of the website is listed."""
     await _add_places_to_bg_website(fresh_db)
 
     html = client.get(f"/website/{_seed_bg_website}").text
@@ -403,9 +445,93 @@ async def test_website_page_shows_name_and_phone_of_most_confident_place(
     assert '<h2 class="mb-0">🌐 Agencia Retiro</h2>' in html
     assert "<td>+34 91 000</td>" in html
     assert "<td>Calle Retiro 1</td>" in html
-    for listed in ("OSM Name", "node/42", "Closed Name", "retired", "Example BG Agency"):
+    for listed in ("OSM Name", "node/42", "Low Name", "Example BG Agency"):
         assert listed in html, listed
-    assert "<td>+34 closed</td>" not in html
+    assert "<td>+34 osm</td>" not in html
+    assert "No longer found by any source" not in html
+
+
+async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """A website with a Phorge task stays when its places are gone."""
+    website_id = await fresh_db.fetchval(
+        "INSERT INTO websites (url, url_key, label, phorge_task_id)"
+        " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone', 12)"
+        " RETURNING id"
+    )
+
+    html = client.get(f"/website/{website_id}").text
+
+    assert "No longer found by any source" in html
+
+
+async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_finds_it(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """The refresh keeps the place that lists the website; its page says it was not found."""
+
+    async def refresh(*ids: str) -> None:
+        places = [
+            Place(
+                "overture",
+                id,
+                f"https://{id}-test.bg/",
+                f"Agency {id}",
+                lat=42.6977,
+                lng=23.3219,
+                country="BG",
+            )
+            for id in ids
+        ]
+        async with fresh_db.transaction():
+            await refresh_places(fresh_db, "overture", "BG", places)
+            await store_refresh(fresh_db, "overture", "BG", "2026-11-18.0", len(places))
+
+    await refresh("linked", "other")
+    linked = await fresh_db.fetchval(
+        "UPDATE websites SET phorge_task_id = 12 WHERE url_key = 'linked-test.bg' RETURNING id"
+    )
+    other = await fresh_db.fetchval("SELECT id FROM websites WHERE url_key = 'other-test.bg'")
+
+    await refresh("other")
+
+    with client:
+        country = client.get("/htmx/country/BG/websites").text
+        city = client.get("/htmx/country/BG/sofia/websites").text
+        linked_page = client.get(f"/website/{linked}").text
+        other_page = client.get(f"/website/{other}").text
+
+    assert f'href="/website/{linked}"' in country
+    assert f'href="/website/{linked}"' in city
+    assert ">Agency linked</a>" in city
+    assert "No longer found by any source. This website is kept because a scraper" in linked_page
+    assert "Not in the latest Overture Maps data. Last seen on 20" in linked_page
+    assert "No longer found" not in other_page
+    assert "Not in the latest" not in other_page
+
+
+async def test_country_websites_list_a_website_whose_place_has_no_city(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """A place outside every city is a place of its country."""
+    website_id = await fresh_db.fetchval(
+        "INSERT INTO websites (url, url_key, label)"
+        " VALUES ('https://rural-test.example.com/', 'rural-test.example.com', 'Rural')"
+        " RETURNING id"
+    )
+    await fresh_db.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, country)"
+        " VALUES ('overture', 'ov-rural', 'https://rural-test.example.com/',"
+        " 'rural-test.example.com', 'Rural Agency', 'BG')"
+    )
+
+    with client:
+        bg = client.get("/htmx/country/BG/websites").text
+        be = client.get("/htmx/country/BE/websites").text
+
+    assert f'href="/website/{website_id}"' in bg
+    assert f'href="/website/{website_id}"' not in be
 
 
 async def test_websites_table_shows_name_of_most_confident_place(
@@ -483,91 +609,25 @@ def test_htmx_discovery_queue(client: TestClient) -> None:
     assert response.status_code == 200
 
 
-def test_htmx_rediscover_city(client: TestClient, sofia_city_id: int) -> None:
-    """POST /htmx/discovery/rediscover/<id> resets the city to 'pending'."""
-    response = client.post(f"/htmx/discovery/rediscover/{sofia_city_id}")
-    assert response.status_code == 200
+def test_htmx_rediscover_city_is_gone(client: TestClient, sofia_city_id: int) -> None:
+    """Discovery is a refresh per country; a city is not rediscovered."""
+    with client:
+        response = client.post(f"/htmx/discovery/rediscover/{sofia_city_id}")
+        queue = client.get("/htmx/discovery/queue").text
+
+    assert response.status_code in (404, 405)
+    assert "rediscover" not in queue
 
 
-# ──────────────────────────────────────────────────────────────────────
-# HTMX discover-city tests (keep non-DB mocks: settings, _run_city_discovery)
-# ──────────────────────────────────────────────────────────────────────
-
-
-def test_htmx_discover_city_triggers_background(
-    client: TestClient, _test_brussels_city: int
-) -> None:
-    with (
-        patch("agency_audit.web.app.settings") as mock_settings,
-        patch("agency_audit.web.app._run_city_discovery", new=AsyncMock()) as mock_run,
-    ):
-        mock_settings.google_maps_api_key = "test-key"
-
+def test_htmx_discover_city_is_gone(client: TestClient, _test_brussels_city: int) -> None:
+    """The dashboard starts no Google discovery: a city row has no button for it."""
+    with client:
         response = client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
+        country = client.get("/country/BE").text
 
-    assert response.status_code == 200
-    mock_run.assert_called_once()
-    assert "every 3s" in response.text
-    assert "spinner-border" in response.text
-
-
-def test_htmx_discover_city_idempotent_when_already_running(
-    client: TestClient, _test_city_in_progress: int
-) -> None:
-    """A second click while in_progress re-renders the row but enqueues nothing."""
-    with (
-        patch("agency_audit.web.app.settings") as mock_settings,
-        patch("agency_audit.web.app._run_city_discovery", new=AsyncMock()) as mock_run,
-    ):
-        mock_settings.google_maps_api_key = "test-key"
-
-        response = client.post(f"/htmx/country/BE/cities/{_test_city_in_progress}/discover")
-
-    assert response.status_code == 200
-    mock_run.assert_not_called()
-    assert "every 3s" in response.text
-    assert "spinner-border" in response.text
-
-
-def test_htmx_discover_city_country_mismatch_404(
-    client: TestClient, _test_brussels_city: int
-) -> None:
-    """A city that doesn't belong to the URL's country returns 404."""
-    with (
-        patch("agency_audit.web.app.settings") as mock_settings,
-        patch("agency_audit.web.app._run_city_discovery", new=AsyncMock()) as mock_run,
-    ):
-        mock_settings.google_maps_api_key = "test-key"
-
-        # City is in BE, not BG -> 404
-        response = client.post(f"/htmx/country/BG/cities/{_test_brussels_city}/discover")
-
-    assert response.status_code == 404
-    mock_run.assert_not_called()
-
-
-def test_htmx_discover_city_requires_api_key(client: TestClient, _test_brussels_city: int) -> None:
-    with patch("agency_audit.web.app.settings") as mock_settings:
-        mock_settings.google_maps_api_key = ""
-
-        response = client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
-
-    assert response.status_code == 200
-    assert "No Google Maps API key configured" in response.text
-
-    # City status must remain 'pending' — the guard rejected the request
-    # before it could transition to 'in_progress'.  fresh_db redirected
-    # settings.dsn onto this test's database.
-    async def _status() -> str | None:
-        conn = await asyncpg.connect(dsn=settings.dsn)
-        try:
-            return await conn.fetchval(
-                "SELECT discovery_status FROM cities WHERE id = $1", _test_brussels_city
-            )
-        finally:
-            await conn.close()
-
-    assert asyncio.run(_status()) == "pending"
+    assert response.status_code in (404, 405)
+    assert '/discover"' not in country
+    assert "<button" not in country.split('id="cities-table"')[1].split("</table>")[0]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -578,8 +638,9 @@ def test_htmx_discover_city_requires_api_key(client: TestClient, _test_brussels_
 def test_htmx_city_row(client: TestClient, _test_brussels_city: int) -> None:
     response = client.get(f"/htmx/country/BE/cities/{_test_brussels_city}/row")
     assert response.status_code == 200
-    # City is pending -> shows refresh button, no polling spinner.
-    assert "Refresh discovery" in response.text
+    # City is pending -> no polling spinner.
+    assert "spinner-border" not in response.text
+    assert "<button" not in response.text
     # Pending (not in_progress) triggers website table refresh.
     assert response.headers.get("HX-Trigger") == "discoveryComplete"
 
@@ -589,7 +650,6 @@ def test_htmx_city_row_done_triggers_refresh(client: TestClient, _test_city_done
     response = client.get(f"/htmx/country/BE/cities/{_test_city_done}/row")
     assert response.status_code == 200
     assert "every 3s" not in response.text
-    assert "Refresh discovery" in response.text
     assert response.headers.get("HX-Trigger") == "discoveryComplete"
 
 
@@ -1261,58 +1321,6 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# _run_city_discovery error handling (keep DiscoveryPipeline mock)
-# ──────────────────────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_run_city_discovery_marks_failed_on_error(fresh_db: asyncpg.Connection) -> None:
-    """A failing background discovery marks the city 'failed' so polling stops.
-
-    'failed' must be a status the DB CHECK constraint accepts (migration 004),
-    otherwise this UPDATE would itself raise and leave the row stuck
-    'in_progress'.  ``fresh_db`` has redirected ``get_pool()`` at this test's
-    private database, so ``_run_city_discovery``'s internal pool connects here.
-    """
-    sofia_id = await fresh_db.fetchval(
-        "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
-    )
-    assert sofia_id is not None, "Sofia must exist in the seeded database"
-
-    from agency_audit.discovery import DiscoveryPipeline
-
-    with (
-        patch.object(
-            DiscoveryPipeline, "discover_city", AsyncMock(side_effect=RuntimeError("boom"))
-        ) as discover_city,
-        patch.object(DiscoveryPipeline, "close", AsyncMock()) as close,
-    ):
-        from agency_audit.web.app import _run_city_discovery
-
-        await _run_city_discovery(sofia_id, "BG")
-
-        # Discovery uses the city's stored country, not a caller-supplied ISO.
-        city = discover_city.call_args.args[0]
-        assert city["country"] == "BG"
-        # The bounding box of the city area bounds the search.
-        assert (city["bbox_xmin"], city["bbox_ymax"]) == (23.2719, 42.7477)
-
-        # Verify the city was marked 'failed' with error stored.
-        from agency_audit.db import get_pool
-
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT discovery_status, discovery_error FROM cities WHERE id = $1",
-                sofia_id,
-            )
-        assert row["discovery_status"] == "failed"
-        assert row["discovery_error"] == "boom"
-
-        close.assert_awaited_once()
-
-
-# ──────────────────────────────────────────────────────────────────────
 # HTMX: rendered row shows discovery error for failed cities
 # ──────────────────────────────────────────────────────────────────────
 
@@ -1693,12 +1701,19 @@ def test_the_forms_ask_for_confirmation(client: TestClient) -> None:
     )
 
 
-async def test_excluding_the_domain_of_a_phorge_task_website_warns_of_the_task(
+async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
     client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
 ) -> None:
+    """The exclusion would delete the places that keep the website in its lists."""
     await record_place(
         fresh_db,
-        Place("overture", "portal", "https://www.portal-test.es/x", city_id=sofia_city_id),
+        Place(
+            "overture",
+            "portal",
+            "https://www.portal-test.es/x",
+            "Portal Test",
+            city_id=sofia_city_id,
+        ),
     )
     await fresh_db.execute("UPDATE websites SET phorge_task_id = 7")
 
@@ -1707,10 +1722,17 @@ async def test_excluding_the_domain_of_a_phorge_task_website_warns_of_the_task(
     )
 
     assert response.status_code == 200
-    assert "Added portal-test.es to excluded_domains" in response.text
-    assert "alert-warning" in response.text
-    assert "Website of T7 deleted: close or relink the task in Phorge." in response.text
-    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
+    text = " ".join(response.text.split())
+    website_id = await fresh_db.fetchval("SELECT id FROM websites")
+    assert (
+        "portal-test.es cannot be excluded: a scraper exists or is planned for its website"
+        f' <a href="/website/{website_id}" class="alert-link">Portal Test</a>.'
+        " Excluding the domain would remove that website from the lists of its cities."
+    ) in text
+    assert "Added portal-test.es" not in text
+    assert "<span>portal-test.es</span>" not in text
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 1
+    assert await fresh_db.fetchval("SELECT phorge_task_id FROM websites") == 7
 
 
 @pytest.mark.parametrize(
