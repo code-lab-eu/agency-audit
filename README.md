@@ -293,8 +293,10 @@ amount of work:
    places, 45 s, 455 MB received). The places found are upserted and get the
    city that contains them; the places of the source and country that the
    refresh did not find are deleted, with the websites left without places and
-   their audits. A website with a Phorge task is never deleted: it stays
-   listed and queued, shown as no longer found by any source. The release and
+   their audits. A website with a Phorge task is never deleted and stays in the
+   lists of its cities and countries: its last place in a city, or in the
+   country when the place has no city, is kept, and the website page shows it
+   as no longer found. It stays queued for audits. The release and
    the refresh time are stored per country and source (`place_refreshes`). A
    failed refresh changes nothing; it is stored with its error
    (`place_refresh_failures`), and the country is tried again after 7 days,

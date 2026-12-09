@@ -878,33 +878,113 @@ async def test_a_place_that_returns_is_a_new_row(db_conn: asyncpg.Connection) ->
     assert again["first_seen"] >= first["last_seen"]
 
 
-async def test_refresh_places_keeps_a_website_with_a_phorge_task_without_places(
-    db_conn: asyncpg.Connection,
-) -> None:
-    await refresh_places(db_conn, "overture", "BG", [_found("linked"), _found("other")])
-    linked = await db_conn.fetchval(
+LINKED = "https://linked-test.bg/"
+"""The URL of the website with a Phorge task in the refresh tests."""
+
+
+async def _link(conn: asyncpg.Connection) -> int:
+    """Give the website of :data:`LINKED` a Phorge task; return its id."""
+    website_id: int = await conn.fetchval(
         "UPDATE websites SET phorge_task_id = 42, audit_status = 'audited'"
         " WHERE url_key = 'linked-test.bg' RETURNING id"
     )
+    return website_id
+
+
+async def test_refresh_places_keeps_the_last_place_of_a_phorge_task_website_in_its_city(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """The website stays in the lists of its city and country, with its place."""
+    sofia = await _city_id(db_conn, "sofia")
+    await refresh_places(db_conn, "overture", "BG", [_found("linked"), _found("other")])
+    linked = await _link(db_conn)
+    await db_conn.execute("UPDATE places SET last_seen = now() - interval '30 days'")
+    before = (await _place_rows(db_conn))["linked"]
 
     refresh = await refresh_places(db_conn, "overture", "BG", [_found("other")])
 
-    assert refresh.deleted == 1
+    assert refresh.deleted == 0
     assert refresh.websites.websites_deleted == 0
-    assert not await db_conn.fetchval("SELECT count(*) FROM places WHERE source_id = 'linked'")
+    places = await _place_rows(db_conn)
+    assert (places["linked"]["id"], places["linked"]["city_id"]) == (before["id"], sofia)
+    # The place the refresh did not find keeps its last_seen.
+    assert places["linked"]["last_seen"] == before["last_seen"] < places["other"]["last_seen"]
     website = await db_conn.fetchrow("SELECT * FROM websites WHERE id = $1", linked)
     assert (website["url_key"], website["phorge_task_id"]) == ("linked-test.bg", 42)
     assert website["audit_status"] == "audited"
-
-    # Found again, the place belongs to the same website.
-    await refresh_places(db_conn, "overture", "BG", [_found("linked"), _found("other")])
     assert (
-        await db_conn.fetchval(
-            "SELECT w.id FROM websites w JOIN places p ON p.url_key = w.url_key"
-            " WHERE p.source_id = 'linked'"
-        )
-        == linked
+        await db_conn.fetchval("SELECT city_id FROM website_cities WHERE website_id = $1", linked)
+        == sofia
     )
+
+    # Found again, it is the same place.
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("linked"), _found("other")])
+    assert (refresh.created, refresh.updated, refresh.deleted) == (0, 2, 0)
+    assert (await _place_rows(db_conn))["linked"]["id"] == before["id"]
+
+
+async def test_refresh_places_deletes_a_place_of_a_phorge_task_website_with_another_there(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """A place not found goes when the website has another place in that city."""
+    await refresh_places(db_conn, "overture", "BG", [_found("old-id", LINKED), _found("other")])
+    await _link(db_conn)
+
+    # The source gives the agency a new id.
+    refresh = await refresh_places(
+        db_conn, "overture", "BG", [_found("new-id", LINKED), _found("other")]
+    )
+    assert (refresh.created, refresh.deleted) == (1, 1)
+    assert list(await _place_rows(db_conn)) == ["new-id", "other"]
+
+    # Another source has the agency in the city.
+    await refresh_places(db_conn, "osm", "BG", [_found("osm-id", LINKED, source="osm")])
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("other")])
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["osm-id", "other"]
+
+
+async def test_refresh_places_keeps_a_phorge_task_website_in_each_of_its_cities(
+    db_conn: asyncpg.Connection,
+) -> None:
+    plovdiv = await _city_id(db_conn, "plovdiv")
+    branches = [
+        _found("sofia-1", LINKED),
+        _found("sofia-2", LINKED),
+        _found("plovdiv-1", LINKED, lng=24.75, lat=42.14),
+    ]
+    await refresh_places(db_conn, "overture", "BG", [*branches, _found("other")])
+    linked = await _link(db_conn)
+
+    # One branch of Sofia is found, the one of Plovdiv is not.
+    refresh = await refresh_places(db_conn, "overture", "BG", [branches[0], _found("other")])
+
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["other", "plovdiv-1", "sofia-1"]
+    cities = await db_conn.fetch("SELECT city_id FROM website_cities WHERE website_id = $1", linked)
+    assert {c["city_id"] for c in cities} == {await _city_id(db_conn, "sofia"), plovdiv}
+
+
+async def test_refresh_places_keeps_a_phorge_task_website_without_a_city_in_its_country(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """A place outside every city goes when the website has another place in the country."""
+    rural = _found("rural", LINKED, lng=24.0, lat=42.0)
+    await refresh_places(db_conn, "overture", "BG", [rural, _found("other")])
+    await _link(db_conn)
+
+    refresh = await refresh_places(db_conn, "overture", "BG", [_found("other")])
+
+    assert refresh.deleted == 0
+    kept = (await _place_rows(db_conn))["rural"]
+    assert (kept["city_id"], kept["country"]) == (None, "BG")
+
+    refresh = await refresh_places(
+        db_conn, "overture", "BG", [_found("sofia", LINKED), _found("other")]
+    )
+
+    assert refresh.deleted == 1
+    assert list(await _place_rows(db_conn)) == ["other", "sofia"]
 
 
 async def test_refresh_places_stores_a_place_without_a_website(

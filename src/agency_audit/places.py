@@ -238,8 +238,12 @@ async def refresh_places(
     The places of *source* in *country* that *places* does not hold are then
     deleted (AGENTS.md, "Data is disposable"), and the websites follow the
     places (:func:`rebuild_websites`): those left without places are deleted
-    with their audits, except a website with a Phorge task, and those of new
-    keys are created.  It all happens in one transaction, so a refresh that
+    with their audits, and those of new keys are created.  A website with a
+    Phorge task stays where it is listed: its last place in a city, or in the
+    country when the place has no city, is not deleted.  Such a place keeps
+    its ``last_seen``, so it is older than the refresh of its source and
+    country (``place_refreshes.refreshed_at``), and goes once the website has
+    another place there.  It all happens in one transaction, so a refresh that
     fails changes nothing.
 
     Raises:
@@ -341,6 +345,22 @@ async def refresh_places(
                 WHERE p.source = $1 AND p.country = $2
                   AND NOT EXISTS (SELECT 1 FROM refreshed_places r
                                   WHERE r.source_id = p.source_id)
+                  -- The last place of a website with a Phorge task in its city,
+                  -- or in the country when it has no city, stays: o is another
+                  -- place of the website there that this refresh does not delete.
+                  AND NOT (
+                      EXISTS (SELECT 1 FROM websites w
+                              WHERE w.url_key = p.url_key AND w.phorge_task_id IS NOT NULL)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM places o
+                          WHERE o.url_key = p.url_key AND o.id <> p.id
+                            AND CASE WHEN p.city_id IS NULL THEN o.country = p.country
+                                     ELSE o.city_id = p.city_id END
+                            AND (o.source <> $1 OR o.country IS DISTINCT FROM $2
+                                 OR EXISTS (SELECT 1 FROM refreshed_places r
+                                            WHERE r.source_id = o.source_id))
+                      )
+                  )
                 RETURNING 1
             )
             SELECT count(*) FROM deleted

@@ -222,6 +222,9 @@
                         <tr><th>Place</th><th>Source</th></tr>
                     </thead>
                     <tbody>
+                        {% if not data.found %}
+                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source</td></tr>
+                        {% endif %}
                         {% for p in data.places %}
                         <tr>
                             <td>
@@ -229,6 +232,7 @@
                                 {% if p.city_label %}<small class="text-muted">({{ p.city_label }})</small>{% endif %}
                                 {% if p.address %}<br><small>{{ p.address }}</small>{% endif %}
                                 {% if p.phone %}<br><small>{{ p.phone }}</small>{% endif %}
+                                {% if p.not_found %}<br><small class="text-warning">No longer found; last found {{ p.last_seen.strftime('%Y-%m-%d') }}</small>{% endif %}
                             </td>
                             <td>
                                 <small>{{ p.source }}</small>
@@ -236,8 +240,6 @@
                                 <br><small><code>{{ p.source_id }}</code></small>
                             </td>
                         </tr>
-                        {% else %}
-                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

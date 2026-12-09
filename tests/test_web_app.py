@@ -26,7 +26,8 @@ from fastapi.testclient import TestClient
 
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
-from agency_audit.places import Place, record_place
+from agency_audit.places import Place, record_place, refresh_places
+from agency_audit.sources import store_refresh
 from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
 from tests.db_helpers import insert_city, link_city
 
@@ -420,6 +421,50 @@ async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
     html = client.get(f"/website/{website_id}").text
 
     assert "No longer found by any source" in html
+
+
+async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_finds_it(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """The refresh keeps the place that lists the website; its page says it was not found."""
+
+    async def refresh(*ids: str) -> None:
+        places = [
+            Place(
+                "overture",
+                id,
+                f"https://{id}-test.bg/",
+                f"Agency {id}",
+                lat=42.6977,
+                lng=23.3219,
+                country="BG",
+            )
+            for id in ids
+        ]
+        async with fresh_db.transaction():
+            await refresh_places(fresh_db, "overture", "BG", places)
+            await store_refresh(fresh_db, "overture", "BG", "2026-11-18.0", len(places))
+
+    await refresh("linked", "other")
+    linked = await fresh_db.fetchval(
+        "UPDATE websites SET phorge_task_id = 12 WHERE url_key = 'linked-test.bg' RETURNING id"
+    )
+    other = await fresh_db.fetchval("SELECT id FROM websites WHERE url_key = 'other-test.bg'")
+
+    await refresh("other")
+
+    with client:
+        country = client.get("/htmx/country/BG/websites").text
+        city = client.get("/htmx/country/BG/sofia/websites").text
+        linked_page = client.get(f"/website/{linked}").text
+        other_page = client.get(f"/website/{other}").text
+
+    assert f'href="/website/{linked}"' in country
+    assert f'href="/website/{linked}"' in city
+    assert ">Agency linked</a>" in city
+    assert "No longer found by any source" in linked_page
+    assert "No longer found; last found " in linked_page
+    assert "No longer found" not in other_page
 
 
 async def test_country_websites_list_a_website_whose_place_has_no_city(

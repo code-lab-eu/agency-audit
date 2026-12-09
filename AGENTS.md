@@ -361,9 +361,16 @@ the changes on a fresh branch without rewriting history on the shared one.
   `agency_audit.places.refresh_places`: upsert on `(source, source_id)`, city
   by point-in-polygon, then the places of that source and country it did not
   find are deleted (a place that returns is a new row) and the websites are
-  rebuilt; a failed refresh changes nothing, and a refresh fails when it finds
-  fewer places than `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` (half) of those the
-  source has in the country.  `place_refreshes` stores the
+  rebuilt.  A website with a Phorge task stays in the country and city lists
+  where it was found: the refresh keeps its last place in a city, or in the
+  country when the place has no city, until the website has another place
+  there; a kept place has a `last_seen` older than
+  `place_refreshes.refreshed_at` of its source and country, which the website
+  page shows as no longer found, so a source stores its refresh in the
+  transaction of `refresh_places`.  A failed refresh changes nothing, and a
+  refresh fails when it finds fewer places than
+  `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` (half) of those the source has in the
+  country.  `place_refreshes` stores the
   release and refresh time per source and country; of the active countries
   whose release of a source is older than its latest, the tick refreshes the
   one refreshed the longest ago, over all sources, a country never refreshed

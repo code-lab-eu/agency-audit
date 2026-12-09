@@ -329,10 +329,10 @@ async def test_overture_refresh_of_a_newer_release_deletes_the_places_not_found(
 
     refresh = await source.refresh(db_conn, "BG", NEXT)
 
-    assert (refresh.places.created, refresh.places.updated, refresh.places.deleted) == (1, 1, 2)
-    assert await _places(db_conn) == ["kept", "new"]
+    assert (refresh.places.created, refresh.places.updated, refresh.places.deleted) == (1, 1, 1)
+    assert await _places(db_conn) == ["kept", "linked", "new"]
     websites = await db_conn.fetch("SELECT id, url_key FROM websites ORDER BY url_key")
-    # The website of "gone" is deleted; the one with a Phorge task stays.
+    # The website of "gone" is deleted; the one with a Phorge task stays, with its place.
     assert [w["url_key"] for w in websites] == ["kept-test.bg", "linked-test.bg", "new-test.bg"]
     assert linked in {w["id"] for w in websites}
     assert await db_conn.fetchval("SELECT release FROM place_refreshes") == NEXT

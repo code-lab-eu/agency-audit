@@ -93,7 +93,11 @@ class PlaceSource(Protocol):
     async def refresh(self, conn: asyncpg.Connection, country: str, release: str) -> SourceRefresh:
         """Make the places of *country* in *release* the places of this source there.
 
-        A refresh that fails changes nothing and stores no release.
+        A refresh that fails changes nothing and stores no release.  The
+        release is stored (:func:`store_refresh`) in the transaction of
+        :func:`agency_audit.places.refresh_places`: a place that the refresh
+        kept without finding it is told by a ``last_seen`` older than the
+        refresh time.
         """
         ...
 

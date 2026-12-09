@@ -436,10 +436,14 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         places = await conn.fetch(
             """
             SELECT p.id, p.source, p.source_id, p.url, p.name, p.address, p.phone,
-                   p.confidence, p.last_seen, c.label AS city_label
+                   p.confidence, p.last_seen, c.label AS city_label,
+                   coalesce(p.last_seen < r.refreshed_at, false) AS not_found
             FROM websites w
             JOIN places p ON p.url_key = w.url_key
             LEFT JOIN cities c ON c.id = p.city_id
+            -- A place older than the refresh of its source and country was not
+            -- found by it: the refresh kept it for a website with a Phorge task.
+            LEFT JOIN place_refreshes r ON r.source = p.source AND r.country = p.country
             WHERE w.id = $1
             ORDER BY p.source = 'osm', p.confidence DESC NULLS LAST, p.last_seen DESC, p.id
             """,
@@ -466,6 +470,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "website": {**dict(row), "audit_data": audit_data},
         "cities": [dict(c) for c in cities],
         "places": [dict(p) for p in places],
+        "found": any(not p["not_found"] for p in places),
         "discovery_logs": [dict(d) for d in discovery_logs],
     }
 
