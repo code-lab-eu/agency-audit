@@ -33,10 +33,11 @@ from agency_audit.loop.orchestrator import audit_and_store_website
 from agency_audit.loop.tracking import log_tick_run
 from agency_audit.sources import (
     PlaceSource,
+    RefreshError,
     SourceRefresh,
     configured_sources,
     due_refresh,
-    store_failure,
+    run_refresh,
 )
 
 logger = logging.getLogger(__name__)
@@ -131,27 +132,18 @@ async def _refresh_one_country(countries: list[str], result: TickResult) -> None
     pool = await get_pool()
     async with pool.acquire() as conn:
         due = await due_refresh(conn, releases, countries)
-        if due is None:
-            result.refresh_error = "; ".join(errors) or None
-            return
-        name, country = due
-        release = releases[name]
-        result.source, result.country, result.release = name, country, release
-        logger.info("Refreshing the %s places of %s from release %s", name, country, release)
-        try:
-            result.refresh = await by_name[name].refresh(conn, country, release)
-            return
-        except Exception as exc:
-            logger.exception("The %s refresh of %s failed", name, country)
-            error = str(exc) or type(exc).__name__
-    result.refresh_error = error
-    # The refresh may have failed because its connection died: store the
-    # failure on a fresh one, and let the audits run even if that fails too.
+    if due is None:
+        result.refresh_error = "; ".join(errors) or None
+        return
+    name, country = due
+    release = releases[name]
+    result.source, result.country, result.release = name, country, release
+    logger.info("Refreshing the %s places of %s from release %s", name, country, release)
     try:
-        async with pool.acquire() as conn:
-            await store_failure(conn, name, country, release, error)
-    except Exception:
-        logger.exception("The failed %s refresh of %s could not be stored", name, country)
+        result.refresh = await run_refresh(pool, by_name[name], country, release)
+    except RefreshError as exc:
+        # The failure is stored; the audits run all the same.
+        result.refresh_error = str(exc)
 
 
 async def _active_countries() -> list[str]:

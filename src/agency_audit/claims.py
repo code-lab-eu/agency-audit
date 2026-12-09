@@ -78,8 +78,8 @@ async def claim_next_city(country: str | None = None) -> asyncpg.Record | None:
     """Claim the largest pending city for discovery.
 
     Only a city with at least ``AGENCY_AUDIT_CITY_MIN_POPULATION`` people is
-    claimed: the import takes every locality of a country, and Google
-    discovery keeps to the large cities, one Places search each.
+    claimed: the import takes every locality of a country, and agent
+    discovery (MCP ``get_next_city``) keeps to the large cities.
 
     Args:
         country: ISO code; when omitted, the largest pending city of any

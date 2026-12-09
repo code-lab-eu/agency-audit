@@ -18,7 +18,7 @@ Architecture
   already applied.  Rollback-only isolation; the default for most tests.
 - ``_db_template`` (session, sync) + ``fresh_db`` (function, async) — for
   tests that exercise production code opening its own pool via
-  ``get_pool()`` (web app, discovery pipeline, loop), where rollback
+  ``get_pool()`` (web app, MCP server, loop), where rollback
   isolation does not reach.  ``fresh_db`` clones a schema-only session
   template into a private, uniquely named database, redirects
   ``get_pool()`` onto it, applies the overridable ``seed_reference`` /
@@ -176,7 +176,7 @@ def _ensure_seed_data(_ensure_migrations: None, postgres_dsn: str) -> None:
 #
 # Rollback isolation (``db_conn``) is the default and covers most tests.  It
 # cannot help tests that exercise production code which opens its *own* pool
-# via ``get_pool()`` (the web app, the discovery pipeline, the loop): those
+# via ``get_pool()`` (the web app, the MCP server, the loop): those
 # connections never join the test's transaction.  For those, ``fresh_db``
 # hands each test a private database cloned from a session template, with the
 # process-wide pool redirected onto it, and drops it on teardown.

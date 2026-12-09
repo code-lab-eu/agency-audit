@@ -211,7 +211,7 @@ class TestClaimNextCity:
     async def test_cities_below_the_threshold_are_not_claimed(
         self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Only cities at or above the threshold go to Google discovery."""
+        """Only cities at or above the threshold are claimed for discovery."""
         await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
         await insert_city(fresh_db, "unknown")
         await insert_city(fresh_db, "small", 10)

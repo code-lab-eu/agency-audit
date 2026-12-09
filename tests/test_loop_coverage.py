@@ -367,7 +367,7 @@ class TestTrackingLogFunctions:
     async def test_log_discovery_run(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_discovery_run
 
-        log_id = await log_discovery_run("BG", 5, 12, 2.5)
+        log_id = await log_discovery_run("BG", 2, 12, 2.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -380,17 +380,17 @@ class TestTrackingLogFunctions:
         assert row["country"] == "BG"
         assert row["run_type"] == "discovery"
         assert float(row["duration_seconds"]) == 2.5
-        assert row["items_processed"] == 5
-        assert row["items_succeeded"] == 12
+        assert row["items_processed"] == 2
+        assert row["items_succeeded"] == 2
         assert row["items_failed"] == 0
         summary = json.loads(row["summary"])
-        assert summary["cities_processed"] == 5
-        assert summary["agencies_found"] == 12
+        assert summary["sources_refreshed"] == 2
+        assert summary["places_found"] == 12
 
     async def test_log_discovery_run_with_errors(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_discovery_run
 
-        log_id = await log_discovery_run("BG", 3, 5, 1.0, errors=["err1", "err2"])
+        log_id = await log_discovery_run("BG", 1, 5, 1.0, errors=["err1", "err2"])
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -402,6 +402,10 @@ class TestTrackingLogFunctions:
         assert row["items_failed"] == 2
         summary = json.loads(row["summary"])
         assert summary["errors"] == ["err1", "err2"]
+        processed = await fresh_db.fetchval(
+            "SELECT items_processed FROM audit_log WHERE id = $1", log_id
+        )
+        assert processed == 3
 
     async def test_log_audit_run(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_audit_run
@@ -469,7 +473,7 @@ class TestTrackingLogFunctions:
     async def test_log_full_loop_run(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_full_loop_run
 
-        log_id = await log_full_loop_run("BG", 10, 25, 20, 18, 2, 3, 5, 30.5)
+        log_id = await log_full_loop_run("BG", 1, 25, 20, 18, 2, 3, 5, 30.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -482,10 +486,12 @@ class TestTrackingLogFunctions:
         assert row["country"] == "BG"
         assert row["run_type"] == "full_loop"
         assert float(row["duration_seconds"]) == 30.5
-        assert row["items_processed"] == 30  # cities + websites
-        assert row["items_succeeded"] == 43  # agencies + succeeded audits
+        assert row["items_processed"] == 21  # source refreshes + websites
+        assert row["items_succeeded"] == 19  # source refreshes + succeeded audits
         assert row["items_failed"] == 2
         summary = json.loads(row["summary"])
+        assert summary["sources_refreshed"] == 1
+        assert summary["places_found"] == 25
         assert summary["qc_findings"] == 3
         assert summary["reaudit_queued"] == 5
 

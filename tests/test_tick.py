@@ -392,8 +392,8 @@ class TestRefresh:
         lost = AsyncMock(side_effect=OSError("connection lost"))
 
         with (
-            patch("agency_audit.loop.tick.store_failure", lost),
-            caplog.at_level(logging.ERROR, logger="agency_audit.loop.tick"),
+            patch("agency_audit.sources.store_failure", lost),
+            caplog.at_level(logging.ERROR, logger="agency_audit.sources"),
         ):
             result = await run_tick()
 

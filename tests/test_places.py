@@ -112,6 +112,9 @@ async def test_record_place_again_updates_and_keeps_city(db_conn: asyncpg.Connec
 async def test_record_place_rejects_unknown_source(db_conn: asyncpg.Connection) -> None:
     with pytest.raises(ValueError, match="unknown place source"):
         await record_place(db_conn, _place("x", source="google_maps"))
+    # Google Maps content may not be stored.
+    with pytest.raises(ValueError, match="unknown place source: 'google'"):
+        await record_place(db_conn, _place("x", source="google"))
     with pytest.raises(ValueError, match="empty"):
         await record_place(db_conn, _place(""))
     with pytest.raises(ValueError, match="without a URL"):

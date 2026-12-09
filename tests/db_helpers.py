@@ -77,7 +77,7 @@ async def link_city(conn: asyncpg.Connection, website_id: int, city_id: int) -> 
     await conn.execute(
         """
         INSERT INTO places (source, source_id, url, url_key, name, city_id)
-        SELECT 'google', 'test-' || w.id || '-' || $2::int, w.url, w.url_key, w.label, $2
+        SELECT 'osm', 'test-' || w.id || '-' || $2::int, w.url, w.url_key, w.label, $2
         FROM websites w
         WHERE w.id = $1
         ON CONFLICT (source, source_id) DO NOTHING

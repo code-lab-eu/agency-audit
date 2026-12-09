@@ -28,7 +28,7 @@ mcp = FastMCP(
     name="agency-audit",
     instructions=(
         "MCP server for the Real Estate Radar discovery & audit pipeline. "
-        "Use get_next_city to claim a city for Google Maps research, "
+        "Use get_next_city to claim a city for research, "
         "report_website to submit discovered agencies, "
         "get_unaudited_website to claim a website for audit, "
         "submit_audit to store audit results, "
@@ -99,8 +99,8 @@ async def report_website(
         url:        Website URL of the place, as the source gives it.
         name:       Agency display name.
         city:       City slug (e.g. "sofia") or city ID as string.
-        source:     Source of the place: "overture", "osm" or "google".
-        source_id:  Id of the place in that source (for "google", the place ID).
+        source:     Source of the place: "overture" or "osm".
+        source_id:  Id of the place in that source.
         address:    Physical address of the agency.
         phone:      Phone number.
         lat:        Latitude of the place.

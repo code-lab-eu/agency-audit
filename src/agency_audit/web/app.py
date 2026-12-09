@@ -82,7 +82,7 @@ def _population(population: int | None) -> str:
 templates.env.filters["population"] = _population
 
 #: The discovery sources as the dashboard names them, by ``places.source``.
-SOURCE_NAMES = {"overture": "Overture Maps", "osm": "OpenStreetMap", "google": "Google Maps"}
+SOURCE_NAMES = {"overture": "Overture Maps", "osm": "OpenStreetMap"}
 
 
 def _source_name(source: str) -> str:

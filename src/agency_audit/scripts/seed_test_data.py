@@ -139,7 +139,7 @@ async def main():
             await record_place(
                 conn,
                 Place(
-                    source="google",
+                    source="overture",
                     source_id=f"seed-{website_key(url, rules=rules)}-{city_id}",
                     url=url,
                     name=label,

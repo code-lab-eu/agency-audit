@@ -551,14 +551,14 @@ async def test_website_page_lists_cities_with_sources(
     """A city is listed once, with the sources of the active places of the website there."""
     await fresh_db.execute(
         "INSERT INTO places (source, source_id, url_key, city_id) "
-        "VALUES ('osm', 'node/7', 'test-bg.example.com', $1)",
+        "VALUES ('overture', 'ovt-7', 'test-bg.example.com', $1)",
         await _bg_city_id(fresh_db, "sofia"),
     )
 
     html = client.get(f"/website/{_seed_bg_website}").text
 
     assert html.count("<strong>Sofia</strong>") == 1
-    assert "<small>google, osm</small>" in html
+    assert "<small>osm, overture</small>" in html
 
 
 def test_website_detail_route_not_found(client: TestClient) -> None:
@@ -717,7 +717,7 @@ async def _seed_120_sofia_websites(fresh_db: asyncpg.Connection) -> None:
             RETURNING id, url, url_key, label
         )
         INSERT INTO places (source, source_id, url, url_key, name, city_id)
-        SELECT 'google', 'test-' || new.id, new.url, new.url_key, new.label, ci.id
+        SELECT 'overture', 'test-' || new.id, new.url, new.url_key, new.label, ci.id
         FROM new, cities ci WHERE ci.country = 'BG' AND ci.slug = 'sofia'\
         """
     )
@@ -1199,7 +1199,7 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
     assert "cities" in result
     assert len(result["cities"]) == 1
     assert result["cities"][0]["label"] == "Sofia"
-    assert result["cities"][0]["sources"] == "google"
+    assert result["cities"][0]["sources"] == "osm"
     assert "discovery_logs" in result
 
 
@@ -1302,7 +1302,7 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
         await conn.execute(
             """\
             INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-            VALUES ($1, $2, 'google_maps', 'test query sofia', 'found')\
+            VALUES ($1, $2, 'overture', 'test query sofia', 'found')\
             """,
             sofia_id,
             website_id,
@@ -1314,7 +1314,7 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
     entry = result[0]
     assert entry["search_query"] == "test query sofia"
     assert entry["website_label"] == "Test Activity"
-    assert entry["agent"] == "google_maps"
+    assert entry["agent"] == "overture"
     assert entry["status"] == "found"
     assert entry["city_label"] == "Sofia"
     assert entry["website_url"] == "https://test-activity.example.com"

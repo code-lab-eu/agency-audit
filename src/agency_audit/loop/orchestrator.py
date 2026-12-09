@@ -2,8 +2,9 @@
 
 Ties discovery and audit together for continuous processing:
 
-  1. For each country: discover all unprocessed cities
-  2. Trigger audits on all newly discovered websites
+  1. For each country: refresh its places by each discovery source whose latest
+     release it does not have (agency_audit.sources.refresh_country)
+  2. Trigger audits on all pending websites
   3. Run QC checks (suspicious scores, duplicates)
   4. Queue re-audits for websites audited >30 days ago
   5. Track progress via discovery_log and audit_log
@@ -27,11 +28,11 @@ import asyncpg
 from agency_audit.audit.auditor import audit_website
 from agency_audit.claims import claim_websites
 from agency_audit.db import get_pool
-from agency_audit.discovery import DiscoveryPipeline, PlacesAPIClient
 from agency_audit.loop.qc import run_qc_checks
 from agency_audit.loop.reaudit import schedule_reaudits
 from agency_audit.loop.retry import retry
 from agency_audit.loop.tracking import log_discovery_run, log_full_loop_run
+from agency_audit.sources import refresh_country
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,6 @@ logger = logging.getLogger(__name__)
 
 async def run_country(
     country_iso: str,
-    max_cities: int | None = None,
     audit_concurrency: int = 3,
     reaudit_interval_days: int = 30,
     reaudit_limit: int = 100,
@@ -58,7 +58,6 @@ async def run_country(
 
     Args:
         country_iso: ISO 3166-1 alpha-2 country code (e.g., 'BG').
-        max_cities: Max cities to discover (None = all pending).
         audit_concurrency: Max concurrent audits.
         reaudit_interval_days: Days after which to re-audit.
         reaudit_limit: Max websites to queue for re-audit.
@@ -86,36 +85,31 @@ async def run_country(
         phase_start = time.monotonic()
 
         try:
-            pipeline = DiscoveryPipeline(PlacesAPIClient())
-            try:
-                discovery_result = await pipeline.run_for_countries(
-                    country_codes=[country_iso],
-                    max_cities_per_country=max_cities or 9999,  # all pending if not capped
-                )
-            finally:
-                await pipeline.close()
-
-            cities_processed = discovery_result.get("cities_processed", 0)
-            agencies_found = discovery_result.get("agencies_found", 0)
+            refresh = await refresh_country(await get_pool(), country_iso)
+            errors.extend(f"discovery: {error}" for error in refresh.errors)
             result["phases"]["discovery"] = {
-                "cities_processed": cities_processed,
-                "agencies_found": agencies_found,
+                "sources_refreshed": len(refresh.refreshed),
+                "places_found": refresh.found,
+                "websites_created": refresh.websites_created,
+                "sources_current": refresh.current,
+                "errors": refresh.errors,
                 "duration_seconds": round(time.monotonic() - phase_start, 2),
             }
 
             logger.info(
-                "Discovery complete: %d cities, %d agencies",
-                cities_processed,
-                agencies_found,
+                "Discovery complete: %d sources refreshed, %d places, %d new websites",
+                len(refresh.refreshed),
+                refresh.found,
+                refresh.websites_created,
             )
 
             # Log the discovery run
             await log_discovery_run(
                 country=country_iso,
-                cities_processed=cities_processed,
-                agencies_found=agencies_found,
+                sources_refreshed=len(refresh.refreshed),
+                places_found=refresh.found,
                 duration_seconds=time.monotonic() - phase_start,
-                errors=errors,
+                errors=refresh.errors,
             )
         except Exception as exc:
             logger.error("Discovery phase failed for %s: %s", country_iso, exc)
@@ -200,8 +194,8 @@ async def run_country(
     try:
         await log_full_loop_run(
             country=country_iso,
-            cities_processed=result["phases"].get("discovery", {}).get("cities_processed", 0),
-            agencies_discovered=result["phases"].get("discovery", {}).get("agencies_found", 0),
+            sources_refreshed=result["phases"].get("discovery", {}).get("sources_refreshed", 0),
+            places_found=result["phases"].get("discovery", {}).get("places_found", 0),
             websites_audited=result["phases"].get("audit", {}).get("websites_audited", 0),
             audits_succeeded=result["phases"].get("audit", {}).get("audits_succeeded", 0),
             audits_failed=result["phases"].get("audit", {}).get("audits_failed", 0),
@@ -228,7 +222,6 @@ async def run_country(
 
 
 async def run_all_countries(
-    max_cities_per_country: int | None = None,
     audit_concurrency: int = 3,
     reaudit_interval_days: int = 30,
     reaudit_limit: int = 100,
@@ -237,7 +230,6 @@ async def run_all_countries(
     """Execute the full loop for all active countries in sequence.
 
     Args:
-        max_cities_per_country: Max cities per country (None = all pending).
         audit_concurrency: Max concurrent audits per country.
         reaudit_interval_days: Days until re-audit triggers.
         reaudit_limit: Max websites to queue for re-audit per country.
@@ -259,8 +251,8 @@ async def run_all_countries(
     all_results: dict[str, Any] = {}
     totals: dict[str, Any] = {
         "countries_processed": 0,
-        "cities_processed": 0,
-        "agencies_found": 0,
+        "sources_refreshed": 0,
+        "places_found": 0,
         "websites_audited": 0,
         "audits_succeeded": 0,
         "audits_failed": 0,
@@ -274,7 +266,6 @@ async def run_all_countries(
         try:
             result = await run_country(
                 country_iso=iso,
-                max_cities=max_cities_per_country,
                 audit_concurrency=audit_concurrency,
                 reaudit_interval_days=reaudit_interval_days,
                 reaudit_limit=reaudit_limit,
@@ -288,8 +279,8 @@ async def run_all_countries(
             qc = result["phases"].get("qc", {})
             reaudit = result["phases"].get("reaudit", {})
 
-            totals["cities_processed"] += disc.get("cities_processed", 0)
-            totals["agencies_found"] += disc.get("agencies_found", 0)
+            totals["sources_refreshed"] += disc.get("sources_refreshed", 0)
+            totals["places_found"] += disc.get("places_found", 0)
             totals["websites_audited"] += audit.get("websites_audited", 0)
             totals["audits_succeeded"] += audit.get("audits_succeeded", 0)
             totals["audits_failed"] += audit.get("audits_failed", 0)
@@ -409,7 +400,7 @@ def _format_summary(result: dict[str, Any]) -> str:
     disc = result["phases"].get("discovery", {})
     if disc:
         parts.append(
-            f"discovery:{disc.get('cities_processed', 0)}c/{disc.get('agencies_found', 0)}a"
+            f"discovery:{disc.get('sources_refreshed', 0)}s/{disc.get('places_found', 0)}p"
         )
 
     audit = result["phases"].get("audit", {})
@@ -435,8 +426,8 @@ def _format_totals(totals: dict[str, Any]) -> str:
     """Format totals as a compact string."""
     return (
         f"{totals['countries_processed']} countries | "
-        f"{totals['cities_processed']} cities | "
-        f"{totals['agencies_found']} agencies | "
+        f"{totals['sources_refreshed']} source refreshes | "
+        f"{totals['places_found']} places | "
         f"{totals['audits_succeeded']}✓/{totals['audits_failed']}✗ audits | "
         f"{totals['qc_findings']} qc | "
         f"{totals['reaudit_queued']} reaudits"

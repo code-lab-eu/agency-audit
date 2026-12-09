@@ -181,15 +181,15 @@ async def test_report_website_ignores_tracking_parameters(fresh_db: asyncpg.Conn
         url="https://www.test-track-example.com/?utm_campaign=gmb+sofia",
         name="Track Agency",
         city="sofia",
-        source="google",
-        source_id="ChIJsofia",
+        source="overture",
+        source_id="track-sofia",
     )
     r2 = await report_website(
         url="http://test-track-example.com/?utm_campaign=gmb+plovdiv&gclid=x",
         name="Track Agency",
         city="plovdiv",
-        source="google",
-        source_id="ChIJplovdiv",
+        source="overture",
+        source_id="track-plovdiv",
     )
     assert r1["website_id"] == r2["website_id"]
     assert r1["place_id"] != r2["place_id"]
@@ -227,6 +227,19 @@ async def test_report_website_unknown_source(fresh_db: asyncpg.Connection) -> No
     )
     assert "unknown source" in result["error"]
     assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
+
+
+async def test_report_website_refuses_google_places(fresh_db: asyncpg.Connection) -> None:
+    """Google Maps content may not be stored: the source "google" is gone."""
+    result = await report_website(
+        url="https://test-source-example.com",
+        name="Source Agency",
+        city="sofia",
+        source="google",
+        source_id="ChIJ1234",
+    )
+    assert result["error"] == "unknown source: google (one of overture, osm)"
+    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
 
 
 async def test_report_website_empty_source_id(fresh_db: asyncpg.Connection) -> None:
@@ -471,8 +484,8 @@ async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
         url="https://test-pipeline-example.com",
         name="Pipeline Agency",
         city=city_slug,
-        source="google",
-        source_id="ChIJpipeline",
+        source="overture",
+        source_id="pipeline",
     )
     assert ws["created"] is True
 

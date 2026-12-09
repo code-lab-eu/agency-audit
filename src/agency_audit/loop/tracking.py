@@ -48,12 +48,15 @@ class AuditLogEntry:
 
 async def log_discovery_run(
     country: str,
-    cities_processed: int,
-    agencies_found: int,
+    sources_refreshed: int,
+    places_found: int,
     duration_seconds: float,
     errors: list[str] | None = None,
 ) -> int:
-    """Log a discovery run for a country.
+    """Log a discovery run for a country: the refresh of its places by the sources.
+
+    Each source counts as one item: a refresh that succeeded, or one of
+    *errors*, a refresh that failed or a release that could not be read.
 
     Returns the audit_log ID.
     """
@@ -67,22 +70,22 @@ async def log_discovery_run(
                RETURNING id""",
             country,
             round(duration_seconds, 2),
-            cities_processed,
-            agencies_found,
-            len(errors) if errors else 0,
+            sources_refreshed + len(errors or []),
+            sources_refreshed,
+            len(errors or []),
             _make_json(
                 {
-                    "cities_processed": cities_processed,
-                    "agencies_found": agencies_found,
+                    "sources_refreshed": sources_refreshed,
+                    "places_found": places_found,
                     "errors": errors or [],
                 }
             ),
         )
     logger.info(
-        "Discovery run logged: %s — %d cities, %d agencies (%.1fs)",
+        "Discovery run logged: %s — %d sources refreshed, %d places (%.1fs)",
         country,
-        cities_processed,
-        agencies_found,
+        sources_refreshed,
+        places_found,
         duration_seconds,
     )
     return int(log_id)
@@ -131,8 +134,8 @@ async def log_audit_run(
 
 async def log_full_loop_run(
     country: str | None,
-    cities_processed: int,
-    agencies_discovered: int,
+    sources_refreshed: int,
+    places_found: int,
     websites_audited: int,
     audits_succeeded: int,
     audits_failed: int,
@@ -152,13 +155,13 @@ async def log_full_loop_run(
                RETURNING id""",
             country,
             round(duration_seconds, 2),
-            cities_processed + websites_audited,
-            agencies_discovered + audits_succeeded,
+            sources_refreshed + websites_audited,
+            sources_refreshed + audits_succeeded,
             audits_failed + len(errors) if errors else audits_failed,
             _make_json(
                 {
-                    "cities_processed": cities_processed,
-                    "agencies_discovered": agencies_discovered,
+                    "sources_refreshed": sources_refreshed,
+                    "places_found": places_found,
                     "websites_audited": websites_audited,
                     "audits_succeeded": audits_succeeded,
                     "audits_failed": audits_failed,
