@@ -280,8 +280,10 @@ merge conflicts.
    (use `fix/<slug>` for fixes). In a worktree:
    `git fetch origin && git worktree add -b feat/<slug> <path> origin/master`.
 2. Make changes, write tests, run the full QA gate (`scripts/qa.sh`)
-3. Commit with [conventional commit](https://www.conventionalcommits.org/)
-   prefixes (`feat:`, `fix:`, `test:`, `refactor:`)
+3. Title a commit with its task number and a capitalised title in the
+   imperative: `T1452: Refuse a refresh that finds fewer than half of the stored
+   places`. A commit without a task has the title alone. The history before
+   December 2026 has another form; write new commits in this one.
 4. Publish with `scripts/open-pr.sh`: it merges the latest `origin/master`, since
    `master` may have moved while you worked, re-runs `scripts/qa.sh`, pushes, opens
    the PR against `master` and watches CI. A human reviews before merge. When the
