@@ -99,7 +99,11 @@ async def test_google_content_is_deleted(db_at_018: asyncpg.Connection) -> None:
         ("google", "Google Name A @ google-only.es", google_only, google_a),
         ("google", "inmobiliaria,agencia inmobiliaria", None, None),
         ("google_maps", "Google Name B", both, None),
+        # An agent name the MCP caller chose before the places table.
+        ("hermes", "Google Name D @ tasked.es", tasked, None),
+        (None, "Google Name E @ placeless.es", placeless, None),
         ("overture", "Overture Name B @ both.es", both, overture_b),
+        ("loop_orchestrator", "retry_exhausted", None, None),
     ]:
         await conn.execute(
             "INSERT INTO discovery_log (city_id, website_id, place_id, agent, search_query, status)"
@@ -129,8 +133,11 @@ async def test_google_content_is_deleted(db_at_018: asyncpg.Connection) -> None:
         placeless: None,
     }
     assert google_only not in labels
-    logs = await conn.fetch("SELECT agent, search_query FROM discovery_log")
-    assert [tuple(r) for r in logs] == [("overture", "Overture Name B @ both.es")]
+    logs = await conn.fetch("SELECT agent, search_query FROM discovery_log ORDER BY 1")
+    assert [tuple(r) for r in logs] == [
+        ("loop_orchestrator", "retry_exhausted"),
+        ("overture", "Overture Name B @ both.es"),
+    ]
 
 
 async def test_google_is_no_place_source(db_at_018: asyncpg.Connection) -> None:

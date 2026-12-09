@@ -13,7 +13,12 @@
 --   replaced by the name of its display place (website_place), NULL when it
 --   has none.
 -- * The discovery_log rows of the Google agents are deleted: a 'found' row
---   holds the name of the place in search_query.
+--   holds the name of the place in search_query.  Before the places table
+--   (013) the caller of the MCP tool report_website chose the agent name, so
+--   a Google row can carry any name.  Every row is deleted but those of the
+--   agents that still write the table: the place sources 'overture' and 'osm'
+--   (agency_audit.places.log_found) and 'loop_orchestrator'
+--   (agency_audit.loop.retry.mark_failed_discovery).
 
 UPDATE websites w
 SET label = NULL
@@ -28,7 +33,8 @@ FROM website_place wp
 WHERE wp.website_id = w.id
   AND w.label IS NULL;
 
-DELETE FROM discovery_log WHERE agent LIKE 'google%';
+DELETE FROM discovery_log
+WHERE agent IS NULL OR agent NOT IN ('overture', 'osm', 'loop_orchestrator');
 
 ALTER TABLE places
     DROP CONSTRAINT places_source_check,
