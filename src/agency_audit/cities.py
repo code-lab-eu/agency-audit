@@ -72,8 +72,8 @@ WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
 
 WIKIDATA_HEADERS = {
     "Accept": "application/sparql-results+json",
-    # The Wikimedia User-Agent policy asks for the project and a contact.
-    "User-Agent": "agency-audit (https://github.com/code-lab-eu/agency-audit)",
+    # The Wikimedia User-Agent policy asks for contact information.
+    "User-Agent": f"{settings.user_agent} (https://github.com/code-lab-eu/agency-audit)",
 }
 
 WIKIDATA_BATCH = 4000

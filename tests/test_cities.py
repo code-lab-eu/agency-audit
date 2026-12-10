@@ -33,6 +33,7 @@ from agency_audit.cities import (
     locate,
     store_localities,
     unique_slugs,
+    wikidata_client,
 )
 from agency_audit.cli import app
 from agency_audit.config import settings
@@ -594,7 +595,7 @@ def _belgian_release(root: Path) -> str:
                     3.16,
                     50.92,
                     "BE",
-                    wikidata="Q1957343",
+                    wikidata="Q1704244",
                     division_class="village",
                 ),
                 OvertureLocality("div-tielt", "Tielt", 3.33, 51.0, "BE"),
@@ -610,7 +611,7 @@ WIKIDATA_POPULATIONS = {
     "Q12994": 110000,
     "Q329642": 31385,
     "Q91439": 150000,
-    "Q1957343": 12000,
+    "Q1704244": 12000,
 }
 
 
@@ -647,9 +648,11 @@ async def test_import_cities_takes_populations_from_wikidata(
     }
     assert len(requests) == 1
     assert requests[0].method == "POST"
-    assert requests[0].headers["User-Agent"].startswith("agency-audit (")
+    assert requests[0].headers["User-Agent"] == (
+        f"{settings.user_agent} (https://github.com/code-lab-eu/agency-audit)"
+    )
     query = parse_qs(requests[0].content.decode())["query"][0]
-    assert re.findall(r"wd:(\S+)", query) == ["Q12994", "Q1957343", "Q211037", "Q270644"]
+    assert re.findall(r"wd:(\S+)", query) == ["Q12994", "Q1704244", "Q211037", "Q270644"]
     assert "3 populations from Wikidata" in caplog.text
 
 
@@ -681,6 +684,12 @@ async def test_import_cities_goes_on_when_wikidata_fails(
     assert "The Wikidata populations of BE could not be read" in caplog.text
     release = await db_conn.fetchval("SELECT cities_release FROM countries WHERE iso = 'BE'")
     assert release == RELEASE
+
+
+async def test_wikidata_client_waits_past_the_query_limit() -> None:
+    """The Query Service stops a query after 60 s; the client waits longer for its answer."""
+    async with wikidata_client() as client:
+        assert client.timeout.read == 90
 
 
 async def test_fetch_populations_sends_the_ids_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
