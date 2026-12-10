@@ -578,6 +578,16 @@ def _belgian_release(root: Path) -> str:
                     "Q329642",
                     "village",
                 ),
+                OvertureLocality(
+                    "div-arrondissement",
+                    "Arrondissement Roeselare",
+                    3.12,
+                    50.94,
+                    "BE",
+                    half=0.2,
+                    wikidata="Q91439",
+                    division_class=None,
+                ),
                 OvertureLocality("div-tielt", "Tielt", 3.33, 51.0, "BE"),
                 OvertureLocality("div-izegem", "Izegem", 3.21, 50.91, "BE", wikidata="Q1 }"),
             ],
@@ -585,7 +595,13 @@ def _belgian_release(root: Path) -> str:
     )
 
 
-WIKIDATA_POPULATIONS = {"Q211037": 64495, "Q270644": 50281, "Q12994": 110000, "Q329642": 31385}
+WIKIDATA_POPULATIONS = {
+    "Q211037": 64495,
+    "Q270644": 50281,
+    "Q12994": 110000,
+    "Q329642": 31385,
+    "Q91439": 150000,
+}
 
 
 async def _populations(conn: asyncpg.Connection) -> dict[str, int | None]:
@@ -598,8 +614,9 @@ async def test_import_cities_takes_populations_from_wikidata(
 ) -> None:
     """A missing population is filled, a town's or city's raised, never lowered.
 
-    A village keeps its Overture population and its id is not asked; neither is
-    an id of another form.
+    A village keeps its Overture population and an administrative area without
+    a class stays without one; their ids are not asked, nor an id of another
+    form.
     """
     requests: list[httpx.Request] = []
     handler = _wikidata(WIKIDATA_POPULATIONS, requests)
@@ -613,6 +630,7 @@ async def test_import_cities_takes_populations_from_wikidata(
         "beveren": 50281,
         "brugge": 117639,
         "ottignies": 9000,
+        "arrondissement-roeselare": None,
         "tielt": None,
         "izegem": None,
     }
@@ -633,7 +651,7 @@ async def test_import_cities_goes_on_when_wikidata_fails(
     async with httpx.AsyncClient(transport=transport) as client:
         result = await import_cities(db_conn, "BE", RELEASE, _belgian_release(tmp_path), client)
 
-    assert result.stored == StoredCities(created=6)
+    assert result.stored == StoredCities(created=7)
     populations = await _populations(db_conn)
     assert populations["roeselare"] is None
     assert populations["beveren"] == 20078

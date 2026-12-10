@@ -9,8 +9,9 @@ country with them, and gives the places of the country their city again.
 OpenStreetMap has no population for many towns (Belgium, release 2026-11-18.0:
 147 of 347 towns, Roeselare among them), so a locality without one takes the
 population of its Wikidata item (:func:`fetch_populations`); a town or city
-takes it too when it is larger (:data:`WIKIDATA_CLASSES`).  When Wikidata
-cannot be read, the import goes on with the Overture populations.
+takes it too when it is larger, and an administrative area without a class
+never (:func:`takes_wikidata_population`).  When Wikidata cannot be read, the
+import goes on with the Overture populations.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it (:func:`assign_place_cities`).  Localities overlap: Overture files some
@@ -284,6 +285,19 @@ async def fetch_populations(
             item = row["item"]["value"].rsplit("/", 1)[-1]
             populations[item] = int(float(row["max"]["value"]))
     return populations
+
+
+def takes_wikidata_population(locality: Locality) -> bool:
+    """Whether *locality* takes the population of its Wikidata item where that is larger.
+
+    A locality without a population does, and a town or city
+    (:data:`WIKIDATA_CLASSES`) does.  A locality without a class does not: it
+    is an administrative area, such as the comarca Barcelonès, and its Wikidata
+    population would select it as a city.
+    """
+    if not locality.wikidata or locality.division_class is None:
+        return False
+    return locality.population is None or locality.division_class in WIKIDATA_CLASSES
 
 
 def slugify(name: str) -> str:
@@ -603,9 +617,9 @@ async def import_cities(
 ) -> CityImport:
     """Import the localities of *country* from an Overture release as its cities.
 
-    A locality without an Overture population takes that of its Wikidata item
-    (:func:`fetch_populations`, with *client* when given), and a town or city
-    takes it when it is larger (:data:`WIKIDATA_CLASSES`); when Wikidata cannot
+    A locality takes the population of its Wikidata item where
+    :func:`takes_wikidata_population` says so and it is larger
+    (:func:`fetch_populations`, with *client* when given); when Wikidata cannot
     be read, the Overture populations stay.  The places of the country then get their
     city by their coordinates (:func:`assign_place_cities`), and *release* is
     stored as the release of the cities of the country
@@ -613,23 +627,16 @@ async def import_cities(
     """
     country = country.upper()
     localities = await asyncio.to_thread(fetch_localities, country, release, releases)
-    asked = [
-        loc.wikidata
-        for loc in localities
-        if loc.wikidata and (loc.population is None or loc.division_class in WIKIDATA_CLASSES)
-    ]
+    asked = [loc for loc in localities if takes_wikidata_population(loc)]
     try:
-        populations = await fetch_populations(asked, client)
+        populations = await fetch_populations((loc.wikidata or "" for loc in asked), client)
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.warning("The Wikidata populations of %s could not be read: %r", country, exc)
         populations = {}
     taken: dict[str, int] = {}
-    for loc in localities:
+    for loc in asked:
         value = populations.get(loc.wikidata or "")
-        if value is not None and (
-            loc.population is None
-            or (loc.division_class in WIKIDATA_CLASSES and value > loc.population)
-        ):
+        if value is not None and (loc.population is None or value > loc.population):
             taken[loc.division_id] = value
     localities = [
         replace(loc, population=taken[loc.division_id]) if loc.division_id in taken else loc
