@@ -562,7 +562,21 @@ def _belgian_release(root: Path) -> str:
                     "div-roeselare", "Roeselare", 3.12, 50.94, "BE", wikidata="Q211037"
                 ),
                 OvertureLocality(
-                    "div-brugge", "Brugge", 3.22, 51.21, "BE", population=117639, wikidata="Q12994"
+                    "div-beveren", "Beveren", 4.25, 51.21, "BE", 0.05, 20078, "Q270644", "town"
+                ),
+                OvertureLocality(
+                    "div-brugge", "Brugge", 3.22, 51.21, "BE", 0.05, 117639, "Q12994", "city"
+                ),
+                OvertureLocality(
+                    "div-ottignies",
+                    "Ottignies",
+                    4.57,
+                    50.67,
+                    "BE",
+                    0.05,
+                    9000,
+                    "Q329642",
+                    "village",
                 ),
                 OvertureLocality("div-tielt", "Tielt", 3.33, 51.0, "BE"),
                 OvertureLocality("div-izegem", "Izegem", 3.21, 50.91, "BE", wikidata="Q1 }"),
@@ -571,17 +585,24 @@ def _belgian_release(root: Path) -> str:
     )
 
 
+WIKIDATA_POPULATIONS = {"Q211037": 64495, "Q270644": 50281, "Q12994": 110000, "Q329642": 31385}
+
+
 async def _populations(conn: asyncpg.Connection) -> dict[str, int | None]:
     rows = await conn.fetch("SELECT slug, population FROM cities WHERE country = 'BE'")
     return {r["slug"]: r["population"] for r in rows}
 
 
-async def test_import_cities_fills_missing_populations_from_wikidata(
+async def test_import_cities_takes_populations_from_wikidata(
     db_conn: asyncpg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Only a locality without an Overture population asks Wikidata, by a well-formed id."""
+    """A missing population is filled, a town's or city's raised, never lowered.
+
+    A village keeps its Overture population and its id is not asked; neither is
+    an id of another form.
+    """
     requests: list[httpx.Request] = []
-    handler = _wikidata({"Q211037": 64495, "Q12994": 119000}, requests)
+    handler = _wikidata(WIKIDATA_POPULATIONS, requests)
     caplog.set_level(logging.INFO, logger="agency_audit.cities")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -589,7 +610,9 @@ async def test_import_cities_fills_missing_populations_from_wikidata(
 
     assert await _populations(db_conn) == {
         "roeselare": 64495,
+        "beveren": 50281,
         "brugge": 117639,
+        "ottignies": 9000,
         "tielt": None,
         "izegem": None,
     }
@@ -597,8 +620,8 @@ async def test_import_cities_fills_missing_populations_from_wikidata(
     assert requests[0].method == "POST"
     assert requests[0].headers["User-Agent"].startswith("agency-audit (")
     query = parse_qs(requests[0].content.decode())["query"][0]
-    assert re.findall(r"wd:(\S+)", query) == ["Q211037"]
-    assert "1 populations from Wikidata" in caplog.text
+    assert re.findall(r"wd:(\S+)", query) == ["Q12994", "Q211037", "Q270644"]
+    assert "2 populations from Wikidata" in caplog.text
 
 
 async def test_import_cities_goes_on_when_wikidata_fails(
@@ -610,9 +633,10 @@ async def test_import_cities_goes_on_when_wikidata_fails(
     async with httpx.AsyncClient(transport=transport) as client:
         result = await import_cities(db_conn, "BE", RELEASE, _belgian_release(tmp_path), client)
 
-    assert result.stored == StoredCities(created=4)
-    assert (await _populations(db_conn))["roeselare"] is None
-    assert (await _populations(db_conn))["brugge"] == 117639
+    assert result.stored == StoredCities(created=6)
+    populations = await _populations(db_conn)
+    assert populations["roeselare"] is None
+    assert populations["beveren"] == 20078
     assert "The Wikidata populations of BE could not be read" in caplog.text
     release = await db_conn.fetchval("SELECT cities_release FROM countries WHERE iso = 'BE'")
     assert release == RELEASE

@@ -8,7 +8,8 @@ country with them, and gives the places of the country their city again.
 
 OpenStreetMap has no population for many towns (Belgium, release 2026-11-18.0:
 147 of 347 towns, Roeselare among them), so a locality without one takes the
-population of its Wikidata item (:func:`fetch_populations`).  When Wikidata
+population of its Wikidata item (:func:`fetch_populations`); a town or city
+takes it too when it is larger (:data:`WIKIDATA_CLASSES`).  When Wikidata
 cannot be read, the import goes on with the Overture populations.
 
 A place gets its city by its coordinates: the locality whose polygon contains
@@ -79,6 +80,16 @@ WIKIDATA_BATCH = 4000
 
 WIKIDATA_ID = re.compile(r"Q\d+")
 """The form of a Wikidata item id; the ids go into the query text."""
+
+WIKIDATA_CLASSES = frozenset({"town", "city"})
+"""The classes of the localities whose Overture population a larger Wikidata one replaces.
+
+OpenStreetMap often counts the town centre of a Belgian municipality (Beveren
+20,078, Ieper 19,995) and Wikidata the municipality that the locality covers
+(50,281 and 35,039).  A village or hamlet keeps its Overture population: its
+Wikidata id is often that of a larger area (Garraf, a hamlet, has the id of the
+comarca, 161,973 inhabitants).
+"""
 
 
 @dataclass(frozen=True)
@@ -593,27 +604,38 @@ async def import_cities(
     """Import the localities of *country* from an Overture release as its cities.
 
     A locality without an Overture population takes that of its Wikidata item
-    (:func:`fetch_populations`, with *client* when given); when Wikidata cannot
-    be read, it stays without one.  The places of the country then get their
+    (:func:`fetch_populations`, with *client* when given), and a town or city
+    takes it when it is larger (:data:`WIKIDATA_CLASSES`); when Wikidata cannot
+    be read, the Overture populations stay.  The places of the country then get their
     city by their coordinates (:func:`assign_place_cities`), and *release* is
     stored as the release of the cities of the country
     (``countries.cities_release``), unless the release has no locality of it.
     """
     country = country.upper()
     localities = await asyncio.to_thread(fetch_localities, country, release, releases)
-    missing = [loc.wikidata for loc in localities if loc.population is None and loc.wikidata]
+    asked = [
+        loc.wikidata
+        for loc in localities
+        if loc.wikidata and (loc.population is None or loc.division_class in WIKIDATA_CLASSES)
+    ]
     try:
-        populations = await fetch_populations(missing, client)
+        populations = await fetch_populations(asked, client)
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.warning("The Wikidata populations of %s could not be read: %r", country, exc)
         populations = {}
+    taken: dict[str, int] = {}
+    for loc in localities:
+        value = populations.get(loc.wikidata or "")
+        if value is not None and (
+            loc.population is None
+            or (loc.division_class in WIKIDATA_CLASSES and value > loc.population)
+        ):
+            taken[loc.division_id] = value
     localities = [
-        replace(loc, population=populations.get(loc.wikidata or ""))
-        if loc.population is None
-        else loc
+        replace(loc, population=taken[loc.division_id]) if loc.division_id in taken else loc
         for loc in localities
     ]
-    from_wikidata = sum(1 for wikidata in missing if wikidata in populations)
+    from_wikidata = len(taken)
     stored = await store_localities(conn, country, localities)
     if localities:
         await conn.execute(
