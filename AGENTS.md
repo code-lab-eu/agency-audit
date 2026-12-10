@@ -66,10 +66,3 @@ its older Python reports false syntax errors on PEP 695 generics.
   human reviews and merges the pull request; never merge it yourself.
 - Never push to `master`. A trivial change in a session with the developer has
   no branch and no pull request: commit it on `master`; the developer pushes it.
-- Never rewrite a pushed commit (rebase, squash, amend) and never force-push
-  (`--force`, `--force-with-lease`, `--force-if-includes`): a force-push waits
-  for manual approval. Merge `origin/master` to take in `master`; correct a
-  pushed commit with a new commit; after a commit on the wrong branch, create
-  the right branch from the current HEAD and push that. When only a rewrite
-  would help, such as a secret or a large file in a pushed commit, stop and ask
-  a human, or abandon the branch and redo the changes on a new one.
