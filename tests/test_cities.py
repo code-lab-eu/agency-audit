@@ -588,6 +588,15 @@ def _belgian_release(root: Path) -> str:
                     wikidata="Q91439",
                     division_class=None,
                 ),
+                OvertureLocality(
+                    "div-rumbeke",
+                    "Rumbeke",
+                    3.16,
+                    50.92,
+                    "BE",
+                    wikidata="Q1957343",
+                    division_class="village",
+                ),
                 OvertureLocality("div-tielt", "Tielt", 3.33, 51.0, "BE"),
                 OvertureLocality("div-izegem", "Izegem", 3.21, 50.91, "BE", wikidata="Q1 }"),
             ],
@@ -601,6 +610,7 @@ WIKIDATA_POPULATIONS = {
     "Q12994": 110000,
     "Q329642": 31385,
     "Q91439": 150000,
+    "Q1957343": 12000,
 }
 
 
@@ -612,9 +622,9 @@ async def _populations(conn: asyncpg.Connection) -> dict[str, int | None]:
 async def test_import_cities_takes_populations_from_wikidata(
     db_conn: asyncpg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A missing population is filled, a town's or city's raised, never lowered.
+    """A missing population is filled, a village's too; a town's or city's raised, never lowered.
 
-    A village keeps its Overture population and an administrative area without
+    A village with a population keeps it, and an administrative area without
     a class stays without one; their ids are not asked, nor an id of another
     form.
     """
@@ -630,6 +640,7 @@ async def test_import_cities_takes_populations_from_wikidata(
         "beveren": 50281,
         "brugge": 117639,
         "ottignies": 9000,
+        "rumbeke": 12000,
         "arrondissement-roeselare": None,
         "tielt": None,
         "izegem": None,
@@ -638,20 +649,32 @@ async def test_import_cities_takes_populations_from_wikidata(
     assert requests[0].method == "POST"
     assert requests[0].headers["User-Agent"].startswith("agency-audit (")
     query = parse_qs(requests[0].content.decode())["query"][0]
-    assert re.findall(r"wd:(\S+)", query) == ["Q12994", "Q211037", "Q270644"]
-    assert "2 populations from Wikidata" in caplog.text
+    assert re.findall(r"wd:(\S+)", query) == ["Q12994", "Q1957343", "Q211037", "Q270644"]
+    assert "3 populations from Wikidata" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(503),
+        httpx.Response(200, text="<html>Service unavailable</html>"),
+        httpx.Response(200, json={}),
+    ],
+    ids=["error", "not-json", "not-a-sparql-result"],
+)
 async def test_import_cities_goes_on_when_wikidata_fails(
-    db_conn: asyncpg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    db_conn: asyncpg.Connection,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    response: httpx.Response,
 ) -> None:
     """A failed Wikidata read leaves the populations to Overture and imports the cities."""
-    transport = httpx.MockTransport(lambda request: httpx.Response(503))
+    transport = httpx.MockTransport(lambda request: response)
 
     async with httpx.AsyncClient(transport=transport) as client:
         result = await import_cities(db_conn, "BE", RELEASE, _belgian_release(tmp_path), client)
 
-    assert result.stored == StoredCities(created=7)
+    assert result.stored == StoredCities(created=8)
     populations = await _populations(db_conn)
     assert populations["roeselare"] is None
     assert populations["beveren"] == 20078

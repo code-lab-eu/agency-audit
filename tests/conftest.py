@@ -25,6 +25,8 @@ Architecture
   ``seed_scenario`` fixtures, and drops the database on teardown.
 - ``cd_tmp_path`` (function, sync) — runs the test from an empty temporary
   directory, so ``Settings`` does not read the developer's ``.env``.
+- ``no_wikidata`` (function, sync, autouse) — answers every Wikidata query of
+  a client that ``agency_audit.cities`` makes itself with no population.
 
 This design avoids event-loop mismatch errors and connection-concurrency
 issues while keeping session-scoped container startup (one container per
@@ -40,6 +42,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 import asyncpg
+import httpx
 import pytest
 
 from agency_audit import db as _db
@@ -51,6 +54,24 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 COUNTRIES_SQL = ROOT / "src" / "agency_audit" / "seed" / "countries.sql"
 CITIES_SQL = ROOT / "tests" / "fixtures" / "cities.sql"
+
+
+@pytest.fixture(autouse=True)
+def no_wikidata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the Wikidata queries of code that makes its own client with no population.
+
+    ``import_cities`` queries Wikidata for its localities, also through
+    ``ensure_cities``, the tick and ``import-cities``, which take no client; a
+    test never reads Wikidata.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": {"bindings": []}})
+
+    monkeypatch.setattr(
+        "agency_audit.cities.wikidata_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
 
 
 def _dsn_with_db(dsn: str, dbname: str) -> str:

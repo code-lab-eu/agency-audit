@@ -247,6 +247,11 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
     ]
 
 
+def wikidata_client() -> httpx.AsyncClient:
+    """An HTTP client for the Wikidata Query Service, which stops a query after 60 s."""
+    return httpx.AsyncClient(timeout=90)
+
+
 async def fetch_populations(
     ids: Iterable[str], client: httpx.AsyncClient | None = None
 ) -> dict[str, int]:
@@ -260,13 +265,14 @@ async def fetch_populations(
 
     Raises:
         httpx.HTTPError: A query failed.
-        ValueError, KeyError: A response is not a SPARQL result.
+        ValueError: A response is not JSON, or holds a population that is not a number.
+        KeyError: A response is not a SPARQL result.
     """
     wanted = sorted({i for i in ids if WIKIDATA_ID.fullmatch(i)})
     if not wanted:
         return {}
     if client is None:
-        async with httpx.AsyncClient(timeout=90) as own_client:
+        async with wikidata_client() as own_client:
             return await fetch_populations(wanted, own_client)
     populations: dict[str, int] = {}
     for start in range(0, len(wanted), WIKIDATA_BATCH):
@@ -274,7 +280,7 @@ async def fetch_populations(
         query = (
             f"SELECT ?item (MAX(?population) AS ?max) WHERE {{ VALUES ?item {{ {values} }}"
             " ?item wdt:P1082 ?population ."
-            " FILTER(isNumeric(?population) && ?population >= 0 && ?population < 2147483648)"
+            " FILTER(isNumeric(?population) && ?population < 2147483648)"
             " } GROUP BY ?item"
         )
         response = await client.post(
