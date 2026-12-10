@@ -29,10 +29,11 @@ below.
 ## How tasks are filed
 
 Work is tracked as Phorge tasks in the agency-audit project, with the repository
-field `code-lab-eu/agency-audit`. Set the task's priority (High, Normal or Low);
-the description has no priority line. When a task is split, make the parts
-subtasks of the parent, start each part with "Part of T<parent>", and list each
-dependency under a "**Blocked by**" heading.
+field `code-lab-eu/agency-audit`. In the plan file, each task has a line such as
+`Priority: Normal` under its heading: set that priority on the Phorge task and
+leave the line out of the task description. When a task is split, make the parts
+subtasks of the parent. A description opens with its dependencies under a
+"**Blocked by**" heading, when it has any, then "Part of T<parent>."
 
 ## Each task stands alone
 
