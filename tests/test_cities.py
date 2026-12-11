@@ -8,7 +8,11 @@ the database tests use the real database.
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import asyncpg
 import httpx
@@ -23,15 +27,18 @@ from agency_audit.cities import (
     connect_duckdb,
     ensure_cities,
     fetch_localities,
+    fetch_populations,
     import_cities,
     latest_release,
     locate,
     store_localities,
     unique_slugs,
+    wikidata_client,
 )
 from agency_audit.cli import app
 from agency_audit.config import settings
 from tests.db_helpers import insert_city, square_wkb
+from tests.overture_helpers import OvertureLocality, write_localities_release
 
 RELEASE = "2026-11-18.0"
 
@@ -523,6 +530,184 @@ async def test_import_cities_stores_the_release_of_the_cities(
         "SELECT iso, cities_release FROM countries WHERE iso IN ('BE', 'ES') ORDER BY iso"
     )
     assert [tuple(r) for r in rows] == [("BE", None), ("ES", RELEASE)]
+
+
+def _wikidata(
+    populations: dict[str, int], requests: list[httpx.Request]
+) -> Callable[[httpx.Request], httpx.Response]:
+    """A Wikidata Query Service that answers *populations* for the ids a query names."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        query = parse_qs(request.content.decode())["query"][0]
+        bindings = [
+            {
+                "item": {"type": "uri", "value": f"http://www.wikidata.org/entity/{item}"},
+                "max": {"type": "literal", "value": str(populations[item])},
+            }
+            for item in re.findall(r"wd:(Q\d+)", query)
+            if item in populations
+        ]
+        return httpx.Response(200, json={"results": {"bindings": bindings}})
+
+    return handler
+
+
+def _belgian_release(root: Path) -> str:
+    return str(
+        write_localities_release(
+            root,
+            RELEASE,
+            [
+                OvertureLocality(
+                    "div-roeselare", "Roeselare", 3.12, 50.94, "BE", wikidata="Q211037"
+                ),
+                OvertureLocality(
+                    "div-beveren", "Beveren", 4.25, 51.21, "BE", 0.05, 20078, "Q270644", "town"
+                ),
+                OvertureLocality(
+                    "div-brugge", "Brugge", 3.22, 51.21, "BE", 0.05, 117639, "Q12994", "city"
+                ),
+                OvertureLocality(
+                    "div-ottignies",
+                    "Ottignies",
+                    4.57,
+                    50.67,
+                    "BE",
+                    0.05,
+                    9000,
+                    "Q329642",
+                    "village",
+                ),
+                OvertureLocality(
+                    "div-arrondissement",
+                    "Arrondissement Roeselare",
+                    3.12,
+                    50.94,
+                    "BE",
+                    half=0.2,
+                    wikidata="Q91439",
+                    division_class=None,
+                ),
+                OvertureLocality(
+                    "div-rumbeke",
+                    "Rumbeke",
+                    3.16,
+                    50.92,
+                    "BE",
+                    wikidata="Q1704244",
+                    division_class="village",
+                ),
+                OvertureLocality("div-tielt", "Tielt", 3.33, 51.0, "BE"),
+                OvertureLocality("div-izegem", "Izegem", 3.21, 50.91, "BE", wikidata="Q1 }"),
+            ],
+        )
+    )
+
+
+WIKIDATA_POPULATIONS = {
+    "Q211037": 64495,
+    "Q270644": 50281,
+    "Q12994": 110000,
+    "Q329642": 31385,
+    "Q91439": 150000,
+    "Q1704244": 12000,
+}
+
+
+async def _populations(conn: asyncpg.Connection) -> dict[str, int | None]:
+    rows = await conn.fetch("SELECT slug, population FROM cities WHERE country = 'BE'")
+    return {r["slug"]: r["population"] for r in rows}
+
+
+async def test_import_cities_takes_populations_from_wikidata(
+    db_conn: asyncpg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A missing population is filled, a village's too; a town's or city's raised, never lowered.
+
+    A village with a population keeps it, and an administrative area without
+    a class stays without one; their ids are not asked, nor an id of another
+    form.
+    """
+    requests: list[httpx.Request] = []
+    handler = _wikidata(WIKIDATA_POPULATIONS, requests)
+    caplog.set_level(logging.INFO, logger="agency_audit.cities")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await import_cities(db_conn, "BE", RELEASE, _belgian_release(tmp_path), client)
+
+    assert await _populations(db_conn) == {
+        "roeselare": 64495,
+        "beveren": 50281,
+        "brugge": 117639,
+        "ottignies": 9000,
+        "rumbeke": 12000,
+        "arrondissement-roeselare": None,
+        "tielt": None,
+        "izegem": None,
+    }
+    assert len(requests) == 1
+    assert requests[0].method == "POST"
+    assert requests[0].headers["User-Agent"] == (
+        f"{settings.user_agent} (https://github.com/code-lab-eu/agency-audit)"
+    )
+    query = parse_qs(requests[0].content.decode())["query"][0]
+    assert re.findall(r"wd:(\S+)", query) == ["Q12994", "Q1704244", "Q211037", "Q270644"]
+    assert "3 populations from Wikidata" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(503),
+        httpx.Response(200, text="<html>Service unavailable</html>"),
+        httpx.Response(200, json={}),
+        httpx.Response(200, json=[]),
+        httpx.Response(
+            200, json={"results": {"bindings": [{"item": {"value": 5}, "max": {"value": "1"}}]}}
+        ),
+    ],
+    ids=["error", "not-json", "not-a-sparql-result", "not-an-object", "not-an-entity"],
+)
+async def test_import_cities_goes_on_when_wikidata_fails(
+    db_conn: asyncpg.Connection,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    response: httpx.Response,
+) -> None:
+    """A failed Wikidata read leaves the populations to Overture and imports the cities."""
+    transport = httpx.MockTransport(lambda request: response)
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        result = await import_cities(db_conn, "BE", RELEASE, _belgian_release(tmp_path), client)
+
+    assert result.stored == StoredCities(created=8)
+    populations = await _populations(db_conn)
+    assert populations["roeselare"] is None
+    assert populations["beveren"] == 20078
+    assert "The Wikidata populations of BE could not be read" in caplog.text
+    release = await db_conn.fetchval("SELECT cities_release FROM countries WHERE iso = 'BE'")
+    assert release == RELEASE
+
+
+async def test_wikidata_client_waits_past_the_query_limit() -> None:
+    """The Query Service stops a query after 60 s; the client waits longer for its answer."""
+    async with wikidata_client() as client:
+        assert client.timeout.read == 90
+
+
+async def test_fetch_populations_sends_the_ids_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agency_audit.cities.WIKIDATA_BATCH", 2)
+    requests: list[httpx.Request] = []
+    handler = _wikidata({"Q1": 10, "Q2": 20, "Q3": 30}, requests)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await fetch_populations([], client) == {}
+        assert requests == []
+        populations = await fetch_populations(["Q3", "Q1", "Q2", "Q1"], client)
+
+    assert populations == {"Q1": 10, "Q2": 20, "Q3": 30}
+    assert len(requests) == 2
 
 
 async def test_ensure_cities_imports_missing_and_older_cities(

@@ -25,6 +25,18 @@ Architecture
   ``seed_scenario`` fixtures, and drops the database on teardown.
 - ``cd_tmp_path`` (function, sync) — runs the test from an empty temporary
   directory, so ``Settings`` does not read the developer's ``.env``.
+- ``no_wikidata`` (function, sync, autouse) — answers every Wikidata query of
+  a client that ``agency_audit.cities`` makes itself with no population.
+- ``no_duckdb_downloads`` (function, sync, autouse) — refuses HTTP and S3
+  reads and extension downloads in every DuckDB connection, and fails a test
+  when httpfs or spatial is not installed; ``addopts`` in ``pyproject.toml``
+  refuses every other outgoing connection (pytest-socket).
+- ``fail_on_blocked_connection`` (function, sync, autouse) — fails a test that
+  tried a connection pytest-socket refused, also when its code caught the
+  error.
+- ``fake_ssl_check`` (function, sync) — takes every certificate as valid in
+  ``audit_website``, whose SSL check connects to the host past the test's
+  client.
 
 This design avoids event-loop mismatch errors and connection-concurrency
 issues while keeping session-scoped container startup (one container per
@@ -37,10 +49,14 @@ import os
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import asyncpg
+import duckdb
+import httpx
 import pytest
+import pytest_socket
 
 from agency_audit import db as _db
 from agency_audit.config import settings
@@ -51,6 +67,94 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 COUNTRIES_SQL = ROOT / "src" / "agency_audit" / "seed" / "countries.sql"
 CITIES_SQL = ROOT / "tests" / "fixtures" / "cities.sql"
+
+
+@pytest.fixture(autouse=True)
+def fail_on_blocked_connection(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Fail a test that tried an outgoing connection, also when its code caught the error.
+
+    pytest-socket raises its errors in the code under test, where an ``except
+    Exception`` swallows them; each error records itself here when it is made.
+    """
+    blocked: list[str] = []
+    error = pytest_socket.SocketConnectBlockedError
+    init = error.__init__
+
+    def record(self: Exception, *args: Any) -> None:
+        init(self, *args)
+        blocked.append(str(self).rstrip("."))
+
+    monkeypatch.setattr(error, "__init__", record)
+    yield
+    if blocked:
+        pytest.fail(
+            "A test makes no outgoing connection: "
+            + "; ".join(blocked)
+            + ". Give the code under test a client on httpx.MockTransport, or fake"
+            " the call; a new test database host goes into --allow-hosts in"
+            " pyproject.toml.",
+            pytrace=False,
+        )
+
+
+@pytest.fixture
+def fake_ssl_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take every certificate as valid in ``audit_website``.
+
+    Its SSL check opens a connection of its own to the host, past the client
+    that a test gives it.
+    """
+    monkeypatch.setattr("agency_audit.audit.auditor._check_ssl_valid", lambda url: True)
+
+
+@pytest.fixture(autouse=True)
+def no_duckdb_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse HTTP and S3 reads in every DuckDB connection, and extension downloads.
+
+    DuckDB reads URLs and downloads extensions with its own HTTP client, which
+    pytest-socket does not see; the tests read only local release directories.
+    """
+    connect = duckdb.connect
+
+    def connect_offline(*args: Any, **kwargs: Any) -> duckdb.DuckDBPyConnection:
+        con = connect(*args, **kwargs)
+        con.execute("SET disabled_filesystems = 'HTTPFileSystem,S3FileSystem'")
+        # DuckDB downloads a missing extension past both guards: on first use
+        # of a known one, and on the INSTALL of connect_duckdb.
+        con.execute("SET autoinstall_known_extensions = false")
+        missing = con.execute(
+            "SELECT count(*) FROM duckdb_extensions()"
+            " WHERE extension_name IN ('httpfs', 'spatial') AND NOT installed"
+        ).fetchone()
+        if missing and missing[0]:
+            con.close()
+            pytest.fail(
+                "The DuckDB extensions httpfs and spatial must be installed, and a test"
+                " downloads nothing; install them first: uv run python -c"
+                " \"import duckdb; duckdb.connect().execute('INSTALL httpfs; INSTALL spatial')\"",
+                pytrace=False,
+            )
+        return con
+
+    monkeypatch.setattr(duckdb, "connect", connect_offline)
+
+
+@pytest.fixture(autouse=True)
+def no_wikidata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the Wikidata queries of code that makes its own client with no population.
+
+    ``import_cities`` queries Wikidata for its localities, also through
+    ``ensure_cities``, the tick and ``import-cities``, which take no client; a
+    test never reads Wikidata.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": {"bindings": []}})
+
+    monkeypatch.setattr(
+        "agency_audit.cities.wikidata_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
 
 
 def _dsn_with_db(dsn: str, dbname: str) -> str:

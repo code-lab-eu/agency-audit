@@ -173,6 +173,12 @@ localities: the divisions of subtype `locality` that have an area, with their
 population and Wikidata id, all from OpenStreetMap. `import-cities` reads them
 with DuckDB from the Overture release on S3, without credentials, and replaces
 the cities of each country with them; a city whose locality is gone is deleted.
+A locality without a population, such as Roeselare, takes the population of its
+Wikidata item from the [Wikidata Query Service](https://query.wikidata.org/),
+and a town or city takes it when it is larger, as Beveren's municipality is
+than the town centre OpenStreetMap counts. A locality without a class, an
+administrative area such as a Spanish comarca, never does. When that read
+fails, the import goes on and logs a warning.
 
 ```bash
 # The active countries, from the latest Overture release
@@ -316,6 +322,16 @@ agency-audit serve
 agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
 
+### MCP server
+
+`agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 5
+tools on the database: `get_next_city`, `report_website`,
+`get_unaudited_website`, `submit_audit` and `get_stats`.
+
+```bash
+agency-audit-mcp
+```
+
 ### Supporting commands
 
 ```bash
@@ -340,6 +356,21 @@ Install the project with its dev dependencies (ruff, pytest, mypy):
 
 ```bash
 uv sync --extra dev
+```
+
+### Run on the host
+
+To run `agency-audit` on the host rather than in the Compose stack, you need
+Python 3.14+, [uv](https://docs.astral.sh/uv/) and a PostgreSQL 16+ server with
+the `agency_audit` database. `docker compose up -d postgres` starts one on
+`localhost:5432`; the values of `.env.example` are its credentials.
+
+```bash
+cp .env.example .env                  # the connection to PostgreSQL
+uv run agency-audit db-init           # apply the migrations
+uv run agency-audit seed-countries    # the 44 European countries
+uv run agency-audit import-cities     # Overture Maps localities, from S3
+uv run agency-audit stats             # verify the setup
 ```
 
 ### Quality gate
