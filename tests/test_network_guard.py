@@ -42,9 +42,7 @@ def test_a_caught_connection_fails_the_test(
     pytester.makeconftest("from tests.conftest import fail_on_blocked_connection  # noqa: F401")
     pytester.makepyfile(CAUGHT_CONNECTION)
 
-    result = pytester.runpytest_subprocess(
-        "--allow-hosts=127.0.0.1", "-p", "no:cacheprovider", "-p", "no:pytester"
-    )
+    result = pytester.runpytest_subprocess("--allow-hosts=127.0.0.1", "-p", "no:cacheprovider")
 
     result.assert_outcomes(passed=1, errors=1)
     result.stdout.fnmatch_lines(["*A test makes no outgoing connection*192.0.2.1*"])

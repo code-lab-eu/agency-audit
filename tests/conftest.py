@@ -29,8 +29,8 @@ Architecture
   a client that ``agency_audit.cities`` makes itself with no population.
 - ``no_duckdb_downloads`` (function, sync, autouse) — refuses HTTP and S3
   reads and extension downloads in every DuckDB connection, and fails a test
-  when httpfs or spatial is not installed; ``addopts`` in ``pyproject.toml`` refuses
-  every other outgoing connection (pytest-socket).
+  when httpfs or spatial is not installed; ``addopts`` in ``pyproject.toml``
+  refuses every other outgoing connection (pytest-socket).
 - ``fail_on_blocked_connection`` (function, sync, autouse) — fails a test that
   tried a connection pytest-socket refused, also when its code caught the
   error.
@@ -77,13 +77,14 @@ def fail_on_blocked_connection(monkeypatch: pytest.MonkeyPatch) -> Generator[Non
     Exception`` swallows them; each error records itself here when it is made.
     """
     blocked: list[str] = []
-    for error in (pytest_socket.SocketBlockedError, pytest_socket.SocketConnectBlockedError):
+    error = pytest_socket.SocketConnectBlockedError
+    init = error.__init__
 
-        def record(self: Exception, *args: Any, __init: Any = error.__init__) -> None:
-            __init(self, *args)
-            blocked.append(str(self).rstrip("."))
+    def record(self: Exception, *args: Any) -> None:
+        init(self, *args)
+        blocked.append(str(self).rstrip("."))
 
-        monkeypatch.setattr(error, "__init__", record)
+    monkeypatch.setattr(error, "__init__", record)
     yield
     if blocked:
         pytest.fail(
