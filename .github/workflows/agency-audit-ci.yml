@@ -80,7 +80,7 @@ jobs:
       # The tests make no outgoing request (pytest-socket, and HTTP and S3
       # disabled in DuckDB), so the DuckDB extensions are installed first.
       - name: Install DuckDB extensions
-        run: uv run python -c "import duckdb; duckdb.sql('INSTALL httpfs; INSTALL spatial')"
+        run: uv run python -c "import duckdb; duckdb.connect().execute('INSTALL httpfs; INSTALL spatial')"
 
       - name: Set up test database
         env:

@@ -1501,7 +1501,7 @@ class TestFullAuditorCoverage:
 
     @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_website_with_ssl_https(self):
-        """Full audit with https URL tests SSL check path."""
+        """A full audit of an https URL takes the result of the SSL check, faked here."""
         robots_content = "User-agent: *\nAllow: /\n"
         html = "<html><body>Welcome</body></html>"
 
@@ -1519,8 +1519,7 @@ class TestFullAuditorCoverage:
         async with httpx.AsyncClient(transport=transport, follow_redirects=True) as client:
             result = await audit_website("https://example.com", client=client)
         assert result.url == "https://example.com"
-        # SSL check runs but may fail in test environment (connection refused)
-        # The audit should still complete
+        assert result.ssl_valid is True
         assert result.robots.fetched is True
 
     @pytest.mark.usefixtures("fake_ssl_check")
