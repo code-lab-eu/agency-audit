@@ -30,6 +30,12 @@ Architecture
 - ``no_duckdb_downloads`` (function, sync, autouse) — refuses HTTP and S3
   reads in every DuckDB connection; ``addopts`` in ``pyproject.toml`` refuses
   every other outgoing connection (pytest-socket).
+- ``fail_on_blocked_connection`` (function, sync, autouse) — fails a test that
+  tried a connection pytest-socket refused, also when its code caught the
+  error.
+- ``fake_ssl_check`` (function, sync) — takes every certificate as valid in
+  ``audit_website``, whose SSL check connects to the host past the test's
+  client.
 
 This design avoids event-loop mismatch errors and connection-concurrency
 issues while keeping session-scoped container startup (one container per
@@ -49,6 +55,7 @@ import asyncpg
 import duckdb
 import httpx
 import pytest
+import pytest_socket
 
 from agency_audit import db as _db
 from agency_audit.config import settings
@@ -62,15 +69,21 @@ CITIES_SQL = ROOT / "tests" / "fixtures" / "cities.sql"
 
 
 @pytest.fixture(autouse=True)
-def fail_on_blocked_connection(recwarn: pytest.WarningsRecorder) -> Generator[None]:
+def fail_on_blocked_connection(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Fail a test that tried an outgoing connection, also when its code caught the error.
 
-    pytest-socket raises ``SocketConnectBlockedError`` in the code under test,
-    which an ``except Exception`` there swallows; the warning it gives first
-    stays.
+    pytest-socket raises its errors in the code under test, where an ``except
+    Exception`` swallows them; each error records itself here when it is made.
     """
+    blocked: list[str] = []
+    for error in (pytest_socket.SocketBlockedError, pytest_socket.SocketConnectBlockedError):
+
+        def record(self: Exception, *args: Any, __init: Any = error.__init__) -> None:
+            __init(self, *args)
+            blocked.append(str(self).rstrip("."))
+
+        monkeypatch.setattr(error, "__init__", record)
     yield
-    blocked = [str(w.message) for w in recwarn if "A test tried to use socket" in str(w.message)]
     if blocked:
         pytest.fail(
             "A test makes no outgoing connection: "

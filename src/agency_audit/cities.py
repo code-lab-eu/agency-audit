@@ -265,9 +265,7 @@ async def fetch_populations(
 
     Raises:
         httpx.HTTPError: A query failed.
-        ValueError: A response is not JSON, or holds a population that is not a number.
-        KeyError: A response is not a SPARQL result.
-        TypeError: A response is JSON of another shape than a SPARQL result.
+        ValueError: A response is not a SPARQL result of populations.
     """
     wanted = sorted({i for i in ids if WIKIDATA_ID.fullmatch(i)})
     if not wanted:
@@ -288,9 +286,12 @@ async def fetch_populations(
             WIKIDATA_SPARQL_URL, data={"query": query}, headers=WIKIDATA_HEADERS
         )
         response.raise_for_status()
-        for row in response.json()["results"]["bindings"]:
-            item = row["item"]["value"].rsplit("/", 1)[-1]
-            populations[item] = int(float(row["max"]["value"]))
+        try:
+            for row in response.json()["results"]["bindings"]:
+                item = row["item"]["value"].rsplit("/", 1)[-1]
+                populations[item] = int(float(row["max"]["value"]))
+        except Exception as exc:
+            raise ValueError(f"Not a SPARQL result of populations: {exc!r}") from exc
     return populations
 
 
@@ -637,7 +638,7 @@ async def import_cities(
     asked = [loc for loc in localities if takes_wikidata_population(loc)]
     try:
         populations = await fetch_populations((loc.wikidata or "" for loc in asked), client)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         logger.warning("The Wikidata populations of %s could not be read: %r", country, exc)
         populations = {}
     taken: dict[str, int] = {}
