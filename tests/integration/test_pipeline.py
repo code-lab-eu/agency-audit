@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable
 
 import httpx
+import pytest
 
 from agency_audit.audit.auditor import audit_website
 from agency_audit.audit.models import AuditData
@@ -497,6 +498,7 @@ class TestBatchPipeline:
 class TestPipelineEdgeCases:
     """End-to-end pipeline edge cases."""
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_url_without_scheme(self):
         """Pipeline should handle URLs without http/https prefix."""
 

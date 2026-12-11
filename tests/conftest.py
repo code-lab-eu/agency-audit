@@ -27,6 +27,9 @@ Architecture
   directory, so ``Settings`` does not read the developer's ``.env``.
 - ``no_wikidata`` (function, sync, autouse) — answers every Wikidata query of
   a client that ``agency_audit.cities`` makes itself with no population.
+- ``no_duckdb_downloads`` (function, sync, autouse) — refuses HTTP and S3
+  reads in every DuckDB connection; ``addopts`` in ``pyproject.toml`` refuses
+  every other outgoing connection (pytest-socket).
 
 This design avoids event-loop mismatch errors and connection-concurrency
 issues while keeping session-scoped container startup (one container per
@@ -39,9 +42,11 @@ import os
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import asyncpg
+import duckdb
 import httpx
 import pytest
 
@@ -54,6 +59,54 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 COUNTRIES_SQL = ROOT / "src" / "agency_audit" / "seed" / "countries.sql"
 CITIES_SQL = ROOT / "tests" / "fixtures" / "cities.sql"
+
+
+@pytest.fixture(autouse=True)
+def fail_on_blocked_connection(recwarn: pytest.WarningsRecorder) -> Generator[None]:
+    """Fail a test that tried an outgoing connection, also when its code caught the error.
+
+    pytest-socket raises ``SocketConnectBlockedError`` in the code under test,
+    which an ``except Exception`` there swallows; the warning it gives first
+    stays.
+    """
+    yield
+    blocked = [str(w.message) for w in recwarn if "A test tried to use socket" in str(w.message)]
+    if blocked:
+        pytest.fail(
+            "A test makes no outgoing connection: "
+            + "; ".join(blocked)
+            + ". Give the code under test a client on httpx.MockTransport, or fake"
+            " the call; a new test database host goes into --allow-hosts in"
+            " pyproject.toml.",
+            pytrace=False,
+        )
+
+
+@pytest.fixture
+def fake_ssl_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take every certificate as valid in ``audit_website``.
+
+    Its SSL check opens a connection of its own to the host, past the client
+    that a test gives it.
+    """
+    monkeypatch.setattr("agency_audit.audit.auditor._check_ssl_valid", lambda url: True)
+
+
+@pytest.fixture(autouse=True)
+def no_duckdb_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse HTTP and S3 reads in every DuckDB connection.
+
+    DuckDB reads URLs with its own HTTP client, which pytest-socket does not
+    see; the tests read only local release directories.
+    """
+    connect = duckdb.connect
+
+    def connect_offline(*args: Any, **kwargs: Any) -> duckdb.DuckDBPyConnection:
+        con = connect(*args, **kwargs)
+        con.execute("SET disabled_filesystems = 'HTTPFileSystem,S3FileSystem'")
+        return con
+
+    monkeypatch.setattr(duckdb, "connect", connect_offline)
 
 
 @pytest.fixture(autouse=True)

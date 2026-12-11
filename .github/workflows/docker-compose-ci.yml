@@ -60,6 +60,7 @@ jobs:
             pytest \
             pytest-asyncio \
             pytest-cov \
+            pytest-socket \
             coverage \
             hypothesis
 

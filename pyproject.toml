@@ -37,6 +37,7 @@ dev = [
     "hypothesis>=6.0",
     "ruff>=0.8",
     "mypy>=1.0",
+    "pytest-socket>=0.8.1",
 ]
 
 [project.scripts]
@@ -56,6 +57,10 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# A test never makes an outgoing request: pytest-socket refuses every
+# connection except to the test database, on the local host or on the
+# compose service `postgres`, and the Docker socket of testcontainers.
+addopts = "--disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost,postgres"
 
 [tool.ruff.format]
 quote-style = "double"

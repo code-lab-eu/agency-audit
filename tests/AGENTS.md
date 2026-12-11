@@ -28,12 +28,6 @@ Rules for writing and running the tests in this directory.
   has the divisions theme too (`write_localities_release`), for the import of
   the cities
 - **Cities:** insert cities with `tests.db_helpers.insert_city`
-- **Wikidata in tests:** a test never reads Wikidata. The autouse fixture
-  `no_wikidata` (`tests/conftest.py`) answers every query of the cities import
-  with no population, also through `ensure_cities`, the tick and
-  `import-cities`. A test that needs Wikidata populations passes
-  `import_cities` a client on `httpx.MockTransport` (`tests/test_cities.py`,
-  `_wikidata`)
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →
   `src/agency_audit/loop/`)

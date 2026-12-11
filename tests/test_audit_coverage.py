@@ -1074,6 +1074,7 @@ class TestAuditorCoverage:
         lang = _detect_language(html, headers)
         assert lang is None
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_website_no_scheme(self):
         """audit_website adds https:// when no scheme."""
 
@@ -1110,6 +1111,7 @@ class TestAuditorCoverage:
             result = await audit_website("http://example.com", client=client)
         assert result.url == "http://example.com"
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_website_http_error(self):
         """audit_website returns notes on HTTPError."""
         async with httpx.AsyncClient(
@@ -1497,6 +1499,7 @@ class TestModelsCoverage:
 class TestFullAuditorCoverage:
     """Additional full-auditor integration tests."""
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_website_with_ssl_https(self):
         """Full audit with https URL tests SSL check path."""
         robots_content = "User-agent: *\nAllow: /\n"
@@ -1520,6 +1523,7 @@ class TestFullAuditorCoverage:
         # The audit should still complete
         assert result.robots.fetched is True
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_website_with_language_detection(self):
         """Full audit on a site with language info."""
         robots_content = "User-agent: *\nAllow: /\n"
@@ -1540,6 +1544,7 @@ class TestFullAuditorCoverage:
             result = await audit_website("https://example.com", client=client)
         assert result.language == "bg"
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_website_no_sitemap(self):
         """Full audit where count_properties tries default sitemap."""
         html = "<html><body><p>No count info here at all.</p></body></html>"
