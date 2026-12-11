@@ -662,8 +662,9 @@ async def test_import_cities_takes_populations_from_wikidata(
         httpx.Response(503),
         httpx.Response(200, text="<html>Service unavailable</html>"),
         httpx.Response(200, json={}),
+        httpx.Response(200, json=[]),
     ],
-    ids=["error", "not-json", "not-a-sparql-result"],
+    ids=["error", "not-json", "not-a-sparql-result", "not-an-object"],
 )
 async def test_import_cities_goes_on_when_wikidata_fails(
     db_conn: asyncpg.Connection,

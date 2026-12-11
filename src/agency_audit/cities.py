@@ -267,6 +267,7 @@ async def fetch_populations(
         httpx.HTTPError: A query failed.
         ValueError: A response is not JSON, or holds a population that is not a number.
         KeyError: A response is not a SPARQL result.
+        TypeError: A response is JSON of another shape than a SPARQL result.
     """
     wanted = sorted({i for i in ids if WIKIDATA_ID.fullmatch(i)})
     if not wanted:
@@ -625,10 +626,10 @@ async def import_cities(
 
     A locality takes the population of its Wikidata item where
     :func:`takes_wikidata_population` says so and it is larger
-    (:func:`fetch_populations`, with *client* when given); when Wikidata cannot
-    be read, the Overture populations stay.  The places of the country then get their
-    city by their coordinates (:func:`assign_place_cities`), and *release* is
-    stored as the release of the cities of the country
+    (:func:`fetch_populations`, with *client* when given); when Wikidata
+    cannot be read, the Overture populations stay.  The places of the country
+    then get their city by their coordinates (:func:`assign_place_cities`),
+    and *release* is stored as the release of the cities of the country
     (``countries.cities_release``), unless the release has no locality of it.
     """
     country = country.upper()
@@ -636,7 +637,7 @@ async def import_cities(
     asked = [loc for loc in localities if takes_wikidata_population(loc)]
     try:
         populations = await fetch_populations((loc.wikidata or "" for loc in asked), client)
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         logger.warning("The Wikidata populations of %s could not be read: %r", country, exc)
         populations = {}
     taken: dict[str, int] = {}
