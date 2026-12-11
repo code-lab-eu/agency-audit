@@ -50,6 +50,12 @@ def test_a_caught_connection_fails_the_test(
     result.stdout.fnmatch_lines(["*A test makes no outgoing connection*192.0.2.1*"])
 
 
+def test_duckdb_refuses_to_download_a_missing_extension(tmp_path: Path) -> None:
+    """INSTALL of a missing extension would download it past both guards."""
+    with pytest.raises(pytest.fail.Exception, match="httpfs, spatial are not installed"):
+        duckdb.connect(config={"extension_directory": str(tmp_path)})
+
+
 @pytest.mark.parametrize(
     "url",
     [

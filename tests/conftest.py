@@ -28,7 +28,8 @@ Architecture
 - ``no_wikidata`` (function, sync, autouse) — answers every Wikidata query of
   a client that ``agency_audit.cities`` makes itself with no population.
 - ``no_duckdb_downloads`` (function, sync, autouse) — refuses HTTP and S3
-  reads in every DuckDB connection; ``addopts`` in ``pyproject.toml`` refuses
+  reads in every DuckDB connection, and fails a test when the extensions it
+  would download are not installed; ``addopts`` in ``pyproject.toml`` refuses
   every other outgoing connection (pytest-socket).
 - ``fail_on_blocked_connection`` (function, sync, autouse) — fails a test that
   tried a connection pytest-socket refused, also when its code caught the
@@ -107,16 +108,29 @@ def fake_ssl_check(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_duckdb_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse HTTP and S3 reads in every DuckDB connection.
+    """Refuse HTTP and S3 reads in every DuckDB connection, and extension downloads.
 
-    DuckDB reads URLs with its own HTTP client, which pytest-socket does not
-    see; the tests read only local release directories.
+    DuckDB reads URLs and downloads extensions with its own HTTP client, which
+    pytest-socket does not see; the tests read only local release directories.
     """
     connect = duckdb.connect
 
     def connect_offline(*args: Any, **kwargs: Any) -> duckdb.DuckDBPyConnection:
         con = connect(*args, **kwargs)
         con.execute("SET disabled_filesystems = 'HTTPFileSystem,S3FileSystem'")
+        # INSTALL downloads a missing extension past both guards.
+        missing = con.execute(
+            "SELECT list(extension_name ORDER BY extension_name) FROM duckdb_extensions()"
+            " WHERE extension_name IN ('httpfs', 'spatial') AND NOT installed"
+        ).fetchone()
+        if missing and missing[0]:
+            con.close()
+            pytest.fail(
+                f"The DuckDB extensions {', '.join(missing[0])} are not installed, and a"
+                " test downloads nothing; install them first: uv run python -c"
+                " \"import duckdb; duckdb.connect().execute('INSTALL httpfs; INSTALL spatial')\"",
+                pytrace=False,
+            )
         return con
 
     monkeypatch.setattr(duckdb, "connect", connect_offline)
