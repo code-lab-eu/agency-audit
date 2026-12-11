@@ -195,6 +195,12 @@ localities: the divisions of subtype `locality` that have an area, with their
 population and Wikidata id, all from OpenStreetMap. `import-cities` reads them
 with DuckDB from the Overture release on S3, without credentials, and replaces
 the cities of each country with them; a city whose locality is gone is deleted.
+A locality without a population, such as Roeselare, takes the population of its
+Wikidata item from the [Wikidata Query Service](https://query.wikidata.org/),
+and a town or city takes it when it is larger, as Beveren's municipality is
+than the town centre OpenStreetMap counts. A locality without a class, an
+administrative area such as a Spanish comarca, never does. When that read
+fails, the import goes on and logs a warning.
 
 ```bash
 # The active countries, from the latest Overture release

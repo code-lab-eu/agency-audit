@@ -2,9 +2,16 @@
 
 A city is an Overture locality: a division of subtype ``locality`` that has an
 area (``division_area``), with the population and Wikidata id of the division,
-all from OpenStreetMap.  :func:`import_cities` reads every locality of a
+both from OpenStreetMap.  :func:`import_cities` reads every locality of a
 country from an Overture release on S3 with DuckDB, replaces the cities of the
 country with them, and gives the places of the country their city again.
+
+OpenStreetMap has no population for many towns (Belgium, release 2026-11-18.0:
+147 of 347 towns, Roeselare among them), so a locality without one takes the
+population of its Wikidata item (:func:`fetch_populations`); a town or city
+takes it too when it is larger, and an administrative area without a class
+never (:func:`takes_wikidata_population`).  When Wikidata cannot be read, the
+import goes on with the Overture populations.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it (:func:`assign_place_cities`).  Localities overlap: Overture files some
@@ -30,8 +37,8 @@ import asyncio
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 
 import asyncpg
 import duckdb
@@ -60,6 +67,30 @@ SAME_DISTANCE = 100
 
 METRIC_CRS = "EPSG:3035"
 """ETRS89-extended / LAEA Europe: coordinates in metres, for the distance to an area."""
+
+WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
+
+WIKIDATA_HEADERS = {
+    "Accept": "application/sparql-results+json",
+    # The Wikimedia User-Agent policy asks for contact information.
+    "User-Agent": f"{settings.user_agent} (https://github.com/code-lab-eu/agency-audit)",
+}
+
+WIKIDATA_BATCH = 4000
+"""Wikidata ids per query; the service stops a query after 60 s."""
+
+WIKIDATA_ID = re.compile(r"Q\d+")
+"""The form of a Wikidata item id; the ids go into the query text."""
+
+WIKIDATA_CLASSES = frozenset({"town", "city"})
+"""The classes of the localities whose Overture population a larger Wikidata one replaces.
+
+OpenStreetMap often counts the town centre of a Belgian municipality (Beveren
+20,078, Ieper 19,995) and Wikidata the municipality that the locality covers
+(50,281 and 35,039).  A village or hamlet keeps its Overture population: its
+Wikidata id is often that of a larger area (Garraf, a hamlet, has the id of the
+comarca, 161,973 inhabitants).
+"""
 
 
 @dataclass(frozen=True)
@@ -214,6 +245,67 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
         )
         for row in rows
     ]
+
+
+def wikidata_client() -> httpx.AsyncClient:
+    """An HTTP client for the Wikidata Query Service, which stops a query after 60 s."""
+    return httpx.AsyncClient(timeout=90)
+
+
+async def fetch_populations(
+    ids: Iterable[str], client: httpx.AsyncClient | None = None
+) -> dict[str, int]:
+    """The Wikidata population (``P1082``) of each item of *ids* that has one.
+
+    Of the best-rank values (``wdt:P1082``) of an item the largest counts; one
+    that ``cities.population``, an ``INTEGER``, cannot hold is left out.  The
+    ids go in the body of a POST, being too many for a URL, in batches of
+    :data:`WIKIDATA_BATCH`; an id of another form than ``Q<number>`` is left
+    out, and no id makes no request.
+
+    Raises:
+        httpx.HTTPError: A query failed.
+        ValueError: A response is not a SPARQL result of populations.
+    """
+    wanted = sorted({i for i in ids if WIKIDATA_ID.fullmatch(i)})
+    if not wanted:
+        return {}
+    if client is None:
+        async with wikidata_client() as own_client:
+            return await fetch_populations(wanted, own_client)
+    populations: dict[str, int] = {}
+    for start in range(0, len(wanted), WIKIDATA_BATCH):
+        values = " ".join(f"wd:{i}" for i in wanted[start : start + WIKIDATA_BATCH])
+        query = (
+            f"SELECT ?item (MAX(?population) AS ?max) WHERE {{ VALUES ?item {{ {values} }}"
+            " ?item wdt:P1082 ?population ."
+            " FILTER(isNumeric(?population) && ?population < 2147483648)"
+            " } GROUP BY ?item"
+        )
+        response = await client.post(
+            WIKIDATA_SPARQL_URL, data={"query": query}, headers=WIKIDATA_HEADERS
+        )
+        response.raise_for_status()
+        try:
+            for row in response.json()["results"]["bindings"]:
+                item = row["item"]["value"].rsplit("/", 1)[-1]
+                populations[item] = int(float(row["max"]["value"]))
+        except Exception as exc:
+            raise ValueError(f"Not a SPARQL result of populations: {exc!r}") from exc
+    return populations
+
+
+def takes_wikidata_population(locality: Locality) -> bool:
+    """Whether *locality* takes the population of its Wikidata item where that is larger.
+
+    A locality without a population does, and a town or city
+    (:data:`WIKIDATA_CLASSES`) does.  A locality without a class does not: it
+    is an administrative area, such as the comarca Barcelonès, and its Wikidata
+    population would select it as a city.
+    """
+    if not locality.wikidata or locality.division_class is None:
+        return False
+    return locality.population is None or locality.division_class in WIKIDATA_CLASSES
 
 
 def slugify(name: str) -> str:
@@ -529,16 +621,36 @@ async def import_cities(
     country: str,
     release: str,
     releases: str | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> CityImport:
     """Import the localities of *country* from an Overture release as its cities.
 
-    The places of the country then get their city by their coordinates
-    (:func:`assign_place_cities`), and *release* is stored as the release of
-    the cities of the country (``countries.cities_release``), unless the
-    release has no locality of it.
+    A locality takes the population of its Wikidata item where
+    :func:`takes_wikidata_population` says so and it is larger
+    (:func:`fetch_populations`, with *client* when given); when Wikidata
+    cannot be read, the Overture populations stay.  The places of the country
+    then get their city by their coordinates (:func:`assign_place_cities`),
+    and *release* is stored as the release of the cities of the country
+    (``countries.cities_release``), unless the release has no locality of it.
     """
     country = country.upper()
     localities = await asyncio.to_thread(fetch_localities, country, release, releases)
+    asked = [loc for loc in localities if takes_wikidata_population(loc)]
+    try:
+        populations = await fetch_populations((loc.wikidata or "" for loc in asked), client)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("The Wikidata populations of %s could not be read: %r", country, exc)
+        populations = {}
+    taken: dict[str, int] = {}
+    for loc in asked:
+        value = populations.get(loc.wikidata or "")
+        if value is not None and (loc.population is None or value > loc.population):
+            taken[loc.division_id] = value
+    localities = [
+        replace(loc, population=taken[loc.division_id]) if loc.division_id in taken else loc
+        for loc in localities
+    ]
+    from_wikidata = len(taken)
     stored = await store_localities(conn, country, localities)
     if localities:
         await conn.execute(
@@ -547,13 +659,14 @@ async def import_cities(
     located = await assign_place_cities(conn, country)
     logger.info(
         "Imported %d localities of %s from Overture %s: %d created, %d updated, %d deleted; "
-        "%d places got another city",
+        "%d populations from Wikidata; %d places got another city",
         len(localities),
         country,
         release,
         stored.created,
         stored.updated,
         stored.deleted,
+        from_wikidata,
         located,
     )
     return CityImport(country, release, len(localities), stored, located)

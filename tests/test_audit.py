@@ -2629,6 +2629,7 @@ class TestFullAuditor:
             request=httpx.Request("GET", "https://example.com"),
         )
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_audit_with_mock_client(self, mock_response):
         """Run full audit using a mock transport that returns our test HTML."""
 

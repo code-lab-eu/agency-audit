@@ -11,7 +11,8 @@
 --   against to get its city (agency_audit.cities, with DuckDB spatial).
 -- * bbox_*: the bounding box of the area, in degrees.
 -- * population and wikidata: from the division; Overture has no population
---   for most small localities.
+--   for most small localities.  The population is that of the Wikidata item
+--   of the division where agency_audit.cities.import_cities takes it.
 -- * division_class: the Overture class of the division (city, town, village,
 --   hamlet); NULL for an administrative area that Overture files as a
 --   locality, such as a comarca or a city district.  A place inside two
