@@ -52,8 +52,18 @@ def test_a_caught_connection_fails_the_test(
 
 def test_duckdb_refuses_to_download_a_missing_extension(tmp_path: Path) -> None:
     """INSTALL of a missing extension would download it past both guards."""
-    with pytest.raises(pytest.fail.Exception, match="httpfs, spatial are not installed"):
+    with pytest.raises(pytest.fail.Exception, match="httpfs and spatial must be installed"):
         duckdb.connect(config={"extension_directory": str(tmp_path)})
+
+
+def test_duckdb_installs_no_extension_on_first_use() -> None:
+    """A query that needs a known extension, such as INET, would download it."""
+    con = duckdb.connect()
+    try:
+        setting = con.execute("SELECT current_setting('autoinstall_known_extensions')").fetchone()
+    finally:
+        con.close()
+    assert setting == (False,)
 
 
 @pytest.mark.parametrize(
