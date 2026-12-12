@@ -26,7 +26,7 @@ from agency_audit.cities import (
     check_release,
     connect_duckdb,
     ensure_cities,
-    fetch_localities,
+    fetch_divisions,
     fetch_populations,
     import_cities,
     latest_release,
@@ -34,6 +34,7 @@ from agency_audit.cities import (
     store_localities,
     unique_slugs,
     wikidata_client,
+    within,
 )
 from agency_audit.cli import app
 from agency_audit.config import settings
@@ -68,7 +69,9 @@ def _write_release(root: Path) -> Path:
 
     Madrid has a land area and a larger territorial one; Pinto has its name on
     the division only; the county, the Portuguese locality and the nameless
-    locality are left out; Aranjuez has no division row.
+    locality are left out; Aranjuez has no division row.  Spain has a land
+    area and a territorial one east of it, Portugal a land area; Belgium has
+    none.
     """
     divisions = root / RELEASE / "theme=divisions"
     (divisions / "type=division_area").mkdir(parents=True)
@@ -91,6 +94,9 @@ def _write_release(root: Path) -> Path:
             _square_wkt(-3.6, 40.0, 0.05),
         ),
         ("area-8", "div-nameless", None, "ES", "locality", True, _square_wkt(-3.0, 40.0, 0.01)),
+        ("area-9", "country-es", "España", "ES", "country", True, _square_wkt(-3.7, 40.2, 2)),
+        ("area-10", "country-es", "España", "ES", "country", False, _square_wkt(-1, 40.2, 1)),
+        ("area-11", "country-pt", "Portugal", "PT", "country", True, _square_wkt(-8.5, 39.5, 1)),
     ]
     divisions_rows = [
         # id, name, country, subtype, population, wikidata, class
@@ -192,9 +198,9 @@ async def _city_of(conn: asyncpg.Connection, place_id: int) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-class TestFetchLocalities:
+class TestFetchDivisions:
     def test_reads_the_localities_with_an_area_of_the_country(self, releases: str) -> None:
-        localities = fetch_localities("es", RELEASE, releases)
+        localities = fetch_divisions("es", RELEASE, releases).localities
 
         assert [loc.division_id for loc in localities] == [
             "div-aranjuez",
@@ -205,7 +211,9 @@ class TestFetchLocalities:
 
     def test_takes_population_wikidata_and_class_from_the_division(self, releases: str) -> None:
         madrid = next(
-            loc for loc in fetch_localities("ES", RELEASE, releases) if loc.label == "Madrid"
+            loc
+            for loc in fetch_divisions("ES", RELEASE, releases).localities
+            if loc.label == "Madrid"
         )
 
         assert madrid.population == 3477497
@@ -214,7 +222,9 @@ class TestFetchLocalities:
 
     def test_keeps_the_land_area_of_a_division(self, releases: str) -> None:
         madrid = next(
-            loc for loc in fetch_localities("ES", RELEASE, releases) if loc.label == "Madrid"
+            loc
+            for loc in fetch_divisions("ES", RELEASE, releases).localities
+            if loc.label == "Madrid"
         )
 
         assert (madrid.bbox_xmin, madrid.bbox_ymin) == pytest.approx((-3.8, 40.3))
@@ -224,7 +234,7 @@ class TestFetchLocalities:
     def test_name_falls_back_to_the_division(self, releases: str) -> None:
         pinto = next(
             loc
-            for loc in fetch_localities("ES", RELEASE, releases)
+            for loc in fetch_divisions("ES", RELEASE, releases).localities
             if loc.division_id == "div-pinto"
         )
 
@@ -232,12 +242,28 @@ class TestFetchLocalities:
 
     def test_locality_without_division_row_has_no_population(self, releases: str) -> None:
         aranjuez = next(
-            loc for loc in fetch_localities("ES", RELEASE, releases) if loc.label == "Aranjuez"
+            loc
+            for loc in fetch_divisions("ES", RELEASE, releases).localities
+            if loc.label == "Aranjuez"
         )
 
         assert aranjuez.population is None
         assert aranjuez.wikidata is None
         assert aranjuez.division_class is None
+
+    def test_area_of_the_country_joins_its_land_and_territorial_areas(self, releases: str) -> None:
+        geometry = fetch_divisions("ES", RELEASE, releases).geometry
+        assert geometry is not None
+        points = [
+            (1, -3.7, 40.2),  # on land
+            (2, -0.5, 40.2),  # in the territorial waters only
+            (3, -9.1, 38.7),  # in Portugal
+        ]
+
+        assert within(points, geometry) == {1, 2}
+
+    def test_country_without_an_area_has_none(self, releases: str) -> None:
+        assert fetch_divisions("BE", RELEASE, releases).geometry is None
 
 
 async def test_latest_release_reads_the_stac_catalog() -> None:
@@ -271,9 +297,9 @@ def test_check_release_refuses_anything_else(release: str) -> None:
         check_release(release)
 
 
-def test_fetch_localities_refuses_a_release_with_a_quote(releases: str) -> None:
+def test_fetch_divisions_refuses_a_release_with_a_quote(releases: str) -> None:
     with pytest.raises(ValueError, match="Not an Overture release name"):
-        fetch_localities("ES", "2026-11-18.0' --", releases)
+        fetch_divisions("ES", "2026-11-18.0' --", releases)
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +412,13 @@ class TestStoreLocalities:
 # ---------------------------------------------------------------------------
 # The city of a place
 # ---------------------------------------------------------------------------
+
+
+def test_within_keeps_the_points_inside_the_area() -> None:
+    area = square_wkb(23.32, 42.70, 0.5)
+
+    assert within([(1, 23.32, 42.70), (2, 24.0, 42.70)], area) == {1}
+    assert within([], area) == set()
 
 
 class TestLocate:
@@ -516,7 +549,7 @@ async def test_import_cities(db_conn: asyncpg.Connection, releases: str) -> None
     assert tuple(city) == ("Getafe", "getafe", 185180, "Q8807")
 
 
-async def test_import_cities_stores_the_release_of_the_cities(
+async def test_import_cities_stores_the_release_of_the_cities_and_the_area_of_the_country(
     db_conn: asyncpg.Connection, releases: str
 ) -> None:
     await import_cities(db_conn, "ES", RELEASE, releases)
@@ -524,9 +557,10 @@ async def test_import_cities_stores_the_release_of_the_cities(
     await import_cities(db_conn, "BE", RELEASE, releases)
 
     rows = await db_conn.fetch(
-        "SELECT iso, cities_release FROM countries WHERE iso IN ('BE', 'ES') ORDER BY iso"
+        "SELECT iso, cities_release, geometry IS NOT NULL FROM countries"
+        " WHERE iso IN ('BE', 'ES') ORDER BY iso"
     )
-    assert [tuple(r) for r in rows] == [("BE", None), ("ES", RELEASE)]
+    assert [tuple(r) for r in rows] == [("BE", None, False), ("ES", RELEASE, True)]
 
 
 def _wikidata(

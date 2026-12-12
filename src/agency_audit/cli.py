@@ -122,7 +122,8 @@ def import_cities_cmd(
     """Import the localities of Overture Maps divisions as the cities of each country.
 
     Each country takes every locality with an area, with its population and
-    Wikidata id; its places then get their city by their coordinates, and the
+    Wikidata id, and its own area (countries.geometry), which the OpenStreetMap
+    refresh needs; its places then get their city by their coordinates, and the
     websites are rebuilt, since a website key can depend on the country.
     """
     from agency_audit.cities import check_release, import_cities, latest_release

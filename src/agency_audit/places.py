@@ -45,7 +45,7 @@ from typing import Any
 
 import asyncpg
 
-from agency_audit.cities import locate
+from agency_audit.cities import locate, within
 from agency_audit.config import settings
 from agency_audit.urls import (
     OVERRIDE_RULES,
@@ -214,16 +214,26 @@ async def record_place(conn: asyncpg.Connection, place: Place) -> RecordedPlace 
 
 @dataclass(frozen=True)
 class PlaceRefresh:
-    """What :func:`refresh_places` changed."""
+    """What :func:`refresh_places` changed.
+
+    ``outside`` counts the places left out as outside the area of the country
+    (its ``area`` argument) or without coordinates.
+    """
 
     created: int
     updated: int
     deleted: int
     websites: RebuildResult
+    outside: int = 0
 
 
 async def refresh_places(
-    conn: asyncpg.Connection, source: str, country: str, places: Sequence[Place]
+    conn: asyncpg.Connection,
+    source: str,
+    country: str,
+    places: Sequence[Place],
+    *,
+    area: bytes | None = None,
 ) -> PlaceRefresh:
     """Make the places of *source* in *country* the places of a complete refresh.
 
@@ -232,9 +242,12 @@ async def refresh_places(
     country whose area contains it, or the nearest one within 20 km
     (:func:`agency_audit.cities.locate`), none when no city is that near or
     it has no coordinates; its key is that of its URL for
-    *country*.  A place without a URL is stored without a website; a place
-    whose URL is on an excluded domain is left out.  The key and the exclusion
-    follow the identity overrides stored now.
+    *country*.  When *area*, the area of *country* as WKB
+    (``countries.geometry``), is given, *places* reach past its border, as an
+    OpenStreetMap extract does: a place outside the area, or without
+    coordinates, is left out.  A place without a URL is stored without a
+    website; a place whose URL is on an excluded domain is left out.  The key
+    and the exclusion follow the identity overrides stored now.
 
     The places of *source* in *country* that *places* does not hold are then
     deleted (AGENTS.md, "Data is disposable"), and the websites follow the
@@ -249,8 +262,8 @@ async def refresh_places(
 
     Raises:
         ValueError: *source* is not one of :data:`PLACE_SOURCES`; *places* is
-            empty: a read that found nothing is taken for a failed one; or the
-            places to store are fewer than
+            empty, or none is inside *area*: a read that found nothing is
+            taken for a failed one; or the places to store are fewer than
             ``AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO`` of those *source* has in
             *country*: a faulty read would delete the rest, with their websites
             and audits.
@@ -261,6 +274,29 @@ async def refresh_places(
         raise ValueError(f"no {source} places found in {country}; nothing changed")
 
     by_id = {p.source_id: p for p in places}
+    outside = 0
+    if area is not None:
+        inside = await asyncio.to_thread(
+            within,
+            [
+                (n, p.lng, p.lat)
+                for n, p in enumerate(by_id.values())
+                if p.lng is not None and p.lat is not None
+            ],
+            area,
+        )
+        outside = len(by_id) - len(inside)
+        by_id = {p.source_id: p for n, p in enumerate(by_id.values()) if n in inside}
+        if outside:
+            logger.info(
+                "%d of the %d %s places of %s are outside it or have no coordinates; left out",
+                outside,
+                outside + len(by_id),
+                source,
+                country,
+            )
+        if not by_id:
+            raise ValueError(f"no {source} places found inside {country}; nothing changed")
     areas = await conn.fetch(
         "SELECT id, geometry, division_class IS NOT NULL AS preferred FROM cities"
         " WHERE country = $1",
@@ -378,6 +414,7 @@ async def refresh_places(
         updated=len(upserted) - created,
         deleted=int(deleted),
         websites=websites,
+        outside=outside,
     )
 
 

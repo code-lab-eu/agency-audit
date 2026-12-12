@@ -26,6 +26,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "tldextract>=5.3",
     "duckdb>=1.4",
+    "osmium>=4.0",
 ]
 
 [project.optional-dependencies]
@@ -83,7 +84,7 @@ omit = [
 ]
 
 [tool.coverage.report]
-fail_under = 90
+fail_under = 92
 show_missing = true
 skip_covered = false
 

@@ -1,23 +1,30 @@
 """Tests for agency_audit.sources: discovery sources that refresh a country at once.
 
 The Overture reads run against a local release directory laid out as the S3
-bucket is (``tests/overture_helpers.py``); the database tests use the real
-database.
+bucket is (``tests/overture_helpers.py``), the OpenStreetMap refresh against
+extracts served by ``httpx.MockTransport`` (``tests/osm_helpers.py``); the
+database tests use the real database.
 """
 
 from __future__ import annotations
 
+import tempfile
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import asyncpg
+import httpx
 import pytest
 
 from agency_audit import cities, sources
 from agency_audit.config import settings
+from agency_audit.osm import download_extract
 from agency_audit.places import PlaceRefresh, RebuildResult
 from agency_audit.sources import (
     SOURCES,
     Bbox,
+    OsmSource,
     OvertureSource,
     SourceRefresh,
     configured_sources,
@@ -29,7 +36,8 @@ from agency_audit.sources import (
     store_refresh,
 )
 from agency_audit.urls import IdentityRules
-from tests.db_helpers import insert_city
+from tests.db_helpers import insert_city, set_country_geometry
+from tests.osm_helpers import OsmNode, OsmWay, agency, geofabrik, write_extract
 from tests.overture_helpers import (
     OvertureLocality,
     OverturePlace,
@@ -406,6 +414,246 @@ async def test_overture_refresh_of_a_country_without_cities_in_the_release_reads
     assert not await db_conn.fetchval("SELECT count(*) FROM place_refreshes")
 
 
+# --- the OpenStreetMap refresh ------------------------------------------------------
+
+MONTH = "2026-12"
+NEXT_MONTH = "2027-01"
+
+
+@pytest.fixture
+def download_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The directory of the downloads of the OpenStreetMap refresh."""
+    directory = tmp_path / "downloads"
+    directory.mkdir()
+    monkeypatch.setattr(settings, "osm_download_dir", str(directory))
+    return directory
+
+
+@pytest.fixture
+async def bulgaria(db_conn: asyncpg.Connection) -> None:
+    """The area of Bulgaria, as the import of its cities stores it: 1 degree around Sofia."""
+    await set_country_geometry(db_conn, "BG", SOFIA[0], SOFIA[1], 0.5)
+
+
+def _osm_client(
+    extracts: Mapping[str, Path], requests: list[str] | None = None
+) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(geofabrik(extracts, requests)))
+
+
+def _sofia(id: int, **tags: str) -> OsmNode:
+    """An agency node in Sofia with its own website."""
+    return agency(
+        id, SOFIA[0], SOFIA[1], name=f"Agency {id}", website=f"https://{id}-test.bg/", **tags
+    )
+
+
+async def _osm_places(conn: asyncpg.Connection) -> list[str]:
+    rows = await conn.fetch("SELECT source_id FROM places WHERE source = 'osm' ORDER BY 1")
+    return [r["source_id"] for r in rows]
+
+
+async def test_osm_refresh_stores_the_places_and_the_release(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path, bulgaria: None
+) -> None:
+    extract = write_extract(
+        tmp_path / "bg.osm.pbf",
+        [
+            _sofia(1),
+            agency(2, SOFIA[0], SOFIA[1], name="Without a website"),
+            OsmNode(3, SOFIA[0] - 0.01, SOFIA[1] - 0.01),
+            OsmNode(4, SOFIA[0] + 0.01, SOFIA[1] + 0.01),
+            # Outside Bulgaria: left out.
+            agency(5, 10.0, 50.0, website="https://far-test.bg/"),
+        ],
+        ways=[OsmWay(10, [3, 4], {"shop": "estate_agent", "website": "https://way-test.bg"})],
+    )
+    requests: list[str] = []
+
+    async with _osm_client({"BG": extract}, requests) as client:
+        refresh = await OsmSource(client).refresh(db_conn, "bg", MONTH)
+
+    assert (refresh.source, refresh.country, refresh.release, refresh.found) == (
+        "osm",
+        "BG",
+        MONTH,
+        3,
+    )
+    assert refresh.places.created == 3
+    assert refresh.places.websites.websites_created == 2
+    assert await _osm_places(db_conn) == ["n1", "n2", "w10"]
+    rows = await db_conn.fetch(
+        """
+        SELECT p.source_id, w.url_key, c.slug FROM places p
+        JOIN cities c ON c.id = p.city_id
+        LEFT JOIN websites w ON w.url_key = p.url_key
+        WHERE p.source = 'osm' ORDER BY 1
+        """
+    )
+    assert [tuple(r) for r in rows] == [
+        ("n1", "1-test.bg", "sofia"),
+        ("n2", None, "sofia"),
+        ("w10", "way-test.bg", "sofia"),
+    ]
+    row = await db_conn.fetchrow("SELECT source, release, places FROM place_refreshes")
+    assert tuple(row) == ("osm", MONTH, 3)
+    # The extract is downloaded, then deleted.
+    assert requests[-1].endswith("bg-latest.osm.pbf")
+    assert list(download_dir.iterdir()) == []
+
+
+async def test_osm_refresh_keeps_the_places_inside_the_country(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path, bulgaria: None
+) -> None:
+    """A place inside the area of the country gets its city as an Overture place does.
+
+    A place outside the area, or without coordinates, is left out.
+    """
+    extract = write_extract(
+        tmp_path / "bg.osm.pbf",
+        [
+            _sofia(1),
+            # About 2.5 km outside the area of Sofia: the nearest city.
+            agency(2, SOFIA[0] + 0.08, SOFIA[1], name="Near Sofia"),
+            # About 33 km from Sofia: no city.
+            agency(3, SOFIA[0] + 0.4, SOFIA[1], name="In the country"),
+            # Outside the area of Bulgaria, whatever its address says.
+            agency(4, SOFIA[0] + 0.6, SOFIA[1], name="Across the border", addr__country="BG"),
+        ],
+        # Its nodes are outside the extract: it has no coordinates.
+        ways=[OsmWay(10, [98, 99], {"office": "estate_agent"})],
+    )
+
+    async with _osm_client({"BG": extract}) as client:
+        refresh = await OsmSource(client).refresh(db_conn, "BG", MONTH)
+
+    assert (refresh.found, refresh.places.created, refresh.places.outside) == (3, 3, 2)
+    rows = await db_conn.fetch(
+        """
+        SELECT p.source_id, c.slug FROM places p LEFT JOIN cities c ON c.id = p.city_id
+        WHERE p.source = 'osm' ORDER BY 1
+        """
+    )
+    assert [tuple(r) for r in rows] == [("n1", "sofia"), ("n2", "sofia"), ("n3", None)]
+    assert await db_conn.fetchval("SELECT places FROM place_refreshes") == 3
+
+
+async def test_osm_refresh_of_places_outside_the_country_changes_nothing(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path, bulgaria: None
+) -> None:
+    extract = write_extract(tmp_path / "bg.osm.pbf", [_sofia(1)])
+    async with _osm_client({"BG": extract}) as client:
+        await OsmSource(client).refresh(db_conn, "BG", MONTH)
+    write_extract(extract, [agency(2, SOFIA[0] + 0.6, SOFIA[1], name="Across the border")])
+
+    async with _osm_client({"BG": extract}) as client:
+        with pytest.raises(ValueError, match="no osm places found inside BG"):
+            await OsmSource(client).refresh(db_conn, "BG", NEXT_MONTH)
+
+    assert await _osm_places(db_conn) == ["n1"]
+    assert await db_conn.fetchval("SELECT release FROM place_refreshes") == MONTH
+
+
+async def test_osm_refresh_of_a_new_month_deletes_the_places_not_found(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path, bulgaria: None
+) -> None:
+    extract = tmp_path / "bg.osm.pbf"
+    async with _osm_client({"BG": extract}) as client:
+        source = OsmSource(client)
+        write_extract(extract, [_sofia(1), _sofia(2)])
+        await source.refresh(db_conn, "BG", MONTH)
+        write_extract(extract, [_sofia(2), _sofia(3)])
+
+        refresh = await source.refresh(db_conn, "BG", NEXT_MONTH)
+
+    assert (refresh.places.created, refresh.places.updated, refresh.places.deleted) == (1, 1, 1)
+    assert await _osm_places(db_conn) == ["n2", "n3"]
+    assert await db_conn.fetchval("SELECT release FROM place_refreshes") == NEXT_MONTH
+    assert not await db_conn.fetchval("SELECT count(*) FROM websites WHERE url_key = '1-test.bg'")
+
+
+async def test_osm_refresh_of_a_country_without_an_area_downloads_nothing(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path
+) -> None:
+    requests: list[str] = []
+    extract = write_extract(tmp_path / "pt.osm.pbf", [agency(1, -9.14, 38.72)])
+
+    async with _osm_client({"PT": extract}, requests) as client:
+        with pytest.raises(ValueError, match="PT has no area"):
+            await OsmSource(client).refresh(db_conn, "pt", MONTH)
+
+    assert requests == []
+    assert not await db_conn.fetchval("SELECT count(*) FROM place_refreshes")
+
+
+async def test_failed_osm_refresh_changes_nothing_and_deletes_the_download(
+    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path, bulgaria: None
+) -> None:
+    extract = write_extract(tmp_path / "bg.osm.pbf", [_sofia(1)])
+    async with _osm_client({"BG": extract}) as client:
+        await OsmSource(client).refresh(db_conn, "BG", MONTH)
+    await insert_city(db_conn, "belgrade", 1_200_000, country="RS", lng=20.46, lat=44.81)
+    await set_country_geometry(db_conn, "RS", 20.46, 44.81, 1.0)
+
+    async with _osm_client({"BG": extract}) as client:
+        # Geofabrik has no extract of Serbia.
+        with pytest.raises(ValueError, match="Geofabrik has no extract of RS"):
+            await OsmSource(client).refresh(db_conn, "RS", MONTH)
+    # The extract is not an .osm.pbf file.
+    extract.write_bytes(b"not an extract")
+    async with _osm_client({"BG": extract}) as client:
+        with pytest.raises(RuntimeError):
+            await OsmSource(client).refresh(db_conn, "BG", NEXT_MONTH)
+    # The extract holds no agency.
+    write_extract(extract, [OsmNode(1, SOFIA[0], SOFIA[1])])
+    async with _osm_client({"BG": extract}) as client:
+        with pytest.raises(ValueError, match="no osm places found in BG"):
+            await OsmSource(client).refresh(db_conn, "BG", NEXT_MONTH)
+
+    assert await _osm_places(db_conn) == ["n1"]
+    rows = await db_conn.fetch("SELECT country, release FROM place_refreshes")
+    assert [tuple(r) for r in rows] == [("BG", MONTH)]
+    assert list(download_dir.iterdir()) == []
+
+
+async def test_osm_refresh_downloads_to_the_temporary_directory_by_default(
+    db_conn: asyncpg.Connection,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bulgaria: None,
+) -> None:
+    temporary = tmp_path / "tmp"
+    temporary.mkdir()
+    monkeypatch.setattr(settings, "osm_download_dir", "")
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    downloads: list[Path] = []
+
+    async def download(client: httpx.AsyncClient, url: str, path: Path) -> int:
+        downloads.append(path)
+        return await download_extract(client, url, path)
+
+    monkeypatch.setattr(sources, "download_extract", download)
+    extract = write_extract(tmp_path / "bg.osm.pbf", [_sofia(1)])
+
+    async with _osm_client({"BG": extract}) as client:
+        await OsmSource(client).refresh(db_conn, "BG", MONTH)
+
+    [path] = downloads
+    assert path.parent.parent == temporary
+    assert path.parent.name.startswith("agency-audit-osm-")
+    assert list(temporary.iterdir()) == []
+
+
+async def test_osm_client_follows_redirects() -> None:
+    """Geofabrik answers the ``-latest`` extract with a 307 redirect to the dated file."""
+    async with OsmSource()._client() as client:
+        assert client.follow_redirects
+
+
+async def test_osm_latest_release_is_the_month() -> None:
+    assert await OsmSource().latest_release() == datetime.now(UTC).strftime("%Y-%m")
+
+
 # --- the refresh of one country by every source ---------------------------------
 
 
@@ -509,8 +757,9 @@ async def _release(name: str) -> str:
 # --- the registry -----------------------------------------------------------------
 
 
-def test_overture_is_a_registered_source() -> None:
+def test_overture_and_osm_are_registered_sources() -> None:
     assert SOURCES["overture"]().name == "overture"
+    assert SOURCES["osm"]().name == "osm"
 
 
 def test_configured_sources_skip_an_unknown_name(
@@ -528,6 +777,7 @@ def test_discovery_sources_default_to_overture_and_osm(cd_tmp_path: Path) -> Non
     from agency_audit.config import Settings
 
     assert Settings().discovery_sources == ["overture", "osm"]
+    assert Settings().osm_download_dir == ""
 
 
 async def test_overture_latest_release_reads_the_stac_catalog(

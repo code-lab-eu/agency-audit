@@ -15,7 +15,9 @@ The system runs as a single operational pipeline, one country at a time:
 
 1. **Discover** — refresh the places of real estate agencies, with their
    websites, from bulk open datasets ([Overture Maps](https://overturemaps.org/)
-   Places), one country at a time.
+   Places and the [OpenStreetMap](https://www.openstreetmap.org/) country
+   extracts of [Geofabrik](https://download.geofabrik.de/)), one country at a
+   time.
 2. **Audit** — run each website through a 7-module audit pipeline and score it.
 3. **QC** — flag low-confidence results for review.
 4. **Re-audit** — re-run flagged or stale websites.
@@ -59,8 +61,8 @@ agency-audit application serving the dashboard.
    docker compose exec app agency-audit import-cities
    ```
 
-   `import-cities` reads the [cities](#cities) of the active countries from
-   Overture Maps; run it again after a country is unlocked.
+   `import-cities` reads the [cities](#cities) and the areas of the active
+   countries from Overture Maps; run it again after a country is unlocked.
 
 4. Verify everything is running:
 
@@ -156,6 +158,7 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first and listed on the dashboard |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
 | `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places `tick`, `discover`, `run` and `run-all` refresh per country, in order (JSON list) |
+| `AGENCY_AUDIT_OSM_DOWNLOAD_DIR` | *(empty)* | Directory of the Geofabrik extract that the OpenStreetMap refresh downloads (Germany: 4.9 GB), deleted after the import; empty for the system temporary directory (`TMPDIR`) |
 | `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
@@ -174,6 +177,9 @@ localities: the divisions of subtype `locality` that have an area, with their
 population and Wikidata id, all from OpenStreetMap. `import-cities` reads them
 with DuckDB from the Overture release on S3, without credentials, and replaces
 the cities of each country with them; a city whose locality is gone is deleted.
+It stores the area of the country too, its divisions of subtype `country`
+(land and territorial waters), read in the same pass: the OpenStreetMap
+refresh keeps the places inside it.
 A locality without a population, such as Roeselare, takes the population of its
 Wikidata item from the [Wikidata Query Service](https://query.wikidata.org/),
 and a town or city takes it when it is larger, as Beveren's municipality is
@@ -265,22 +271,36 @@ amount of work:
 1. Return stale claims to `pending`.
 2. Refresh the places of at most one country. The run reads the latest release
    of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
-   `["overture", "osm"]`; a source that does not exist yet is skipped with a
-   warning; Overture: the
+   `["overture", "osm"]`; a name without a source is skipped with a warning;
+   Overture: the
    [STAC catalog](https://stac.overturemaps.org/catalog.json); releases are
-   monthly). An active country is due for a source when its stored release of
-   that source is older. Of the due, the run refreshes the country that its
-   source refreshed the longest ago, a country never refreshed first, so that
-   no country and no source waits for the others forever; between equals the
-   lowest `discovery_rank` goes first, then the first source. Overture is read per
-   country with DuckDB from S3: the places in the bounding box of the cities of
-   the country with that country in their first address, in the categories
-   `real_estate_agent`, `apartment_agent`, `real_estate_service` and
-   `commercial_real_estate`, and not permanently closed (Spain: about 51,000
-   places, 45 s, 455 MB received). The places found are upserted and get the
-   city that contains them, or the nearest city within 20 km when none does
-   (an agency on a pier lies outside the area of its city); the places of the source and country that the
-   refresh did not find are deleted, with the websites left without places and
+   monthly; OpenStreetMap: the month, e.g. `2026-12`, so that an active
+   country is refreshed once a month). An active country is due for a source
+   when its stored release of that source is older. Of the due, the run
+   refreshes the country that its source refreshed the longest ago, a country
+   never refreshed first, so that no country and no source waits for the
+   others forever; between equals the lowest `discovery_rank` goes first, then
+   the first source. Overture is read per country with DuckDB from S3: the
+   places in the bounding box of the cities of the country with that country
+   in their first address, in the categories `real_estate_agent`,
+   `apartment_agent`, `real_estate_service` and `commercial_real_estate`, and
+   not permanently closed (Spain: about 51,000
+   places, 45 s, 455 MB received). OpenStreetMap is read from the
+   [Geofabrik](https://download.geofabrik.de/europe.html) extract of the
+   country, downloaded to `AGENCY_AUDIT_OSM_DOWNLOAD_DIR` and deleted after the
+   import (Spain 1.5 GB, Germany 4.9 GB): the objects tagged
+   `office=estate_agent` or `shop=estate_agent`, a node at its location, a way
+   or relation at the centroid of its nodes, with the website of the first of
+   `website`, `contact:website`, `url` and `brand:website` (Luxembourg, 48 MB:
+   152 places, 40 with a website, read in 1 s; Comunidad de Madrid, 86 MB: 603
+   places in 1.8 s). An extract reaches past the border, so a place outside
+   the area of the country is left out (Germany: 20,000 places tested in 13 s);
+   a country without an area, which the import of its [cities](#cities)
+   stores, is not read. San Marino has no extract of its own. The places
+   found are upserted and get the city that contains them, or the nearest city
+   within 20 km when none does (an agency on a pier lies outside the area of
+   its city); the places of the source and country that the refresh did not
+   find are deleted, with the websites left without places and
    their audits. A website with a Phorge task is never deleted and stays in the
    lists of its cities and countries: its last place in a city, or in the
    country when the place has no city, is kept, and the website page shows it
