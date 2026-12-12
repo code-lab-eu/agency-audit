@@ -83,9 +83,10 @@ class SourceRefresh:
 
 
 class RefreshError(Exception):
-    """A refresh failed; the failure is stored (:func:`store_failure`).
+    """A refresh failed.
 
-    The message is the error of the refresh, or the name of its exception
+    :func:`run_refresh` stores the failure (:func:`store_failure`), or logs
+    that it could not.  The message is the error of the refresh, or the name of its exception
     class when the error has no message.
     """
 

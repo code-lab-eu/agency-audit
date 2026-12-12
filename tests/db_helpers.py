@@ -28,7 +28,6 @@ async def insert_city(
     *,
     country: str = "BG",
     label: str | None = None,
-    discovery_status: str = "pending",
     lng: float = 0.0,
     lat: float = 0.0,
     half: float = 0.05,
@@ -45,12 +44,12 @@ async def insert_city(
     """
     city_id: int = await conn.fetchval(
         """
-        INSERT INTO cities (country, division_id, label, slug, population, discovery_status,
+        INSERT INTO cities (country, division_id, label, slug, population,
                             division_class, geometry,
                             bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax)
-        VALUES ($1, 'test-' || $1 || '-' || $2, $3, $2, $4, $5, $6, $7,
-                $8::float8 - $10::float8, $9::float8 - $10::float8,
-                $8::float8 + $10::float8, $9::float8 + $10::float8)
+        VALUES ($1, 'test-' || $1 || '-' || $2, $3, $2, $4, $5, $6,
+                $7::float8 - $9::float8, $8::float8 - $9::float8,
+                $7::float8 + $9::float8, $8::float8 + $9::float8)
         ON CONFLICT (country, slug) DO UPDATE SET slug = EXCLUDED.slug
         RETURNING id
         """,
@@ -58,7 +57,6 @@ async def insert_city(
         slug,
         label if label is not None else slug.replace("-", " ").title(),
         population,
-        discovery_status,
         division_class,
         square_wkb(lng, lat, half),
         lng,

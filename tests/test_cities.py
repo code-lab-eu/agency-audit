@@ -329,18 +329,15 @@ class TestStoreLocalities:
             ("d-2", "Pinto", "pinto", None, "town", -0.05),
         ]
 
-    async def test_city_keeps_its_id_and_discovery_state(self, db_conn: asyncpg.Connection) -> None:
+    async def test_city_keeps_its_id(self, db_conn: asyncpg.Connection) -> None:
         await store_localities(db_conn, "ES", [_locality("d-1", "Getafe", 185180)])
         city_id = await db_conn.fetchval("SELECT id FROM cities WHERE division_id = 'd-1'")
-        await db_conn.execute("UPDATE cities SET discovery_status = 'done' WHERE id = $1", city_id)
 
         stored = await store_localities(db_conn, "ES", [_locality("d-1", "Getafe", 190000)])
 
         assert stored == StoredCities(updated=1)
-        row = await db_conn.fetchrow(
-            "SELECT id, population, discovery_status FROM cities WHERE division_id = 'd-1'"
-        )
-        assert tuple(row) == (city_id, 190000, "done")
+        row = await db_conn.fetchrow("SELECT id, population FROM cities WHERE division_id = 'd-1'")
+        assert tuple(row) == (city_id, 190000)
 
     async def test_deletes_the_cities_no_longer_there(self, db_conn: asyncpg.Connection) -> None:
         await store_localities(

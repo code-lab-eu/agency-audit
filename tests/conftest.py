@@ -244,7 +244,7 @@ def _ensure_seed_data(_ensure_migrations: None, postgres_dsn: str) -> None:
     After this fixture, the database contains exactly:
 
     * 44 countries (4 active: BE, BG, ES, RS)
-    * 20 cities (all BG, all ``discovery_status = 'pending'``)
+    * 20 cities (all BG)
     * 0 websites, 0 places, 0 discovery_log rows
     """
     ROOT = Path(__file__).resolve().parents[1]

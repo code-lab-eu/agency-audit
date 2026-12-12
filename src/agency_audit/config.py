@@ -47,8 +47,7 @@ class Settings(BaseSettings):
 
     # -- Cities (Overture Maps divisions) -------------------------------------
     # Every locality of a country is imported; the cities of at least this
-    # population come first in the audit order, make the dashboard city list
-    # and are the only ones claimed for agent discovery (MCP get_next_city).
+    # population come first in the audit order and make the dashboard city list.
     city_min_population: int = 25000
     # Overture release read by `agency-audit import-cities`, e.g. "2026-11-18.0";
     # empty for the latest release of the STAC catalog.
@@ -62,9 +61,10 @@ class Settings(BaseSettings):
     duckdb_threads: int = 4
 
     # -- Discovery sources ----------------------------------------------------
-    # The sources whose places `agency-audit tick` refreshes, per country, in
-    # this order (agency_audit.sources.SOURCES); a JSON list in the environment,
-    # e.g. AGENCY_AUDIT_DISCOVERY_SOURCES='["overture"]'.
+    # The sources whose places `agency-audit tick`, `discover`, `run` and
+    # `run-all` refresh, per country, in this order
+    # (agency_audit.sources.SOURCES); a JSON list in the environment, e.g.
+    # AGENCY_AUDIT_DISCOVERY_SOURCES='["overture"]'.
     discovery_sources: list[str] = ["overture", "osm"]
     # A refresh that finds fewer places than this share of those the source has
     # in the country fails and changes nothing: it would delete the rest, with
@@ -81,8 +81,8 @@ class Settings(BaseSettings):
     audit_concurrency: int = 5
 
     # -- Row claims -----------------------------------------------------------
-    # Age after which a website being audited or a city being discovered is
-    # taken to belong to a killed worker and returns to 'pending'.
+    # Age after which a website being audited is taken to belong to a killed
+    # worker and returns to 'pending'.
     claim_timeout_minutes: int = 120
 
     # -- Daily tick -----------------------------------------------------------
@@ -160,11 +160,10 @@ class Settings(BaseSettings):
         Capabilities:
             ``"db"``       -- PostgreSQL connectivity
             ``"audit"``    -- Audit pipeline (checks timeouts are reasonable)
-            ``"all"``      -- Everything above
         """
         checks: list[tuple[Any, str, str]] = []
 
-        if capability in ("db", "all"):
+        if capability == "db":
             try:
                 from urllib.parse import urlparse
 
@@ -174,7 +173,7 @@ class Settings(BaseSettings):
             except Exception:
                 checks.append((self.dsn, f"DSN '{self.dsn}' is not parseable", "DSN"))
 
-        if capability in ("audit", "all"):
+        if capability == "audit":
             if self.audit_timeout < 1:
                 checks.append(
                     (

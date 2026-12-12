@@ -776,6 +776,11 @@ class TestOrchestrator:
         )
         assert (row["items_processed"], row["items_succeeded"], row["items_failed"]) == (2, 1, 1)
         assert json.loads(row["summary"])["places_found"] == 4
+        full_loop = await fresh_db.fetchrow(
+            "SELECT items_processed, items_succeeded, items_failed"
+            " FROM audit_log WHERE run_type = 'full_loop' AND country = 'BG'"
+        )
+        assert tuple(full_loop) == (2, 1, 1)
         assert await fresh_db.fetchval(
             "SELECT release FROM place_refreshes WHERE source = 'fake' AND country = 'BG'"
         )

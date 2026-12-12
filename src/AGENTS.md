@@ -34,7 +34,7 @@ tables:
 - `loop/tick.py`: the daily run
 - `audit/scoring.py`: where the scoring weights are read from; adjust them in
   `audit/scoring_config.yaml`
-- `mcp_server.py`: the 5 tools of the MCP server
+- `mcp_server.py`: the 4 tools of the MCP server
 - `migrations/*.sql`: the tables and columns, in the header comment of the
   migration that adds them; migrations are applied in file name order
 
@@ -49,6 +49,3 @@ Rules for code that uses these modules:
   dashboard page `/identity`: a new case needs no deployment.
 - `cities.population` is NULL for most small localities, so order by it with
   `NULLS LAST`.
-- Every query of pending discovery work (queue, pending counts) uses the floor
-  `AGENCY_AUDIT_CITY_MIN_POPULATION`, as `agency_audit.claims.claim_next_city`
-  and the MCP tool `get_next_city` do.

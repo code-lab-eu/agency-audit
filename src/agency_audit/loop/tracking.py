@@ -3,8 +3,8 @@
 Logs discovery and audit runs to the audit_log table with timestamps,
 durations, success/failure counts, and structured summaries.
 
-Also provides overall progress queries (how many cities/websites processed,
-by country, with timing stats).
+Also provides overall progress queries (how many cities and websites, how
+many websites audited, by country, with timing stats).
 """
 
 from __future__ import annotations
@@ -143,8 +143,13 @@ async def log_full_loop_run(
     reaudit_queued: int,
     duration_seconds: float,
     errors: list[str] | None = None,
+    sources_failed: int = 0,
 ) -> int:
-    """Log a full operational loop run."""
+    """Log a full operational loop run.
+
+    Each source counts as one item, as in :func:`log_discovery_run`: a refresh
+    that succeeded, or one of the *sources_failed*, which are in *errors* too.
+    """
     pool = await get_pool()
     async with pool.acquire() as conn:
         log_id = await conn.fetchval(
@@ -155,7 +160,7 @@ async def log_full_loop_run(
                RETURNING id""",
             country,
             round(duration_seconds, 2),
-            sources_refreshed + websites_audited,
+            sources_refreshed + sources_failed + websites_audited,
             sources_refreshed + audits_succeeded,
             audits_failed + len(errors) if errors else audits_failed,
             _make_json(
@@ -199,7 +204,6 @@ async def log_tick_run(result: TickResult) -> int:
             {
                 "line": result.summary(),
                 "released_websites": result.released_websites,
-                "released_cities": result.released_cities,
                 "audited": result.audited,
                 "failed": result.failed,
                 "source": result.source,
@@ -232,18 +236,10 @@ async def get_progress() -> dict[str, Any]:
     async with pool.acquire() as conn:
         # Overall counts
         total_countries = await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active = true")
-        # Discovery progress counts only the cities that discovery claims: those at
-        # or above the population threshold, not every imported locality.
+        # The cities the dashboard lists: those at or above the population
+        # threshold, not every imported locality.
         total_cities = await conn.fetchval(
             "SELECT COUNT(*) FROM cities WHERE population >= $1",
-            settings.city_min_population,
-        )
-        cities_done = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done' AND population >= $1",
-            settings.city_min_population,
-        )
-        cities_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
             settings.city_min_population,
         )
 
@@ -273,9 +269,6 @@ async def get_progress() -> dict[str, Any]:
                    c.iso,
                    c.label,
                    COUNT(DISTINCT ci.id) FILTER (WHERE ci.population >= $1) AS total_cities,
-                   COUNT(DISTINCT ci.id) FILTER (
-                       WHERE ci.discovery_status = 'done' AND ci.population >= $1
-                   ) AS cities_done,
                    COUNT(DISTINCT w.id) AS total_websites,
                    COUNT(DISTINCT w.id) FILTER (WHERE w.audit_status = 'audited')
                        AS websites_audited,
@@ -303,8 +296,6 @@ async def get_progress() -> dict[str, Any]:
         "overview": {
             "countries": total_countries,
             "cities_total": total_cities,
-            "cities_done": cities_done,
-            "cities_pending": cities_pending,
             "websites_total": total_websites,
             "websites_audited": websites_audited,
             "websites_pending": websites_pending,
@@ -317,7 +308,6 @@ async def get_progress() -> dict[str, Any]:
                 "iso": r["iso"],
                 "label": r["label"],
                 "total_cities": r["total_cities"],
-                "cities_done": r["cities_done"],
                 "total_websites": r["total_websites"],
                 "websites_audited": r["websites_audited"],
                 "avg_score": float(r["avg_score"]) if r["avg_score"] else 0,

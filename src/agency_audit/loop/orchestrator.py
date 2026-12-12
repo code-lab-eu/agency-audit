@@ -7,7 +7,7 @@ Ties discovery and audit together for continuous processing:
   2. Trigger audits on all pending websites
   3. Run QC checks (suspicious scores, duplicates)
   4. Queue re-audits for websites audited >30 days ago
-  5. Track progress via discovery_log and audit_log
+  5. Track progress via audit_log
   6. Retry failed operations up to 3 times with backoff
 
 CLI entry points:
@@ -203,6 +203,7 @@ async def run_country(
             reaudit_queued=result["phases"].get("reaudit", {}).get("queued", 0),
             duration_seconds=total_duration,
             errors=errors,
+            sources_failed=len(result["phases"].get("discovery", {}).get("errors", [])),
         )
     except Exception as exc:
         logger.warning("Failed to log full loop run: %s", exc)

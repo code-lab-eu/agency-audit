@@ -1,4 +1,4 @@
-"""Retry logic with exponential backoff for failed discoveries and audits.
+"""Retry logic with exponential backoff for failed audits.
 
 Uses configurable retry config: 3 attempts, exponential backoff.
 After all retries exhausted, marks items as failed for manual inspection.
@@ -134,35 +134,15 @@ async def mark_failed_website(website_id: int, error: str) -> None:
         )
 
 
-async def mark_failed_discovery(city_id: int, error: str) -> None:
-    """Mark a city discovery as failed after exhausting retries."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """UPDATE cities
-               SET discovery_status = 'skipped'
-               WHERE id = $1""",
-            city_id,
-        )
-        await conn.execute(
-            """INSERT INTO discovery_log (city_id, agent, search_query, status, last_error, attempt)
-               VALUES ($1, 'loop_orchestrator', 'retry_exhausted', 'failed', $2, 3)""",
-            city_id,
-            error,
-        )
-
-
 async def mark_failed(item_type: str, item_id: int, error: str) -> None:
-    """Mark an item (website or city) as failed after exhausting retries.
+    """Mark an item as failed after exhausting retries.
 
     Args:
-        item_type: 'website' or 'city'.
-        item_id: The website or city ID.
+        item_type: 'website'.
+        item_id: The website ID.
         error: Error message describing the failure.
     """
     if item_type == "website":
         await mark_failed_website(item_id, error)
-    elif item_type == "city":
-        await mark_failed_discovery(item_id, error)
     else:
         raise ValueError(f"Unknown item_type: {item_type}")

@@ -1,12 +1,12 @@
 """Place records: one ``places`` row per (source, source id).
 
 A discovery source (Overture Maps Places, OpenStreetMap) delivers place records
-with its own ids.  A place
-belongs to the website whose ``url_key`` it carries (:func:`agency_audit.urls.website_key`
-of the place URL and the country of its city); the ``websites`` row holds the
-identity and the audit.  A place keeps its own URL, e.g. a branch page, while
-its website is the registrable domain, with the home page of a place host as
-its URL (:func:`agency_audit.urls.website_url`).  A place whose URL is on an excluded
+with its own ids.  A place belongs to the website whose ``url_key`` it carries
+(:func:`agency_audit.urls.website_key` of the place URL and the country of its
+city); the ``websites`` row holds the identity and the audit.  A place keeps
+its own URL, e.g. a branch page, while its website is the registrable domain,
+with the home page of a place host as its URL
+(:func:`agency_audit.urls.website_url`).  A place whose URL is on an excluded
 domain (a portal or a social network) is not recorded.
 
 The cities of a website are the cities of its places (the ``website_cities``

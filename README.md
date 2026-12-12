@@ -40,7 +40,8 @@ agency-audit application serving the dashboard.
    cp .env.example .env
    ```
 
-   Edit `.env` to set any values you want to override. See [Configuration](#configuration) for the full list.
+   Edit `.env` to set any values you want to override. See
+   [Configuration](#configuration) for the full list.
 
 2. Build the images and start the stack:
 
@@ -152,9 +153,9 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_PG_USER` | `agency_audit` | PostgreSQL user |
 | `AGENCY_AUDIT_PG_PASSWORD` | *(empty)* | PostgreSQL password |
 | `AGENCY_AUDIT_PG_DATABASE` | `agency_audit` | PostgreSQL database |
-| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first, listed on the dashboard and claimed for agent discovery (MCP `get_next_city`) |
+| `AGENCY_AUDIT_CITY_MIN_POPULATION` | `25000` | Cities of at least this population are audited first and listed on the dashboard |
 | `AGENCY_AUDIT_OVERTURE_RELEASE` | *(empty)* | Overture release that `import-cities` reads; empty for the latest |
-| `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places the daily run and `discover` refresh per country, in order (JSON list) |
+| `AGENCY_AUDIT_DISCOVERY_SOURCES` | `["overture", "osm"]` | Sources whose places `tick`, `discover`, `run` and `run-all` refresh per country, in order (JSON list) |
 | `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
@@ -191,9 +192,7 @@ agency-audit import-cities --countries ES,BG --release 2026-11-18.0
 Every locality is imported, whatever its population (Spain: 8,653 localities,
 57 s to read on release 2026-11-18.0). The cities of at least
 `AGENCY_AUDIT_CITY_MIN_POPULATION` (25,000) inhabitants are audited first and
-make the city list of a country on the dashboard; an agent claims only these
-cities for discovery (MCP `get_next_city`), and the discovery queue, the pending counts of the dashboard
-and `get_stats` count only these.
+make the city list of a country on the dashboard.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it, tested with DuckDB `spatial`. Overture files some administrative areas as
@@ -324,9 +323,9 @@ agency-audit serve --host 127.0.0.1 --port 8080 --reload
 
 ### MCP server
 
-`agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 5
-tools on the database: `get_next_city`, `report_website`,
-`get_unaudited_website`, `submit_audit` and `get_stats`.
+`agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 4
+tools on the database: `report_website`, `get_unaudited_website`,
+`submit_audit` and `get_stats`.
 
 ```bash
 agency-audit-mcp

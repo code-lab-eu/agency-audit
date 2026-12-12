@@ -20,14 +20,13 @@
                             <th class="text-end">Population</th>
                             <th class="text-end">Websites</th>
                             <th class="text-end">Audited</th>
-                            <th>Status</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for ci in data.cities %}
                         {% include "_city_row.html" %}
                         {% else %}
-                        <tr><td colspan="5" class="text-muted text-center py-3">No cities imported</td></tr>
+                        <tr><td colspan="4" class="text-muted text-center py-3">No cities imported</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

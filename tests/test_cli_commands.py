@@ -244,7 +244,6 @@ def test_run_command_executes():
 
 def test_run_command_with_result_phases():
     """run command prints results for each phase."""
-
     with patch("agency_audit.loop.orchestrator.run_country") as mock_run:
         mock_run.return_value = {
             "country": "BG",
@@ -524,8 +523,6 @@ def test_progress_command_with_data():
             "overview": {
                 "countries": 44,
                 "cities_total": 100,
-                "cities_done": 50,
-                "cities_pending": 50,
                 "websites_total": 200,
                 "websites_audited": 150,
                 "websites_pending": 30,
@@ -538,7 +535,6 @@ def test_progress_command_with_data():
                     "iso": "BG",
                     "label": "Bulgaria",
                     "total_cities": 20,
-                    "cities_done": 5,
                     "total_websites": 50,
                     "websites_audited": 30,
                     "avg_score": 78.0,
@@ -619,8 +615,9 @@ async def test_discover_refreshes_each_country_by_each_source(
         ("other", "ES"),
     ]
     bg = next(line for line in result.output.splitlines() if "│ BG" in line)
-    assert "fake" in bg
-    assert "other" in bg
+    cells = [cell.strip() for cell in bg.split("│")[1:-1]]
+    # Country, Refreshed, Places, New websites, Up to date, Failed
+    assert (cells[1], cells[4]) == ("fake", "other")
 
 
 async def test_discover_defaults_to_the_active_countries(

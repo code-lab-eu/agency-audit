@@ -57,10 +57,8 @@ def _status_badge(status: str) -> str:
     """Map a status string to a Bootstrap badge class."""
     mapping = {
         "pending": "bg-secondary",
-        "in_progress": "bg-info",
         "auditing": "bg-info",
         "audited": "bg-success",
-        "done": "bg-success",
         "failed": "bg-danger",
         "skipped": "bg-warning",
         "found": "bg-primary",
@@ -100,23 +98,10 @@ templates.env.globals["phorge_task_url"] = phorge.task_url
 async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     async with pool.acquire() as conn:
         countries = await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active")
-        # Discovery progress counts only the cities that discovery claims: those at
-        # or above the population threshold, not every imported locality.
+        # The cities the dashboard lists: those at or above the population
+        # threshold, not every imported locality.
         cities_total = await conn.fetchval(
             "SELECT COUNT(*) FROM cities WHERE population >= $1",
-            settings.city_min_population,
-        )
-        cities_done = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done' AND population >= $1",
-            settings.city_min_population,
-        )
-        cities_in_progress = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities"
-            " WHERE discovery_status = 'in_progress' AND population >= $1",
-            settings.city_min_population,
-        )
-        cities_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
             settings.city_min_population,
         )
         websites_total = await conn.fetchval("SELECT COUNT(*) FROM websites")
@@ -151,9 +136,6 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     return {
         "countries": countries,
         "cities_total": cities_total,
-        "cities_done": cities_done,
-        "cities_in_progress": cities_in_progress,
-        "cities_pending": cities_pending,
         "websites_total": websites_total,
         "websites_audited": websites_audited,
         "websites_pending": websites_pending,
@@ -171,10 +153,6 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
                 c.label,
                 COUNT(DISTINCT CASE WHEN ci.population >= $1
                     THEN ci.id END) AS city_count,
-                COUNT(DISTINCT CASE WHEN ci.discovery_status = 'done'
-                    AND ci.population >= $1 THEN ci.id END) AS cities_done,
-                COUNT(DISTINCT CASE WHEN ci.discovery_status = 'pending'
-                    AND ci.population >= $1 THEN ci.id END) AS cities_pending,
                 COUNT(DISTINCT w.id) AS websites_discovered,
                 COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
                     THEN w.id END) AS websites_audited,
@@ -372,8 +350,7 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
         cities = await conn.fetch(
             """
             SELECT
-                ci.id, ci.label, ci.slug, ci.population, ci.discovery_status,
-                ci.discovery_error,
+                ci.id, ci.label, ci.slug, ci.population,
                 COUNT(DISTINCT wc.website_id) AS website_count,
                 COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
                     THEN wc.website_id END) AS audited_count
@@ -381,8 +358,7 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
             LEFT JOIN website_cities wc ON wc.city_id = ci.id
             LEFT JOIN websites w ON w.id = wc.website_id
             WHERE ci.country = $1 AND ci.population >= $2
-            GROUP BY ci.id, ci.label, ci.slug, ci.population,
-                     ci.discovery_status, ci.discovery_error
+            GROUP BY ci.id, ci.label, ci.slug, ci.population
             ORDER BY ci.population DESC
             """,
             iso.upper(),
@@ -396,35 +372,6 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
         "min_population": settings.city_min_population,
         "refreshes": refreshes.get(country["iso"], []),
     }
-
-
-async def _city_row_data(pool: asyncpg.Pool, city_id: int, iso: str) -> dict[str, Any] | None:
-    """Fetch the single-city fields the cities table row needs (for HTMX re-render).
-
-    Bound to ``iso`` so a city is only ever looked up in the country whose page
-    it is rendered on — a request for a city that belongs to another country
-    returns ``None`` (404) rather than rendering on the wrong page.
-    """
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT
-                ci.id, ci.label, ci.slug, ci.population, ci.discovery_status,
-                ci.discovery_error,
-                COUNT(DISTINCT wc.website_id) AS website_count,
-                COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
-                    THEN wc.website_id END) AS audited_count
-            FROM cities ci
-            LEFT JOIN website_cities wc ON wc.city_id = ci.id
-            LEFT JOIN websites w ON w.id = wc.website_id
-            WHERE ci.id = $1 AND ci.country = $2
-            GROUP BY ci.id, ci.label, ci.slug, ci.population,
-                     ci.discovery_status, ci.discovery_error
-            """,
-            city_id,
-            iso.upper(),
-        )
-    return dict(row) if row else None
 
 
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
@@ -498,67 +445,6 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
         "discovery_logs": [dict(d) for d in discovery_logs],
-    }
-
-
-async def _discovery_queue(pool: asyncpg.Pool) -> dict[str, Any]:
-    async with pool.acquire() as conn:
-        pending = await conn.fetch(
-            """
-            SELECT ci.id, ci.label, ci.slug, ci.country, ci.population,
-                   co.label AS country_label
-            FROM cities ci
-            JOIN countries co ON co.iso = ci.country
-            WHERE ci.discovery_status = 'pending'
-              AND ci.population >= $1
-            ORDER BY ci.population DESC
-            LIMIT 50
-            """,
-            settings.city_min_population,
-        )
-        in_progress = await conn.fetch(
-            """
-            SELECT ci.id, ci.label, ci.slug, ci.country, ci.population,
-                   co.label AS country_label
-            FROM cities ci
-            JOIN countries co ON co.iso = ci.country
-            WHERE ci.discovery_status = 'in_progress'
-            ORDER BY ci.population DESC NULLS LAST
-            """
-        )
-        done = await conn.fetch(
-            """
-            SELECT ci.id, ci.label, ci.slug, ci.country, ci.population,
-                   co.label AS country_label,
-                   COUNT(DISTINCT wc.website_id) AS websites_found
-            FROM cities ci
-            JOIN countries co ON co.iso = ci.country
-            LEFT JOIN website_cities wc ON wc.city_id = ci.id
-            WHERE ci.discovery_status = 'done'
-            GROUP BY ci.id, co.label
-            ORDER BY ci.population DESC NULLS LAST
-            LIMIT 50
-            """
-        )
-        counts = await conn.fetchrow(
-            """
-            SELECT
-                SUM(CASE WHEN discovery_status = 'pending' AND population >= $1
-                    THEN 1 ELSE 0 END) AS pending,
-                SUM(CASE WHEN discovery_status = 'in_progress' THEN 1 ELSE 0 END) AS in_progress,
-                SUM(CASE WHEN discovery_status = 'done' THEN 1 ELSE 0 END) AS done,
-                SUM(CASE WHEN discovery_status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
-                SUM(CASE WHEN population >= $1 THEN 1 ELSE 0 END) AS total
-            FROM cities
-            """,
-            settings.city_min_population,
-        )
-
-    return {
-        "pending": [dict(r) for r in pending],
-        "in_progress": [dict(r) for r in in_progress],
-        "done": [dict(r) for r in done],
-        "counts": dict(counts) if counts else {},
     }
 
 
@@ -660,7 +546,6 @@ async def country_detail(request: Request, iso: str, page: int = 1):
             "data": data,
             "page": "countries",
             "websites_page": await _country_websites(pool, iso, page=page),
-            "websites_url": f"/htmx/country/{iso}/websites",
             "pager_url": f"/country/{iso}",
         },
     )
@@ -681,7 +566,6 @@ async def city_detail(request: Request, iso: str, city_slug: str, page: int = 1)
             "iso": iso,
             "page": "countries",
             "websites_page": await _country_websites(pool, iso, city_slug, page),
-            "websites_url": f"/htmx/country/{iso}/{city_slug}/websites",
             "pager_url": f"/country/{iso}/{city_slug}",
         },
     )
@@ -697,17 +581,6 @@ async def website_detail(request: Request, website_id: int):
         request,
         "website_detail.html",
         {"data": data, "page": "websites", "phorge_enabled": bool(settings.phorge_api_token)},
-    )
-
-
-@app.get("/discovery", response_class=HTMLResponse)
-async def discovery_queue(request: Request):
-    pool = await get_pool()
-    data = await _discovery_queue(pool)
-    return templates.TemplateResponse(
-        request,
-        "discovery.html",
-        {"data": data, "page": "discovery"},
     )
 
 
@@ -738,79 +611,6 @@ async def htmx_stats(request: Request):
         request,
         "_stats.html",
         {"stats": stats},
-    )
-
-
-@app.get("/htmx/discovery/queue", response_class=HTMLResponse)
-async def htmx_discovery_queue(request: Request):
-    """Partial: discovery queue table for HTMX refresh."""
-    pool = await get_pool()
-    data = await _discovery_queue(pool)
-    return templates.TemplateResponse(
-        request,
-        "_discovery_queue.html",
-        {"data": data},
-    )
-
-
-@app.get(
-    "/htmx/country/{iso}/cities/{city_id}/row",
-    response_class=HTMLResponse,
-)
-async def htmx_city_row(request: Request, iso: str, city_id: int):
-    """Re-render a single city row. In-progress rows poll this to update status.
-
-    When the city is no longer ``in_progress`` (discovery finished), emit an
-    ``HX-Trigger: discoveryComplete`` header so the Websites table refreshes to
-    show the newly discovered agencies. Polling stops on the same response.
-    """
-    pool = await get_pool()
-    city = await _city_row_data(pool, city_id, iso)
-    if city is None:
-        return HTMLResponse("Not found", status_code=404)
-    response = templates.TemplateResponse(
-        request,
-        "_city_row.html",
-        {"ci": city, "iso": iso},
-    )
-    if city["discovery_status"] != "in_progress":
-        response.headers["HX-Trigger"] = "discoveryComplete"
-    return response
-
-
-@app.get("/htmx/country/{iso}/websites", response_class=HTMLResponse)
-async def htmx_country_websites(request: Request, iso: str, page: int = 1):
-    """Partial: one page of the country's Websites table, refreshed when discovery completes."""
-    pool = await get_pool()
-    return templates.TemplateResponse(
-        request,
-        "_websites_table.html",
-        {
-            "iso": iso,
-            "websites_page": await _country_websites(pool, iso, page=page),
-            "websites_url": f"/htmx/country/{iso}/websites",
-            "pager_url": f"/country/{iso}",
-        },
-    )
-
-
-@app.get("/htmx/country/{iso}/{city_slug}/websites", response_class=HTMLResponse)
-async def htmx_city_websites(request: Request, iso: str, city_slug: str, page: int = 1):
-    """Partial: one page of the Websites table of one city."""
-    pool = await get_pool()
-    city = await _city(pool, iso, city_slug)
-    if city is None:
-        return HTMLResponse("Not found", status_code=404)
-    iso = city["country_iso"]
-    return templates.TemplateResponse(
-        request,
-        "_websites_table.html",
-        {
-            "iso": iso,
-            "websites_page": await _country_websites(pool, iso, city_slug, page),
-            "websites_url": f"/htmx/country/{iso}/{city_slug}/websites",
-            "pager_url": f"/country/{iso}/{city_slug}",
-        },
     )
 
 

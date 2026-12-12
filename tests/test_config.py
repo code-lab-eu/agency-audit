@@ -100,10 +100,6 @@ class TestSettingsValidation:
         s = Settings(audit_timeout=30, audit_concurrency=5)
         s.ensure_ready_for("audit")
 
-    def test_ensure_ready_all_passes(self):
-        s = Settings(audit_timeout=30, audit_concurrency=5)
-        s.ensure_ready_for("all")
-
 
 @pytest.mark.usefixtures("cd_tmp_path")
 class TestSettingsDefaults:
@@ -166,7 +162,7 @@ class TestSettingsDefaults:
         assert Settings().user_agent == "AgencyAuditBot/1.0"
 
     def test_no_google_maps_settings(self, monkeypatch):
-        """Google Maps discovery is gone: its key and knobs are no settings, and ignored."""
+        """Google Maps discovery is gone: its API key and ``places_*`` settings are ignored."""
         monkeypatch.setenv("AGENCY_AUDIT_GOOGLE_MAPS_API_KEY", "some-key")
         names = set(Settings.model_fields)
         assert "google_maps_api_key" not in names

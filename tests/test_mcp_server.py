@@ -9,8 +9,8 @@ data (44 countries + 20 BG cities), and drops the database on teardown.  No
 manual cleanup is required, and exact-count assertions are safe because the
 database is pristine.
 
-The MCP tools (``get_next_city``, ``get_unaudited_website``, ``report_website``,
-``submit_audit``, ``get_stats``) all open their own connections via
+The MCP tools (``get_unaudited_website``, ``report_website``, ``submit_audit``,
+``get_stats``) all open their own connections via
 ``get_pool()``, so the transaction-rollback isolation of the shared ``db_conn``
 fixture cannot reach them — ``fresh_db`` is the correct fit for this module.
 """
@@ -23,58 +23,12 @@ import json
 import asyncpg
 import pytest
 
-from agency_audit.config import settings
 from agency_audit.mcp_server import (
-    get_next_city,
     get_stats,
     get_unaudited_website,
     report_website,
     submit_audit,
 )
-
-# ---------------------------------------------------------------------------
-# get_next_city
-# ---------------------------------------------------------------------------
-
-
-async def test_get_next_city_returns_pending_city(fresh_db: asyncpg.Connection) -> None:
-    result = await get_next_city()
-    assert "error" not in result
-    assert "id" in result
-    assert "country" in result
-    assert "label" in result
-    assert "slug" in result
-    assert "population" in result
-
-
-async def test_get_next_city_marks_in_progress(fresh_db: asyncpg.Connection) -> None:
-    result = await get_next_city()
-    city_id = result["id"]
-    status = await fresh_db.fetchval("SELECT discovery_status FROM cities WHERE id = $1", city_id)
-    assert status == "in_progress"
-
-
-async def test_get_next_city_by_country(fresh_db: asyncpg.Connection) -> None:
-    # Bulgaria has the cities of tests/fixtures/cities.sql
-    result = await get_next_city(country="BG")
-    assert "error" not in result
-    assert result["country"] == "BG"
-
-
-async def test_get_next_city_unknown_country(fresh_db: asyncpg.Connection) -> None:
-    result = await get_next_city(country="ZZ")
-    assert "error" in result
-
-
-async def test_get_next_city_highest_population_first(fresh_db: asyncpg.Connection) -> None:
-    """City with highest population should be returned first."""
-    # Get the max population city from pending cities BEFORE calling get_next_city
-    max_pop = await fresh_db.fetchval(
-        "SELECT MAX(population) FROM cities WHERE discovery_status = 'pending'"
-    )
-    result = await get_next_city()
-    assert result["population"] == max_pop
-
 
 # ---------------------------------------------------------------------------
 # report_website
@@ -414,32 +368,15 @@ async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None
 # ---------------------------------------------------------------------------
 
 
-async def test_get_stats_returns_all_fields(
-    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Stats on a pristine seed: 0 countries processed, 18 pending cities, 0 websites.
-
-    The seed has 20 pending cities; 2 are below a ``city_min_population`` of
-    50,000, which discovery never claims, so they are not pending work.
-    """
-    monkeypatch.setattr(settings, "city_min_population", 50_000)
+async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> None:
+    """Stats on a pristine seed: no website."""
     result = await get_stats()
-    assert "countries_processed" in result
-    assert "cities_processed" in result
-    assert "cities_in_progress" in result
-    assert "cities_pending" in result
-    assert "websites_discovered" in result
-    assert "websites_audited" in result
-    assert "websites_pending" in result
-    assert "average_score" in result
-    assert result["countries_processed"] == 0
-    assert result["cities_processed"] == 0
-    assert result["cities_in_progress"] == 0
-    assert result["cities_pending"] == 18
-    assert result["websites_discovered"] == 0
-    assert result["websites_audited"] == 0
-    assert result["websites_pending"] == 0
-    assert result["average_score"] == 0.0
+    assert result == {
+        "websites_discovered": 0,
+        "websites_audited": 0,
+        "websites_pending": 0,
+        "average_score": 0.0,
+    }
 
 
 async def test_get_stats_reflects_audit(fresh_db: asyncpg.Connection) -> None:
@@ -474,26 +411,21 @@ async def test_get_stats_reflects_audit(fresh_db: asyncpg.Connection) -> None:
 
 async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
     """Test the full discovery → audit pipeline flow."""
-    # 1. Get next city
-    city = await get_next_city(country="BG")
-    assert "error" not in city
-
-    # 2. Report a website for that city
-    city_slug = city["slug"]
+    # 1. Report a website for a city
     ws = await report_website(
         url="https://test-pipeline-example.com",
         name="Pipeline Agency",
-        city=city_slug,
+        city="sofia",
         source="overture",
         source_id="pipeline",
     )
     assert ws["created"] is True
 
-    # 3. Get unaudited website
+    # 2. Get unaudited website
     unaudited = await get_unaudited_website()
     assert unaudited["url"] == "https://test-pipeline-example.com"
 
-    # 4. Submit audit
+    # 3. Submit audit
     audit = await submit_audit(
         website_id=unaudited["id"],
         robots_txt_ok=True,
@@ -506,7 +438,7 @@ async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
     )
     assert audit["status"] == "audited"
 
-    # 5. Check stats reflect the work
+    # 4. Check stats reflect the work
     stats = await get_stats()
     assert stats["websites_discovered"] == 1
     assert stats["websites_audited"] == 1
@@ -515,50 +447,6 @@ async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
 # ---------------------------------------------------------------------------
 # Atomic claim tests (real DB — concurrent FOR UPDATE SKIP LOCKED)
 # ---------------------------------------------------------------------------
-
-
-async def test_get_next_city_skips_locked_row(fresh_db: asyncpg.Connection) -> None:
-    """FOR UPDATE SKIP LOCKED skips a row locked by another transaction.
-
-    Locks the highest-population pending city in a separate transaction
-    via ``fresh_db`` without changing its ``discovery_status``.  A
-    concurrent ``get_next_city()`` opens its own connection where
-    ``FOR UPDATE SKIP LOCKED`` must skip the locked row and pick the
-    next-highest city — returning promptly instead of blocking.
-    Without SKIP LOCKED this test would time out.
-    """
-    top_two = await fresh_db.fetch(
-        "SELECT id, population FROM cities "
-        "WHERE discovery_status = 'pending' "
-        "ORDER BY population DESC LIMIT 2"
-    )
-    assert len(top_two) == 2
-    top_id = top_two[0]["id"]
-    top_pop = top_two[0]["population"]
-    second_id = top_two[1]["id"]
-
-    async with fresh_db.transaction():
-        await fresh_db.execute("SELECT id FROM cities WHERE id = $1 FOR UPDATE", top_id)
-        # top_id is now row-locked; get_next_city() must skip it.
-        result = await asyncio.wait_for(get_next_city(), timeout=5.0)
-        assert result["id"] == second_id, (
-            f"Expected city {second_id} (skipped locked row), got {result['id']}"
-        )
-        assert result["population"] != top_pop, (
-            f"Got locked-row population {top_pop} — SKIP LOCKED failed"
-        )
-
-
-async def test_get_next_city_no_pending_cities(fresh_db: asyncpg.Connection) -> None:
-    """When no pending cities exist, get_next_city returns an error.
-
-    With fresh_db each test owns a private database that is dropped on
-    teardown, so we can safely mark every city as done without snapshotting
-    or restoring — no other test can see the mutation.
-    """
-    await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
-    result = await get_next_city()
-    assert result == {"error": "no pending cities"}
 
 
 async def test_get_unaudited_website_skips_locked_row(

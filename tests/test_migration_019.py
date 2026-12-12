@@ -103,6 +103,7 @@ async def test_google_content_is_deleted(db_at_018: asyncpg.Connection) -> None:
         ("hermes", "Google Name D @ tasked.es", tasked, None),
         (None, "Google Name E @ placeless.es", placeless, None),
         ("overture", "Overture Name B @ both.es", both, overture_b),
+        # The failed discovery of a city, which nothing writes any more.
         ("loop_orchestrator", "retry_exhausted", None, None),
     ]:
         await conn.execute(
@@ -134,10 +135,7 @@ async def test_google_content_is_deleted(db_at_018: asyncpg.Connection) -> None:
     }
     assert google_only not in labels
     logs = await conn.fetch("SELECT agent, search_query FROM discovery_log ORDER BY 1")
-    assert [tuple(r) for r in logs] == [
-        ("loop_orchestrator", "retry_exhausted"),
-        ("overture", "Overture Name B @ both.es"),
-    ]
+    assert [tuple(r) for r in logs] == [("overture", "Overture Name B @ both.es")]
 
 
 async def test_google_is_no_place_source(db_at_018: asyncpg.Connection) -> None:

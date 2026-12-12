@@ -17,8 +17,7 @@
 --   (013) the caller of the MCP tool report_website chose the agent name, so
 --   a Google row can carry any name.  Every row is deleted but those of the
 --   agents that still write the table: the place sources 'overture' and 'osm'
---   (agency_audit.places.log_found) and 'loop_orchestrator'
---   (agency_audit.loop.retry.mark_failed_discovery).
+--   (agency_audit.places.log_found).
 
 UPDATE websites w
 SET label = NULL
@@ -34,7 +33,7 @@ WHERE wp.website_id = w.id
   AND w.label IS NULL;
 
 DELETE FROM discovery_log
-WHERE agent IS NULL OR agent NOT IN ('overture', 'osm', 'loop_orchestrator');
+WHERE agent IS NULL OR agent NOT IN ('overture', 'osm');
 
 ALTER TABLE places
     DROP CONSTRAINT places_source_check,

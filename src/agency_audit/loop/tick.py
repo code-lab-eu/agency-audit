@@ -53,7 +53,6 @@ class TickResult:
     """
 
     released_websites: int = 0
-    released_cities: int = 0
     audited: int = 0
     failed: int = 0
     source: str | None = None
@@ -96,9 +95,7 @@ async def run_tick(audit_limit: int | None = None) -> TickResult:
         audit_limit = settings.daily_audit_limit
     result = TickResult()
 
-    released = await release_stale_claims()
-    result.released_websites = released["websites"]
-    result.released_cities = released["cities"]
+    result.released_websites = await release_stale_claims()
 
     countries = await _active_countries()
     await _refresh_one_country(countries, result)
@@ -142,7 +139,8 @@ async def _refresh_one_country(countries: list[str], result: TickResult) -> None
     try:
         result.refresh = await run_refresh(pool, by_name[name], country, release)
     except RefreshError as exc:
-        # The failure is stored; the audits run all the same.
+        # run_refresh stores the failure, or logs that it could not; the audits
+        # run all the same.
         result.refresh_error = str(exc)
 
 

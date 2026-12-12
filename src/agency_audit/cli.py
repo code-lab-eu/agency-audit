@@ -498,7 +498,6 @@ def discover(
     countries: str | None = typer.Option(
         None,
         "--countries",
-        "--country",
         "-c",
         help="Comma-separated ISO codes (e.g. ES,BG). Default: the active countries.",
     ),
@@ -507,8 +506,9 @@ def discover(
 
     Each source of AGENCY_AUDIT_DISCOVERY_SOURCES refreshes the country from its
     latest release, unless the country already has that release; the places it
-    does not find any more are deleted and the websites rebuilt. A failed refresh
-    changes nothing and is stored, as in the daily run; the command then exits 1.
+    does not find any more are deleted and the websites rebuilt. A failed
+    refresh changes nothing and is stored, as in the daily run; the command then
+    exits 1.
     """
     from agency_audit.sources import refresh_country
 
@@ -543,7 +543,7 @@ def discover(
                     str(len(result.errors)) if result.errors else "-",
                 )
                 for error in result.errors:
-                    # An error message may hold brackets, so no Rich markup in it.
+                    # An error message may hold brackets: no Rich markup in it.
                     console.print(f"{code}: {error}", style="red", markup=False)
                 failed = failed or bool(result.errors)
             console.print(table)
@@ -650,7 +650,7 @@ def run_cmd(
         errors = result.get("errors", [])
         if errors:
             table.add_row("[red]Errors[/]", f"[red]{len(errors)}[/]")
-            # An error message may hold brackets, so no Rich markup in it.
+            # An error message may hold brackets: no Rich markup in it.
             for err in errors:
                 console.print(f"    {err}", style="red", markup=False)
 
@@ -886,8 +886,6 @@ def progress_cmd():
         table.add_column("Count", justify="right", style="green")
         table.add_row("Countries", str(overview["countries"]))
         table.add_row("Cities total", str(overview["cities_total"]))
-        table.add_row("Cities done", str(overview["cities_done"]))
-        table.add_row("Cities pending", str(overview["cities_pending"]))
         table.add_row("Websites total", str(overview["websites_total"]))
         table.add_row("Websites audited", str(overview["websites_audited"]))
         table.add_row("Websites pending", str(overview["websites_pending"]))
@@ -904,7 +902,6 @@ def progress_cmd():
             ct = Table(title="Top Countries")
             ct.add_column("Country", style="cyan")
             ct.add_column("Cities", justify="right")
-            ct.add_column("Done", justify="right", style="green")
             ct.add_column("Websites", justify="right")
             ct.add_column("Audited", justify="right", style="green")
             ct.add_column("Avg Score", justify="right")
@@ -912,7 +909,6 @@ def progress_cmd():
                 ct.add_row(
                     c["label"],
                     str(c["total_cities"]),
-                    str(c["cities_done"]),
                     str(c["total_websites"]),
                     str(c["websites_audited"]),
                     str(c["avg_score"]),

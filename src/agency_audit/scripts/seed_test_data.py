@@ -147,10 +147,6 @@ async def main():
                 ),
             )
 
-    # Mark some cities as done/in_progress
-    await conn.execute("UPDATE cities SET discovery_status = 'done' WHERE id IN (6, 10, 3)")
-    await conn.execute("UPDATE cities SET discovery_status = 'in_progress' WHERE id IN (15, 5)")
-
     count = await conn.fetchval("SELECT COUNT(*) FROM websites")
     print(f"Total websites: {count}")
 
