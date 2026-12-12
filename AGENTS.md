@@ -7,10 +7,10 @@ next in `code-lab-eu/real_estate_scraper`. It publishes nothing; audit results
 stay in its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources (Overture
-Maps Places; Google Maps until it is removed) → audit each site with 7 checks →
-score 0–100 → queue re-audits for stale entries. `agency-audit tick`, the daily
-run, refreshes one country per new source release and audits; `agency-audit run`
-runs the full loop (discover → audit → QC → reaudit) for one country.
+Maps Places) → audit each site with 7 checks → score 0–100 → queue re-audits
+for stale entries. `agency-audit tick`, the daily run, refreshes one country per
+new source release and audits; `agency-audit run` runs the full loop (discover →
+audit → QC → reaudit) for one country.
 
 ## Every session
 
@@ -35,7 +35,8 @@ and audits are temporary by design, re-run on a schedule and made obsolete by
 every change of the audit code. When a change makes stored rows obsolete, delete
 them in a one-time migration and let discovery and audits rebuild them; the code
 keeps no archive, merge or compatibility path for old rows. Google Maps
-discovery will not return: remove its data models rather than adapt them.
+discovery is removed and will not return: the Google Maps Platform Terms allow
+storing no Places content, so no code may call a Google Maps API.
 
 The one exception is the link between a website and its Phorge scraping task
 (`websites.phorge_task_id`, `phorge_task_phid`): it records a person's decision

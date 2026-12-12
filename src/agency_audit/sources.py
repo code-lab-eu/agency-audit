@@ -12,7 +12,10 @@ country whose stored release is older than the latest, the one refreshed the
 longest ago first (:func:`due_refresh`).  A failed refresh is stored in
 ``place_refresh_failures``: a country whose refresh of a release failed is
 tried again only after :data:`RETRY_AFTER`, and after the countries that did
-not fail, so it holds up no other country.
+not fail, so it holds up no other country.  :func:`run_refresh` runs a refresh
+and stores its failure; :func:`refresh_country` refreshes one country by every
+source whose latest release it does not have yet (``agency-audit discover`` and
+the discovery phase of ``agency-audit run``).
 
 The Overture Maps Places source (:class:`OvertureSource`) reads a country with
 DuckDB, pushed down to the Parquet files on S3: the places in the bounding box
@@ -27,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Protocol
 
@@ -77,6 +80,40 @@ class SourceRefresh:
     release: str
     found: int
     places: PlaceRefresh
+
+
+class RefreshError(Exception):
+    """A refresh failed.
+
+    :func:`run_refresh` stores the failure (:func:`store_failure`), or logs
+    that it could not.  The message is the error of the refresh, or the name of its exception
+    class when the error has no message.
+    """
+
+
+@dataclass
+class CountryRefresh:
+    """The outcome of the refresh of a country by the configured sources.
+
+    ``refreshed`` holds the refreshes that succeeded, ``current`` the sources
+    whose latest release the country already has, and ``errors`` one message
+    per source whose latest release could not be read or whose refresh failed.
+    """
+
+    country: str
+    refreshed: list[SourceRefresh] = field(default_factory=list)
+    current: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def found(self) -> int:
+        """The number of places the refreshes found."""
+        return sum(refresh.found for refresh in self.refreshed)
+
+    @property
+    def websites_created(self) -> int:
+        """The number of websites the refreshes created."""
+        return sum(refresh.places.websites.websites_created for refresh in self.refreshed)
 
 
 class PlaceSource(Protocol):
@@ -339,6 +376,68 @@ SOURCES: dict[str, Callable[[], PlaceSource]] = {
     OvertureSource.name: OvertureSource,
 }
 """The discovery sources by name."""
+
+
+async def run_refresh(
+    pool: asyncpg.Pool, source: PlaceSource, country: str, release: str
+) -> SourceRefresh:
+    """Refresh the places of *country* from *release* of *source*; store a failure.
+
+    Raises:
+        RefreshError: The refresh failed.  The failure is stored on a fresh
+            connection, since the refresh may have failed because its own
+            connection died; a failure to store it is logged.
+    """
+    country = country.upper()
+    try:
+        async with pool.acquire() as conn:
+            return await source.refresh(conn, country, release)
+    except Exception as exc:
+        logger.exception("The %s refresh of %s failed", source.name, country)
+        error = str(exc) or type(exc).__name__
+        try:
+            async with pool.acquire() as conn:
+                await store_failure(conn, source.name, country, release, error)
+        except Exception:
+            logger.exception(
+                "The failed %s refresh of %s could not be stored", source.name, country
+            )
+        raise RefreshError(error) from exc
+
+
+async def refresh_country(pool: asyncpg.Pool, country: str) -> CountryRefresh:
+    """Refresh *country* by each configured source whose latest release it does not have.
+
+    The sources of ``AGENCY_AUDIT_DISCOVERY_SOURCES`` run in its order; a source
+    whose release stored for the country (``place_refreshes``) is its latest is
+    left out, as is one whose stored release is newer (release names sort by
+    date).  Unlike the tick (:func:`due_refresh`), a refresh that failed is
+    tried again at once.  A source that fails does not stop the others.
+    """
+    country = country.upper()
+    result = CountryRefresh(country)
+    for source in configured_sources():
+        try:
+            release = await source.latest_release()
+        except Exception as exc:
+            logger.exception("The latest release of %s could not be read", source.name)
+            result.errors.append(f"latest {source.name} release unknown: {exc}")
+            continue
+        stored = await pool.fetchval(
+            "SELECT release FROM place_refreshes WHERE source = $1 AND country = $2",
+            source.name,
+            country,
+        )
+        if stored is not None and stored >= release:
+            logger.info("%s has the latest %s release, %s", country, source.name, release)
+            result.current.append(source.name)
+            continue
+        logger.info("Refreshing the %s places of %s from release %s", source.name, country, release)
+        try:
+            result.refreshed.append(await run_refresh(pool, source, country, release))
+        except RefreshError as exc:
+            result.errors.append(f"{source.name} refresh of {country} from {release} failed: {exc}")
+    return result
 
 
 def configured_sources() -> list[PlaceSource]:

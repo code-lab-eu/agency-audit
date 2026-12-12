@@ -86,15 +86,6 @@ class TestSettingsValidation:
         s = Settings()
         s.ensure_ready_for("db")
 
-    def test_ensure_ready_discovery_fails_without_key(self):
-        s = Settings(google_maps_api_key="")
-        with pytest.raises(RuntimeError, match="Google Maps API key"):
-            s.ensure_ready_for("discovery")
-
-    def test_ensure_ready_discovery_passes_with_key(self):
-        s = Settings(google_maps_api_key="some-key")
-        s.ensure_ready_for("discovery")
-
     def test_ensure_ready_audit_fails_bad_timeout(self):
         s = Settings(audit_timeout=0)
         with pytest.raises(RuntimeError, match="audit_timeout"):
@@ -108,10 +99,6 @@ class TestSettingsValidation:
     def test_ensure_ready_audit_passes(self):
         s = Settings(audit_timeout=30, audit_concurrency=5)
         s.ensure_ready_for("audit")
-
-    def test_ensure_ready_all_passes(self):
-        s = Settings(google_maps_api_key="key", audit_timeout=30, audit_concurrency=5)
-        s.ensure_ready_for("all")
 
 
 @pytest.mark.usefixtures("cd_tmp_path")
@@ -142,12 +129,6 @@ class TestSettingsDefaults:
         s = Settings()
         assert s.city_min_population == 25000
         assert s.overture_release == ""
-
-    def test_places_api_defaults(self):
-        s = Settings()
-        assert s.places_api_timeout == 30
-        assert s.places_max_results == 60
-        assert s.places_rate_limit_qps == 5.0
 
     def test_audit_timeout_defaults(self):
         s = Settings()
@@ -180,8 +161,13 @@ class TestSettingsDefaults:
     def test_user_agent_default(self):
         assert Settings().user_agent == "AgencyAuditBot/1.0"
 
-    def test_google_maps_api_key_default(self):
-        assert Settings().google_maps_api_key == ""
+    def test_no_google_maps_settings(self, monkeypatch):
+        """Google Maps discovery is gone: its API key and ``places_*`` settings are ignored."""
+        monkeypatch.setenv("AGENCY_AUDIT_GOOGLE_MAPS_API_KEY", "some-key")
+        names = set(Settings.model_fields)
+        assert "google_maps_api_key" not in names
+        assert not {name for name in names if name.startswith("places_")}
+        assert not hasattr(Settings(), "google_maps_api_key")
 
     def test_pg_pool_min_size_warns_on_invalid(self, caplog):
         """Settings with pg_pool_min_size < 1 should log a warning."""
@@ -208,7 +194,7 @@ class TestSettingsEnvFile:
             "AGENCY_AUDIT_PG_HOST",
             "AGENCY_AUDIT_PG_PORT",
             "AGENCY_AUDIT_LOG_LEVEL",
-            "AGENCY_AUDIT_PLACES_MAX_RESULTS",
+            "AGENCY_AUDIT_DAILY_AUDIT_LIMIT",
         ):
             monkeypatch.delenv(var, raising=False)
         env_file = tmp_path / ".env"
@@ -216,14 +202,14 @@ class TestSettingsEnvFile:
             "AGENCY_AUDIT_PG_HOST=envfilehost\n"
             "AGENCY_AUDIT_PG_PORT=9999\n"
             "AGENCY_AUDIT_LOG_LEVEL=DEBUG\n"
-            "AGENCY_AUDIT_PLACES_MAX_RESULTS=42\n"
+            "AGENCY_AUDIT_DAILY_AUDIT_LIMIT=42\n"
         )
         monkeypatch.chdir(tmp_path)
         s = Settings(_env_file=env_file)
         assert s.pg_host == "envfilehost"
         assert s.pg_port == 9999
         assert s.log_level == "DEBUG"
-        assert s.places_max_results == 42
+        assert s.daily_audit_limit == 42
 
     def test_env_file_partial_overrides(self, tmp_path, monkeypatch):
         """A .env file with partial settings keeps defaults for unset fields."""
@@ -241,12 +227,12 @@ class TestSettingsEnvFile:
 
     def test_env_file_with_empty_values(self, tmp_path, monkeypatch):
         """Empty values in .env file should be treated as empty strings."""
-        monkeypatch.delenv("AGENCY_AUDIT_GOOGLE_MAPS_API_KEY", raising=False)
+        monkeypatch.delenv("AGENCY_AUDIT_PHORGE_API_TOKEN", raising=False)
         env_file = tmp_path / ".env"
-        env_file.write_text("AGENCY_AUDIT_GOOGLE_MAPS_API_KEY=\n")
+        env_file.write_text("AGENCY_AUDIT_PHORGE_API_TOKEN=\n")
         monkeypatch.chdir(tmp_path)
         s = Settings(_env_file=env_file)
-        assert s.google_maps_api_key == ""
+        assert s.phorge_api_token == ""
 
 
 class TestSettingsEnvOverride:
@@ -301,7 +287,7 @@ class TestSettingsEnvOverride:
 
     def test_float_env_var_parsing(self, monkeypatch):
         """Float fields should be parsed from string env var values."""
-        monkeypatch.setenv("AGENCY_AUDIT_PLACES_RATE_LIMIT_QPS", "3.5")
+        monkeypatch.setenv("AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO", "0.25")
         s = Settings()
-        assert s.places_rate_limit_qps == 3.5
-        assert isinstance(s.places_rate_limit_qps, float)
+        assert s.refresh_min_found_ratio == 0.25
+        assert isinstance(s.refresh_min_found_ratio, float)

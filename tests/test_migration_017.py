@@ -68,7 +68,6 @@ async def test_places_lose_retired_at_and_take_the_country_of_their_city(
     db_at_016: asyncpg.Connection,
 ) -> None:
     conn = db_at_016
-    # insert_city writes the discovery_status column, which 017 keeps.
     madrid = await insert_city(conn, "madrid", 3000000, country="ES")
     active = await _insert_place(conn, "g-active", madrid)
     no_city = await _insert_place(conn, "g-no-city", None)

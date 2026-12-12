@@ -1,10 +1,10 @@
-"""Row claims: give each pending website or city to exactly one worker.
+"""Row claims: give each pending website to exactly one worker.
 
 The orchestrator, the MCP server and the dashboard share the database, so a
 worker claims the rows it works on: one statement moves a website to
-``auditing`` or a city to ``in_progress`` and records the claim time. The
-selection uses ``FOR UPDATE SKIP LOCKED``, so concurrent claims never return
-the same row and never wait for each other.
+``auditing`` and records the claim time. The selection uses ``FOR UPDATE SKIP
+LOCKED``, so concurrent claims never return the same row and never wait for
+each other.
 
 A worker that is killed leaves its claims behind; ``release_stale_claims``
 returns claims older than ``AGENCY_AUDIT_CLAIM_TIMEOUT_MINUTES`` to ``pending``.
@@ -74,46 +74,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     return claimed
 
 
-async def claim_next_city(country: str | None = None) -> asyncpg.Record | None:
-    """Claim the largest pending city for discovery.
-
-    Only a city with at least ``AGENCY_AUDIT_CITY_MIN_POPULATION`` people is
-    claimed: the import takes every locality of a country, and Google
-    discovery keeps to the large cities, one Places search each.
-
-    Args:
-        country: ISO code; when omitted, the largest pending city of any
-            country is claimed.
-
-    Returns:
-        The claimed row (id, country, label, slug, population and the
-        ``bbox_*`` columns of its area), now ``in_progress``; ``None`` when no
-        pending city at or above the threshold is left.
-    """
-    pool = await get_pool()
-    return await pool.fetchrow(
-        """
-        UPDATE cities
-        SET discovery_status = 'in_progress', discovery_claimed_at = now()
-        WHERE id = (
-            SELECT c.id
-            FROM cities c
-            WHERE c.discovery_status = 'pending'
-              AND c.population >= $2
-              AND ($1::text IS NULL OR c.country = $1)
-            ORDER BY c.population DESC, c.id
-            LIMIT 1
-            FOR UPDATE OF c SKIP LOCKED
-        )
-        RETURNING id, country, label, slug, population,
-                  bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax
-        """,
-        country.upper() if country else None,
-        settings.city_min_population,
-    )
-
-
-async def release_stale_claims(timeout_minutes: int | None = None) -> dict[str, int]:
+async def release_stale_claims(timeout_minutes: int | None = None) -> int:
     """Return claims older than the timeout to ``pending``.
 
     Args:
@@ -121,37 +82,22 @@ async def release_stale_claims(timeout_minutes: int | None = None) -> dict[str, 
             ``AGENCY_AUDIT_CLAIM_TIMEOUT_MINUTES``.
 
     Returns:
-        ``{"websites": n, "cities": m}``: the number of claims released.
+        The number of website claims released.
     """
     if timeout_minutes is None:
         timeout_minutes = settings.claim_timeout_minutes
 
     pool = await get_pool()
-    async with pool.acquire() as conn:
-        websites = await conn.execute(
-            """
-            UPDATE websites SET audit_status = 'pending'
-            WHERE audit_status = 'auditing'
-              AND audit_claimed_at < now() - make_interval(mins => $1)
-            """,
-            timeout_minutes,
-        )
-        cities = await conn.execute(
-            """
-            UPDATE cities SET discovery_status = 'pending'
-            WHERE discovery_status = 'in_progress'
-              AND discovery_claimed_at < now() - make_interval(mins => $1)
-            """,
-            timeout_minutes,
-        )
-
-    released = {"websites": _row_count(websites), "cities": _row_count(cities)}
-    logger.info(
-        "Released %d website and %d city claims older than %d minutes",
-        released["websites"],
-        released["cities"],
+    status = await pool.execute(
+        """
+        UPDATE websites SET audit_status = 'pending'
+        WHERE audit_status = 'auditing'
+          AND audit_claimed_at < now() - make_interval(mins => $1)
+        """,
         timeout_minutes,
     )
+    released = _row_count(status)
+    logger.info("Released %d website claims older than %d minutes", released, timeout_minutes)
     return released
 
 

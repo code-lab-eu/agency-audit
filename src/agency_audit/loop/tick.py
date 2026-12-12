@@ -33,10 +33,11 @@ from agency_audit.loop.orchestrator import audit_and_store_website
 from agency_audit.loop.tracking import log_tick_run
 from agency_audit.sources import (
     PlaceSource,
+    RefreshError,
     SourceRefresh,
     configured_sources,
     due_refresh,
-    store_failure,
+    run_refresh,
 )
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,6 @@ class TickResult:
     """
 
     released_websites: int = 0
-    released_cities: int = 0
     audited: int = 0
     failed: int = 0
     source: str | None = None
@@ -95,9 +95,7 @@ async def run_tick(audit_limit: int | None = None) -> TickResult:
         audit_limit = settings.daily_audit_limit
     result = TickResult()
 
-    released = await release_stale_claims()
-    result.released_websites = released["websites"]
-    result.released_cities = released["cities"]
+    result.released_websites = await release_stale_claims()
 
     countries = await _active_countries()
     await _refresh_one_country(countries, result)
@@ -131,27 +129,19 @@ async def _refresh_one_country(countries: list[str], result: TickResult) -> None
     pool = await get_pool()
     async with pool.acquire() as conn:
         due = await due_refresh(conn, releases, countries)
-        if due is None:
-            result.refresh_error = "; ".join(errors) or None
-            return
-        name, country = due
-        release = releases[name]
-        result.source, result.country, result.release = name, country, release
-        logger.info("Refreshing the %s places of %s from release %s", name, country, release)
-        try:
-            result.refresh = await by_name[name].refresh(conn, country, release)
-            return
-        except Exception as exc:
-            logger.exception("The %s refresh of %s failed", name, country)
-            error = str(exc) or type(exc).__name__
-    result.refresh_error = error
-    # The refresh may have failed because its connection died: store the
-    # failure on a fresh one, and let the audits run even if that fails too.
+    if due is None:
+        result.refresh_error = "; ".join(errors) or None
+        return
+    name, country = due
+    release = releases[name]
+    result.source, result.country, result.release = name, country, release
+    logger.info("Refreshing the %s places of %s from release %s", name, country, release)
     try:
-        async with pool.acquire() as conn:
-            await store_failure(conn, name, country, release, error)
-    except Exception:
-        logger.exception("The failed %s refresh of %s could not be stored", name, country)
+        result.refresh = await run_refresh(pool, by_name[name], country, release)
+    except RefreshError as exc:
+        # run_refresh stores the failure, or logs that it could not; the audits
+        # run all the same.
+        result.refresh_error = str(exc)
 
 
 async def _active_countries() -> list[str]:

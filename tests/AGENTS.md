@@ -20,7 +20,10 @@ Rules for writing and running the tests in this directory.
   which runs the test from an empty temporary directory, as the test suite of
   pydantic-settings does. The module-level `settings` has already read `.env`
   at import, so a test whose outcome depends on one of its values, such as
-  `google_maps_api_key`, sets that value with `monkeypatch.setattr(settings, ...)`
+  `phorge_api_token`, sets that value with `monkeypatch.setattr(settings, ...)`.
+  A CLI test does not pass `--log-level`: the app callback writes it into the
+  module-level `settings`, and the tests after it then log at that level
+  (`caplog` sees nothing); it sets `settings.log_level` with `monkeypatch`
 - **Overture in tests:** a test never reads S3. A test that runs the tick sets
   `settings.discovery_sources`, to `[]` or to a source on a local release
   (`tests/overture_helpers.py`): with the default, the tick reads the STAC

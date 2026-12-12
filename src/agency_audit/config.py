@@ -1,7 +1,7 @@
 """Application configuration via pydantic-settings.
 
 All configurable values live here with sensible defaults.
-Secrets (API keys, passwords) default to empty strings -- production
+Secrets (API tokens, passwords) default to empty strings -- production
 deployments MUST set them via environment variables or .env file.
 
 A .env file in the working directory is loaded automatically by pydantic-settings.
@@ -47,8 +47,7 @@ class Settings(BaseSettings):
 
     # -- Cities (Overture Maps divisions) -------------------------------------
     # Every locality of a country is imported; the cities of at least this
-    # population come first in the audit order, make the dashboard city list
-    # and are the only ones Google discovery claims.
+    # population come first in the audit order and make the dashboard city list.
     city_min_population: int = 25000
     # Overture release read by `agency-audit import-cities`, e.g. "2026-11-18.0";
     # empty for the latest release of the STAC catalog.
@@ -62,20 +61,15 @@ class Settings(BaseSettings):
     duckdb_threads: int = 4
 
     # -- Discovery sources ----------------------------------------------------
-    # The sources whose places `agency-audit tick` refreshes, per country, in
-    # this order (agency_audit.sources.SOURCES); a JSON list in the environment,
-    # e.g. AGENCY_AUDIT_DISCOVERY_SOURCES='["overture"]'.
+    # The sources whose places `agency-audit tick`, `discover`, `run` and
+    # `run-all` refresh, per country, in this order
+    # (agency_audit.sources.SOURCES); a JSON list in the environment, e.g.
+    # AGENCY_AUDIT_DISCOVERY_SOURCES='["overture"]'.
     discovery_sources: list[str] = ["overture", "osm"]
     # A refresh that finds fewer places than this share of those the source has
     # in the country fails and changes nothing: it would delete the rest, with
     # their websites and audits. 0 turns the check off, for a drop that is real.
     refresh_min_found_ratio: float = 0.5
-
-    # -- Google Maps Places API -----------------------------------------------
-    google_maps_api_key: str = ""
-    places_api_timeout: int = 30
-    places_max_results: int = 60
-    places_rate_limit_qps: float = 5.0
 
     # -- Audit HTTP defaults --------------------------------------------------
     user_agent: str = "AgencyAuditBot/1.0"
@@ -87,8 +81,8 @@ class Settings(BaseSettings):
     audit_concurrency: int = 5
 
     # -- Row claims -----------------------------------------------------------
-    # Age after which a website being audited or a city being discovered is
-    # taken to belong to a killed worker and returns to 'pending'.
+    # Age after which a website being audited is taken to belong to a killed
+    # worker and returns to 'pending'.
     claim_timeout_minutes: int = 120
 
     # -- Daily tick -----------------------------------------------------------
@@ -120,14 +114,6 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: str = "json"  # "json" or "console"
 
-    # ── Places tiling / discovery knobs ──────────────────────
-    # How many layers of recursive quadtree subdivision before giving up
-    places_tile_max_depth: int = 3
-    # Result count at which a tile is "saturated" and is subdivided further
-    places_tile_saturation_threshold: int = 60
-    # Hard cap on Places API calls per city during tiled discovery
-    places_max_calls_per_city: int = 200
-
     @property
     def dsn(self) -> str:
         """Asyncpg connection DSN with URL-encoded credentials."""
@@ -148,11 +134,6 @@ class Settings(BaseSettings):
         Call ``settings.ensure_ready_for(...)`` at the appropriate entry
         point to fail fast when a required capability is missing.
         """
-        if not self.google_maps_api_key:
-            logger.info(
-                "AGENCY_AUDIT_GOOGLE_MAPS_API_KEY is not set -- "
-                "discovery via Places API will not work"
-            )
         if not self.pg_password:
             logger.info(
                 "AGENCY_AUDIT_PG_PASSWORD is not set -- "
@@ -178,13 +159,11 @@ class Settings(BaseSettings):
 
         Capabilities:
             ``"db"``       -- PostgreSQL connectivity
-            ``"discovery"`` -- Google Maps Places API (raises if API key absent)
             ``"audit"``    -- Audit pipeline (checks timeouts are reasonable)
-            ``"all"``      -- Everything above
         """
         checks: list[tuple[Any, str, str]] = []
 
-        if capability in ("db", "all"):
+        if capability == "db":
             try:
                 from urllib.parse import urlparse
 
@@ -194,16 +173,7 @@ class Settings(BaseSettings):
             except Exception:
                 checks.append((self.dsn, f"DSN '{self.dsn}' is not parseable", "DSN"))
 
-        if capability in ("discovery", "all") and not self.google_maps_api_key:
-            checks.append(
-                (
-                    self.google_maps_api_key,
-                    "Google Maps API key is not set",
-                    "google_maps_api_key",
-                )
-            )
-
-        if capability in ("audit", "all"):
+        if capability == "audit":
             if self.audit_timeout < 1:
                 checks.append(
                     (

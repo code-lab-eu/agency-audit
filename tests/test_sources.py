@@ -12,16 +12,19 @@ from pathlib import Path
 import asyncpg
 import pytest
 
-from agency_audit import sources
+from agency_audit import cities, sources
 from agency_audit.config import settings
+from agency_audit.places import PlaceRefresh, RebuildResult
 from agency_audit.sources import (
     SOURCES,
     Bbox,
     OvertureSource,
+    SourceRefresh,
     configured_sources,
     country_bbox,
     due_refresh,
     fetch_overture_places,
+    refresh_country,
     store_failure,
     store_refresh,
 )
@@ -401,6 +404,106 @@ async def test_overture_refresh_of_a_country_without_cities_in_the_release_reads
         await OvertureSource(releases).refresh(db_conn, "pt", RELEASE)
 
     assert not await db_conn.fetchval("SELECT count(*) FROM place_refreshes")
+
+
+# --- the refresh of one country by every source ---------------------------------
+
+
+class _Source:
+    """A discovery source on *release* whose refresh finds no places.
+
+    With *error*, the refresh fails; with *release_error*, its latest release
+    cannot be read.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        release: str = RELEASE,
+        error: str | None = None,
+        release_error: str | None = None,
+    ) -> None:
+        self.name = name
+        self.release = release
+        self.error = error
+        self.release_error = release_error
+
+    async def latest_release(self) -> str:
+        if self.release_error is not None:
+            raise OSError(self.release_error)
+        return self.release
+
+    async def refresh(self, conn: asyncpg.Connection, country: str, release: str) -> SourceRefresh:
+        if self.error is not None:
+            raise ValueError(self.error)
+        await store_refresh(conn, self.name, country, release, 0)
+        return SourceRefresh(
+            self.name, country, release, 0, PlaceRefresh(0, 0, 0, RebuildResult(0, 0, 0, 0, 0))
+        )
+
+
+def _configure(monkeypatch: pytest.MonkeyPatch, *configured: _Source | OvertureSource) -> None:
+    monkeypatch.setattr(settings, "discovery_sources", [s.name for s in configured])
+    for source in configured:
+        monkeypatch.setitem(SOURCES, source.name, lambda source=source: source)
+
+
+async def test_refresh_country_refreshes_each_source_without_its_latest_release(
+    fresh_db: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agency_audit.db import get_pool
+
+    monkeypatch.setattr(cities, "latest_release", lambda: _release(RELEASE))
+    _configure(
+        monkeypatch,
+        OvertureSource(releases),
+        _Source("current"),
+        _Source("newer"),
+        _Source("unknown", release_error="catalog down"),
+    )
+    await store_refresh(fresh_db, "current", "BG", RELEASE, 0)
+    await store_refresh(fresh_db, "newer", "BG", NEXT, 0)
+    pool = await get_pool()
+
+    result = await refresh_country(pool, "bg")
+
+    assert result.country == "BG"
+    assert [r.source for r in result.refreshed] == ["overture"]
+    assert (result.found, result.websites_created) == (3, 3)
+    assert result.current == ["current", "newer"]
+    assert result.errors == ["latest unknown release unknown: catalog down"]
+    assert await _places(fresh_db) == ["gone", "kept", "linked"]
+
+    again = await refresh_country(pool, "BG")
+
+    assert (again.refreshed, again.found) == ([], 0)
+    assert again.current == ["overture", "current", "newer"]
+
+
+async def test_refresh_country_stores_a_failed_refresh_and_goes_on(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agency_audit.db import get_pool
+
+    _configure(monkeypatch, _Source("broken", error="no places"), _Source("fine"))
+    pool = await get_pool()
+
+    result = await refresh_country(pool, "BG")
+
+    assert [r.source for r in result.refreshed] == ["fine"]
+    assert result.errors == [f"broken refresh of BG from {RELEASE} failed: no places"]
+    failure = await fresh_db.fetchrow(
+        "SELECT source, country, release, error FROM place_refresh_failures"
+    )
+    assert tuple(failure) == ("broken", "BG", RELEASE, "no places")
+    # Unlike the tick, a failed refresh is tried again at once.
+    retried = await refresh_country(pool, "BG")
+    assert retried.errors == result.errors
+    assert retried.current == ["fine"]
+
+
+async def _release(name: str) -> str:
+    return name
 
 
 # --- the registry -----------------------------------------------------------------

@@ -7,6 +7,7 @@ from pathlib import Path
 import asyncpg
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from agency_audit.config import settings
@@ -233,9 +234,6 @@ def serve(
 
         asyncio.run(_close_pool())
         console.print("[dim]Database pool closed[/]")
-
-
-# --- discover ----------------------------------------------------------------
 
 
 # --- audit -------------------------------------------------------------------
@@ -497,72 +495,64 @@ def stats():
 
 @app.command("discover")
 def discover(
-    country: str | None = typer.Option(
-        None,
-        "--country",
-        "-c",
-        help="ISO country code (e.g., 'BG'). Default: all pending",
-    ),
     countries: str | None = typer.Option(
         None,
         "--countries",
-        help="Comma-separated ISO codes (e.g., 'BG,GB,DE'). Overrides --country.",
-    ),
-    max_cities: int = typer.Option(
-        3,
-        "--max-cities",
-        "-n",
-        help="Max cities to process per country",
+        "-c",
+        help="Comma-separated ISO codes (e.g. ES,BG). Default: the active countries.",
     ),
 ):
-    """Discover real estate agencies via the Google Maps Places API.
+    """Refresh the places of each country by the discovery sources.
 
-    Reads AGENCY_AUDIT_GOOGLE_MAPS_API_KEY from the environment (or .env).
-    An API key is required; discovery exits with an error if none is set.
-
-    Each city's discovery_status is updated to 'done' when finished.
-    Agencies are stored as places with their websites; the cities of a
-    website are those of its places. All operations are logged in discovery_log.
+    Each source of AGENCY_AUDIT_DISCOVERY_SOURCES refreshes the country from its
+    latest release, unless the country already has that release; the places it
+    does not find any more are deleted and the websites rebuilt. A failed
+    refresh changes nothing and is stored, as in the daily run; the command then
+    exits 1.
     """
+    from agency_audit.sources import refresh_country
 
-    # Fail fast if no API key is configured
-    settings.ensure_ready_for("discovery")
-
-    async def _run():
-        from agency_audit.discovery import run_discovery
-
-        # --countries takes precedence over --country
-        if countries:
-            country_list = countries.split(",")
-        elif country:
-            country_list = [country.upper()]
-        else:
-            country_list = None
+    async def _run() -> bool:
+        pool = await get_pool()
         try:
-            summary = await run_discovery(countries=country_list, max_cities=max_cities)
-        except RuntimeError as e:
-            console.print(f"[red]{e}[/]")
-            raise typer.Exit(1) from None
+            if countries:
+                codes = [code.strip().upper() for code in countries.split(",") if code.strip()]
+            else:
+                rows = await pool.fetch(
+                    "SELECT iso FROM countries WHERE active ORDER BY discovery_rank"
+                )
+                codes = [row["iso"] for row in rows]
 
-        table = Table(title="Discovery Pipeline Results")
-        table.add_column("Country", style="cyan")
-        table.add_column("Cities", justify="right", style="green")
-        table.add_column("Agencies", justify="right", style="yellow")
-        for code, data in summary.get("results", {}).items():
-            table.add_row(code, str(data.get("cities", 0)), str(data.get("agencies", 0)))
-        if summary.get("results"):
-            total_cities = summary.get("cities_processed", 0)
-            total_agencies = summary.get("agencies_found", 0)
-            table.add_row(
-                "[bold]Total[/]",
-                f"[bold]{total_cities}[/]",
-                f"[bold]{total_agencies}[/]",
-            )
-        else:
-            console.print("[yellow]No pending cities found for the specified countries.[/]")
-        console.print(table)
+            table = Table(title="Discovery: refresh of the places")
+            table.add_column("Country", style="cyan")
+            table.add_column("Refreshed", style="green")
+            table.add_column("Places", justify="right")
+            table.add_column("New websites", justify="right")
+            table.add_column("Up to date")
+            table.add_column("Failed", style="red")
+            failed = False
+            for code in codes:
+                console.print(f"[cyan]Refreshing the places of {code}...[/]")
+                result = await refresh_country(pool, code)
+                table.add_row(
+                    code,
+                    ", ".join(refresh.source for refresh in result.refreshed) or "-",
+                    str(result.found),
+                    str(result.websites_created),
+                    ", ".join(result.current) or "-",
+                    str(len(result.errors)) if result.errors else "-",
+                )
+                for error in result.errors:
+                    # An error message may hold brackets: no Rich markup in it.
+                    console.print(f"{code}: {error}", style="red", markup=False)
+                failed = failed or bool(result.errors)
+            console.print(table)
+            return failed
+        finally:
+            await close_pool()
 
-    asyncio.run(_run())
+    if asyncio.run(_run()):
+        raise typer.Exit(1)
 
 
 # --- run (full loop) ---------------------------------------------------------
@@ -572,9 +562,6 @@ def discover(
 def run_cmd(
     country: str = typer.Option(
         ..., "--country", "-c", help="ISO country code (e.g., 'BG'). Required."
-    ),
-    max_cities: int | None = typer.Option(
-        None, "--max-cities", "-n", help="Max cities to discover (default: all pending)"
     ),
     concurrency: int = typer.Option(3, "--concurrency", help="Max concurrent audits"),
     reaudit: int = typer.Option(
@@ -588,19 +575,21 @@ def run_cmd(
     skip_qc: bool = typer.Option(False, "--skip-qc", help="Skip QC checks"),
     skip_reaudit: bool = typer.Option(False, "--skip-reaudit", help="Skip re-audit scheduling"),
 ):
-    """Execute full operational loop for one country: discover → audit → QC → re-audit."""
-    # Fail fast if critical configuration is missing
-    if skip_discovery:
-        settings.ensure_ready_for("db")
-    else:
-        settings.ensure_ready_for("all")
+    """Execute full operational loop for one country: discover → audit → QC → re-audit.
+
+    Discovery refreshes the places of the country by each source whose latest
+    release it does not have yet, as `agency-audit discover` does.
+    """
+    # Fail fast if the configuration of a phase that runs is missing
+    settings.ensure_ready_for("db")
+    if not skip_audit:
+        settings.ensure_ready_for("audit")
 
     from agency_audit.loop.orchestrator import run_country
 
     async def _run():
         result = await run_country(
             country_iso=country.upper(),
-            max_cities=max_cities,
             audit_concurrency=concurrency,
             reaudit_interval_days=reaudit,
             reaudit_limit=reaudit_limit,
@@ -620,12 +609,15 @@ def run_cmd(
             if not phase:
                 continue
             if "error" in phase:
-                table.add_row(phase_name.capitalize(), f"[red]ERROR: {phase['error']}[/]")
+                table.add_row(
+                    phase_name.capitalize(), f"[red]ERROR: {escape(str(phase['error']))}[/]"
+                )
             elif phase_name == "discovery":
                 table.add_row(
                     "Discovery",
-                    f"{phase.get('cities_processed', 0)} cities, "
-                    f"{phase.get('agencies_found', 0)} agencies "
+                    f"{phase.get('sources_refreshed', 0)} sources refreshed, "
+                    f"{phase.get('places_found', 0)} places, "
+                    f"{phase.get('websites_created', 0)} new websites "
                     f"({phase.get('duration_seconds', 0)}s)",
                 )
             elif phase_name == "audit":
@@ -658,8 +650,9 @@ def run_cmd(
         errors = result.get("errors", [])
         if errors:
             table.add_row("[red]Errors[/]", f"[red]{len(errors)}[/]")
+            # An error message may hold brackets: no Rich markup in it.
             for err in errors:
-                console.print(f"  [red]  {err}[/]")
+                console.print(f"    {err}", style="red", markup=False)
 
         console.print(table)
 
@@ -668,9 +661,6 @@ def run_cmd(
 
 @app.command("run-all")
 def run_all_cmd(
-    max_cities: int | None = typer.Option(
-        None, "--max-cities", "-n", help="Max cities per country (default: all pending)"
-    ),
     concurrency: int = typer.Option(3, "--concurrency", help="Max concurrent audits per country"),
     reaudit: int = typer.Option(
         30, "--reaudit-days", help="Days until re-audit triggers (default: 30)"
@@ -689,7 +679,6 @@ def run_all_cmd(
 
     async def _run():
         result = await run_all_countries(
-            max_cities_per_country=max_cities,
             audit_concurrency=concurrency,
             reaudit_interval_days=reaudit,
             reaudit_limit=reaudit_limit,
@@ -702,8 +691,8 @@ def run_all_cmd(
         table.add_column("Metric", style="cyan")
         table.add_column("Count", justify="right", style="green")
         table.add_row("Countries processed", str(totals["countries_processed"]))
-        table.add_row("Cities discovered", str(totals["cities_processed"]))
-        table.add_row("Agencies found", str(totals["agencies_found"]))
+        table.add_row("Sources refreshed", str(totals["sources_refreshed"]))
+        table.add_row("Places found", str(totals["places_found"]))
         table.add_row("Websites audited", str(totals["websites_audited"]))
         table.add_row("Audits succeeded", str(totals["audits_succeeded"]))
         table.add_row("Audits failed", str(totals["audits_failed"]))
@@ -723,13 +712,13 @@ def run_all_cmd(
             detail.add_column("Status", style="green")
             for iso, res in sorted(result["results"].items()):
                 if "error" in res:
-                    detail.add_row(iso, f"[red]{res['error']}[/]")
+                    detail.add_row(iso, f"[red]{escape(str(res['error']))}[/]")
                 else:
                     disc = res["phases"].get("discovery", {})
                     audit = res["phases"].get("audit", {})
                     detail.add_row(
                         iso,
-                        f"{disc.get('cities_processed', 0)}c/{disc.get('agencies_found', 0)}a "
+                        f"{disc.get('sources_refreshed', 0)}s/{disc.get('places_found', 0)}p "
                         f"| {audit.get('succeeded', 0)}✓/{audit.get('failed', 0)}✗ "
                         f"| {res['duration_seconds']}s",
                     )
@@ -897,8 +886,6 @@ def progress_cmd():
         table.add_column("Count", justify="right", style="green")
         table.add_row("Countries", str(overview["countries"]))
         table.add_row("Cities total", str(overview["cities_total"]))
-        table.add_row("Cities done", str(overview["cities_done"]))
-        table.add_row("Cities pending", str(overview["cities_pending"]))
         table.add_row("Websites total", str(overview["websites_total"]))
         table.add_row("Websites audited", str(overview["websites_audited"]))
         table.add_row("Websites pending", str(overview["websites_pending"]))
@@ -915,7 +902,6 @@ def progress_cmd():
             ct = Table(title="Top Countries")
             ct.add_column("Country", style="cyan")
             ct.add_column("Cities", justify="right")
-            ct.add_column("Done", justify="right", style="green")
             ct.add_column("Websites", justify="right")
             ct.add_column("Audited", justify="right", style="green")
             ct.add_column("Avg Score", justify="right")
@@ -923,7 +909,6 @@ def progress_cmd():
                 ct.add_row(
                     c["label"],
                     str(c["total_cities"]),
-                    str(c["cities_done"]),
                     str(c["total_websites"]),
                     str(c["websites_audited"]),
                     str(c["avg_score"]),

@@ -27,8 +27,8 @@ The point-in-polygon test runs in DuckDB ``spatial``, the engine the Overture
 data is read with: PostgreSQL stores the polygons as WKB and needs no PostGIS.
 
 Every locality is imported, whatever its population; ``city_min_population``
-only selects the cities that come first in the audit order, that the dashboard
-lists and that Google discovery claims.
+only selects the cities that come first in the audit order and that the
+dashboard lists.
 """
 
 from __future__ import annotations
@@ -352,9 +352,9 @@ async def store_localities(
 ) -> StoredCities:
     """Make the cities of *country* the given localities.
 
-    A city keeps its id and discovery state when its division is still there;
-    the cities of divisions no longer there are deleted (AGENTS.md, "Data is
-    disposable"), and their places lose their city.  No locality at all is
+    A city keeps its id when its division is still there; the cities of
+    divisions no longer there are deleted (AGENTS.md, "Data is disposable"),
+    and their places lose their city.  No locality at all is
     taken for a failed read and changes nothing.
     """
     country = country.upper()

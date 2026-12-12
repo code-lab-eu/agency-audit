@@ -147,26 +147,6 @@ async def _test_brussels_city(fresh_db: asyncpg.Connection) -> int:
     )
 
 
-@pytest.fixture
-async def _test_city_in_progress(fresh_db: asyncpg.Connection, _test_brussels_city: int) -> int:
-    """Set the test Brussels city to 'in_progress'."""
-    await fresh_db.execute(
-        "UPDATE cities SET discovery_status = 'in_progress' WHERE id = $1",
-        _test_brussels_city,
-    )
-    return _test_brussels_city
-
-
-@pytest.fixture
-async def _test_city_done(fresh_db: asyncpg.Connection, _test_brussels_city: int) -> int:
-    """Set the test Brussels city to 'done'."""
-    await fresh_db.execute(
-        "UPDATE cities SET discovery_status = 'done' WHERE id = $1",
-        _test_brussels_city,
-    )
-    return _test_brussels_city
-
-
 # ──────────────────────────────────────────────────────────────────────
 # Template helpers (no database needed)
 # ──────────────────────────────────────────────────────────────────────
@@ -215,9 +195,9 @@ def test_status_badge_known() -> None:
     assert "bg-warning" in result
     assert "Skipped" in result
 
-    result = str(_status_badge("in_progress"))
+    result = str(_status_badge("auditing"))
     assert "bg-info" in result
-    assert "In Progress" in result
+    assert "Auditing" in result
 
     result = str(_status_badge("found"))
     assert "bg-primary" in result
@@ -316,7 +296,7 @@ def test_country_detail_route_found(client: TestClient) -> None:
     """Country detail page for a seeded country (BG)."""
     response = client.get("/country/BG")
     assert response.status_code == 200
-    assert 'hx-get="/htmx/country/BG/websites?page=1"' in response.text
+    assert "0 websites</caption>" in response.text
 
 
 def test_country_detail_route_not_found(client: TestClient) -> None:
@@ -361,7 +341,6 @@ def test_city_page_lists_only_its_websites(
     assert 'href="/country/BG"' in response.text
     assert f'href="/website/{_seed_bg_website}"' in response.text
     assert f'href="/website/{_seed_plovdiv_website}"' not in response.text
-    assert 'hx-get="/htmx/country/BG/sofia/websites?page=1"' in response.text
     assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in response.text
 
 
@@ -384,27 +363,13 @@ async def test_city_page_shows_website_of_several_cities_on_each(
         "/country/BG/no-such-city",
         "/country/XX/sofia",
         "/country/BG/test-brussels",
-        "/htmx/country/BG/no-such-city/websites",
-        "/htmx/country/BG/test-brussels/websites",
     ],
 )
-def test_city_page_and_partial_unknown_city_404(
+def test_city_page_unknown_city_404(
     client: TestClient, _test_brussels_city: int, path: str
 ) -> None:
     """An unknown country, an unknown slug or the slug of another country's city is 404."""
     assert client.get(path).status_code == 404
-
-
-def test_htmx_city_websites_lists_only_its_websites(
-    client: TestClient, _seed_bg_website: int, _seed_plovdiv_website: int
-) -> None:
-    """The city partial returns the city's Websites table with its own refresh URL."""
-    response = client.get("/htmx/country/BG/plovdiv/websites")
-    assert response.status_code == 200
-    assert 'id="websites-table"' in response.text
-    assert 'hx-get="/htmx/country/BG/plovdiv/websites?page=1"' in response.text
-    assert f'href="/website/{_seed_plovdiv_website}"' in response.text
-    assert f'href="/website/{_seed_bg_website}"' not in response.text
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -497,8 +462,8 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
     await refresh("other")
 
     with client:
-        country = client.get("/htmx/country/BG/websites").text
-        city = client.get("/htmx/country/BG/sofia/websites").text
+        country = client.get("/country/BG").text
+        city = client.get("/country/BG/sofia").text
         linked_page = client.get(f"/website/{linked}").text
         other_page = client.get(f"/website/{other}").text
 
@@ -527,8 +492,8 @@ async def test_country_websites_list_a_website_whose_place_has_no_city(
     )
 
     with client:
-        bg = client.get("/htmx/country/BG/websites").text
-        be = client.get("/htmx/country/BE/websites").text
+        bg = client.get("/country/BG").text
+        be = client.get("/country/BE").text
 
     assert f'href="/website/{website_id}"' in bg
     assert f'href="/website/{website_id}"' not in be
@@ -539,7 +504,7 @@ async def test_websites_table_shows_name_of_most_confident_place(
 ) -> None:
     await _add_places_to_bg_website(fresh_db)
 
-    html = client.get("/htmx/country/BG/websites").text
+    html = client.get("/country/BG").text
 
     assert ">Agencia Retiro</a>" in html
     assert "Example BG Agency" not in html
@@ -551,14 +516,14 @@ async def test_website_page_lists_cities_with_sources(
     """A city is listed once, with the sources of the active places of the website there."""
     await fresh_db.execute(
         "INSERT INTO places (source, source_id, url_key, city_id) "
-        "VALUES ('osm', 'node/7', 'test-bg.example.com', $1)",
+        "VALUES ('overture', 'ovt-7', 'test-bg.example.com', $1)",
         await _bg_city_id(fresh_db, "sofia"),
     )
 
     html = client.get(f"/website/{_seed_bg_website}").text
 
     assert html.count("<strong>Sofia</strong>") == 1
-    assert "<small>google, osm</small>" in html
+    assert "<small>osm, overture</small>" in html
 
 
 def test_website_detail_route_not_found(client: TestClient) -> None:
@@ -584,14 +549,33 @@ def test_website_detail_listings_price_location_yes(
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Route: /discovery
+# Discovery per city is gone
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_discovery_route(client: TestClient) -> None:
-    """Discovery queue page renders with seeded data."""
-    response = client.get("/discovery")
-    assert response.status_code == 200
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/discovery",
+        "/htmx/discovery/queue",
+        "/htmx/country/BG/websites",
+        "/htmx/country/BG/sofia/websites",
+    ],
+)
+def test_discovery_queue_and_websites_table_refresh_are_gone(client: TestClient, path: str) -> None:
+    """Discovery refreshes a whole country: no city is queued, claimed or watched."""
+    assert client.get(path).status_code == 404
+
+
+def test_sidebar_has_no_discovery_queue(client: TestClient) -> None:
+    assert 'href="/discovery"' not in client.get("/").text
+
+
+def test_city_row_has_no_discovery_status(client: TestClient) -> None:
+    """The Cities table of a country has no status column and no polling row."""
+    cities = client.get("/country/BG").text.split('id="cities-table"')[1].split("</table>")[0]
+    assert "<th>Status</th>" not in cities
+    assert "hx-get" not in cities
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -602,21 +586,6 @@ def test_discovery_route(client: TestClient) -> None:
 def test_htmx_stats(client: TestClient) -> None:
     response = client.get("/htmx/stats")
     assert response.status_code == 200
-
-
-def test_htmx_discovery_queue(client: TestClient) -> None:
-    response = client.get("/htmx/discovery/queue")
-    assert response.status_code == 200
-
-
-def test_htmx_rediscover_city_is_gone(client: TestClient, sofia_city_id: int) -> None:
-    """Discovery is a refresh per country; a city is not rediscovered."""
-    with client:
-        response = client.post(f"/htmx/discovery/rediscover/{sofia_city_id}")
-        queue = client.get("/htmx/discovery/queue").text
-
-    assert response.status_code in (404, 405)
-    assert "rediscover" not in queue
 
 
 def test_htmx_discover_city_is_gone(client: TestClient, _test_brussels_city: int) -> None:
@@ -631,56 +600,13 @@ def test_htmx_discover_city_is_gone(client: TestClient, _test_brussels_city: int
 
 
 # ──────────────────────────────────────────────────────────────────────
-# HTMX city row
+# Websites table of a country
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_htmx_city_row(client: TestClient, _test_brussels_city: int) -> None:
-    response = client.get(f"/htmx/country/BE/cities/{_test_brussels_city}/row")
+def test_country_websites_table(client: TestClient, _seed_bg_website: int) -> None:
+    response = client.get("/country/BG")
     assert response.status_code == 200
-    # City is pending -> no polling spinner.
-    assert "spinner-border" not in response.text
-    assert "<button" not in response.text
-    # Pending (not in_progress) triggers website table refresh.
-    assert response.headers.get("HX-Trigger") == "discoveryComplete"
-
-
-def test_htmx_city_row_done_triggers_refresh(client: TestClient, _test_city_done: int) -> None:
-    """When city is 'done', polling stops and HX-Trigger fires."""
-    response = client.get(f"/htmx/country/BE/cities/{_test_city_done}/row")
-    assert response.status_code == 200
-    assert "every 3s" not in response.text
-    assert response.headers.get("HX-Trigger") == "discoveryComplete"
-
-
-def test_htmx_city_row_in_progress_no_trigger(
-    client: TestClient, _test_city_in_progress: int
-) -> None:
-    """When city is 'in_progress', row polls but does NOT fire HX-Trigger.
-
-    The in_progress row re-renders with hx-trigger=\"every 3s\" so the
-    browser keeps polling.  It must NOT emit discoveryComplete because
-    discovery hasn't finished yet — firing it early would refresh the
-    websites table with stale data.
-    """
-    response = client.get(f"/htmx/country/BE/cities/{_test_city_in_progress}/row")
-    assert response.status_code == 200
-    assert "every 3s" in response.text
-    assert "spinner-border" in response.text
-    assert "HX-Trigger" not in response.headers
-
-
-# ──────────────────────────────────────────────────────────────────────
-# HTMX country websites
-# ──────────────────────────────────────────────────────────────────────
-
-
-def test_htmx_country_websites(client: TestClient, _seed_bg_website: int) -> None:
-    response = client.get("/htmx/country/BG/websites")
-    assert response.status_code == 200
-    assert 'id="websites-table"' in response.text
-    assert 'hx-get="/htmx/country/BG/websites?page=1"' in response.text
-    assert "discoveryComplete from:body" in response.text
     assert "Example BG Agency" in response.text
     assert "Actions</th>" in response.text
     assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in response.text
@@ -688,12 +614,12 @@ def test_htmx_country_websites(client: TestClient, _seed_bg_website: int) -> Non
     assert "onclick" not in response.text
 
 
-async def test_htmx_country_websites_lists_multi_city_website_once(
+async def test_country_websites_lists_multi_city_website_once(
     client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """A website linked to two cities of one country is one row, not one per city."""
     await link_city(fresh_db, _seed_bg_website, await _bg_city_id(fresh_db, "plovdiv"))
-    response = client.get("/htmx/country/BG/websites")
+    response = client.get("/country/BG")
     assert response.status_code == 200
     assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
 
@@ -717,7 +643,7 @@ async def _seed_120_sofia_websites(fresh_db: asyncpg.Connection) -> None:
             RETURNING id, url, url_key, label
         )
         INSERT INTO places (source, source_id, url, url_key, name, city_id)
-        SELECT 'google', 'test-' || new.id, new.url, new.url_key, new.label, ci.id
+        SELECT 'overture', 'test-' || new.id, new.url, new.url_key, new.label, ci.id
         FROM new, cities ci WHERE ci.country = 'BG' AND ci.slug = 'sofia'\
         """
     )
@@ -750,7 +676,6 @@ def test_websites_table_first_page(client: TestClient, _seed_120_sofia_websites:
     assert '<li class="page-item active" aria-current="page"><span class="page-link">1</span>' in (
         response.text
     )
-    assert 'hx-get="/htmx/country/BG/websites?page=1"' in response.text
 
 
 def test_websites_table_last_page(client: TestClient, _seed_120_sofia_websites: None) -> None:
@@ -763,18 +688,13 @@ def test_websites_table_last_page(client: TestClient, _seed_120_sofia_websites: 
         "/country/BG",
         "/country/BG?page=2",
     ]
-    assert 'hx-get="/htmx/country/BG/websites?page=3"' in response.text
 
 
-def test_websites_table_partial_keeps_page(
-    client: TestClient, _seed_120_sofia_websites: None
-) -> None:
-    """The HTMX partial serves the requested page, refreshes that page, and its pager links
-    to the page that shows the table, not to the partial."""
-    response = client.get("/htmx/country/BG/websites?page=2")
+def test_websites_table_middle_page(client: TestClient, _seed_120_sofia_websites: None) -> None:
+    """A middle page links to the pages before and after it."""
+    response = client.get("/country/BG?page=2")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(51, 101)]
-    assert 'hx-get="/htmx/country/BG/websites?page=2"' in response.text
     assert _pager_links(response.text) == [
         "/country/BG",
         "/country/BG",
@@ -784,15 +704,11 @@ def test_websites_table_partial_keeps_page(
 
 
 def test_city_websites_table_pages(client: TestClient, _seed_120_sofia_websites: None) -> None:
-    """The city page and its partial page the table with the city's own URLs."""
-    with client:
-        page = client.get("/country/BG/sofia?page=3")
-        partial = client.get("/htmx/country/BG/sofia/websites?page=3")
-    for response in (page, partial):
-        assert response.status_code == 200
-        assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(101, 121)]
-        assert 'hx-get="/htmx/country/BG/sofia/websites?page=3"' in response.text
-        assert _pager_links(response.text)[0] == "/country/BG/sofia?page=2"
+    """The city page pages the table with the city's own URLs."""
+    response = client.get("/country/BG/sofia?page=3")
+    assert response.status_code == 200
+    assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(101, 121)]
+    assert _pager_links(response.text)[0] == "/country/BG/sofia?page=2"
 
 
 @pytest.mark.parametrize(
@@ -801,9 +717,7 @@ def test_city_websites_table_pages(client: TestClient, _seed_120_sofia_websites:
         ("/country/BG?page=0", 1, 1),
         ("/country/BG?page=-4", 1, 1),
         ("/country/BG?page=4", 101, 3),
-        ("/htmx/country/BG/websites?page=0", 1, 1),
-        ("/htmx/country/BG/websites?page=99", 101, 3),
-        ("/htmx/country/BG/sofia/websites?page=99", 101, 3),
+        ("/country/BG/sofia?page=99", 101, 3),
     ],
 )
 def test_websites_table_page_out_of_range(
@@ -813,7 +727,7 @@ def test_websites_table_page_out_of_range(
     response = client.get(path)
     assert response.status_code == 200
     assert _agencies(response.text)[0] == f"Agency {first:03d}"
-    assert f'websites?page={page}"' in response.text
+    assert f'aria-current="page"><span class="page-link">{page}</span>' in response.text
 
 
 def test_websites_table_one_page_has_no_pager(client: TestClient, _seed_bg_website: int) -> None:
@@ -1023,7 +937,7 @@ async def _baseline(pool: asyncpg.Pool) -> dict[str, int]:
     async with pool.acquire() as conn:
         return {
             "active_countries": await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active"),
-            # Cities that discovery claims: at or above the threshold.
+            # Cities the dashboard lists: at or above the threshold.
             "total_cities": await conn.fetchval(
                 "SELECT COUNT(*) FROM cities WHERE population >= $1",
                 settings.city_min_population,
@@ -1031,12 +945,6 @@ async def _baseline(pool: asyncpg.Pool) -> dict[str, int]:
             "total_websites": await conn.fetchval("SELECT COUNT(*) FROM websites"),
             "audited_websites": await conn.fetchval(
                 "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
-            ),
-            # Pending cities that discovery claims: at or above the threshold.
-            "pending_cities": await conn.fetchval(
-                "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending'"
-                " AND population >= $1",
-                settings.city_min_population,
             ),
             "total_discovery_log": await conn.fetchval("SELECT COUNT(*) FROM discovery_log"),
         }
@@ -1199,7 +1107,7 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
     assert "cities" in result
     assert len(result["cities"]) == 1
     assert result["cities"][0]["label"] == "Sofia"
-    assert result["cities"][0]["sources"] == "google"
+    assert result["cities"][0]["sources"] == "osm"
     assert "discovery_logs" in result
 
 
@@ -1212,62 +1120,28 @@ async def test_website_detail_none(_app_pool: asyncpg.Pool) -> None:
 
 
 @pytest.mark.asyncio
-async def test_discovery_queue(_app_pool: asyncpg.Pool) -> None:
-    from agency_audit.web.app import _discovery_queue
-
-    base = await _baseline(_app_pool)
-    result = await _discovery_queue(_app_pool)
-    assert result["counts"]["total"] == base["total_cities"]
-    assert result["counts"]["pending"] == base["pending_cities"]
-    assert result["counts"]["done"] == 0
-    assert result["counts"]["in_progress"] == 0
-    assert result["counts"]["skipped"] == 0
-    # Pending queue should have all cities (LIMIT 50).
-    assert len(result["pending"]) == base["pending_cities"]
-
-
-@pytest.mark.asyncio
-async def test_pending_cities_below_threshold_are_not_discovery_work(
+async def test_city_counts_leave_out_cities_below_threshold(
     _app_pool: asyncpg.Pool,
 ) -> None:
-    """A city below the threshold, or without population, is never claimed.
-
-    It is neither in the discovery queue nor in a count of discovery progress: not
-    pending, not done and not in the total that progress divides by.
-    """
+    """A city below the threshold, or without population, is in no city count."""
     from agency_audit.loop.tracking import get_progress
-    from agency_audit.web.app import _country_list, _discovery_queue, _overview_stats
+    from agency_audit.web.app import _country_list, _overview_stats
 
     base = await _baseline(_app_pool)
     async with _app_pool.acquire() as conn:
         await insert_city(conn, "tiny-village", settings.city_min_population - 1)
         await insert_city(conn, "no-population", None)
-        await insert_city(
-            conn, "done-village", settings.city_min_population - 1, discovery_status="done"
-        )
-
-    queue = await _discovery_queue(_app_pool)
-    slugs = {c["slug"] for c in queue["pending"]}
-    assert not slugs & {"tiny-village", "no-population"}
-    assert queue["counts"]["pending"] == base["pending_cities"]
-    assert queue["counts"]["total"] == base["total_cities"]
 
     stats = await _overview_stats(_app_pool)
-    assert stats["cities_pending"] == base["pending_cities"]
     assert stats["cities_total"] == base["total_cities"]
-    assert stats["cities_done"] == 0
 
     bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
-    assert bg["cities_pending"] == base["pending_cities"]
     assert bg["city_count"] == base["total_cities"]
-    assert bg["cities_done"] == 0
 
     progress = await get_progress()
     assert progress["overview"]["cities_total"] == base["total_cities"]
-    assert progress["overview"]["cities_done"] == 0
     bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
     assert bg_progress["total_cities"] == base["total_cities"]
-    assert bg_progress["cities_done"] == 0
 
 
 @pytest.mark.asyncio
@@ -1302,7 +1176,7 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
         await conn.execute(
             """\
             INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-            VALUES ($1, $2, 'google_maps', 'test query sofia', 'found')\
+            VALUES ($1, $2, 'overture', 'test query sofia', 'found')\
             """,
             sofia_id,
             website_id,
@@ -1314,42 +1188,10 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
     entry = result[0]
     assert entry["search_query"] == "test query sofia"
     assert entry["website_label"] == "Test Activity"
-    assert entry["agent"] == "google_maps"
+    assert entry["agent"] == "overture"
     assert entry["status"] == "found"
     assert entry["city_label"] == "Sofia"
     assert entry["website_url"] == "https://test-activity.example.com"
-
-
-# ──────────────────────────────────────────────────────────────────────
-# HTMX: rendered row shows discovery error for failed cities
-# ──────────────────────────────────────────────────────────────────────
-
-
-def test_htmx_city_row_shows_discovery_error(
-    client: TestClient,
-    sofia_city_id: int,
-) -> None:
-    """When a city failed with a stored error, the row HTML shows the message."""
-    import asyncio
-
-    # Write the failed state directly so the web app's pool sees it.
-    async def _seed() -> None:
-        conn = await asyncpg.connect(dsn=settings.dsn)
-        try:
-            await conn.execute(
-                "UPDATE cities SET discovery_status = 'failed', "
-                "discovery_error = 'Places API not enabled' WHERE id = $1",
-                sofia_city_id,
-            )
-        finally:
-            await conn.close()
-
-    asyncio.run(_seed())
-
-    response = client.get(f"/htmx/country/BG/cities/{sofia_city_id}/row")
-    assert response.status_code == 200
-    assert "Places API not enabled" in response.text
-    assert "Failed" in response.text  # status badge
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1377,24 +1219,6 @@ def test_health_unhealthy() -> None:
     assert data["status"] == "unhealthy"
     assert data["db"] == "disconnected"
     assert "connection refused" in data["detail"]
-
-
-# ──────────────────────────────────────────────────────────────────────
-# Migration 004 verification (no database needed)
-# ──────────────────────────────────────────────────────────────────────
-
-
-def test_migration_004_allows_failed_status() -> None:
-    """The 'failed' status the failure path writes must be in the CHECK constraint."""
-    from pathlib import Path
-
-    import agency_audit.migrations as migrations_pkg
-
-    sql = (Path(migrations_pkg.__file__).parent / "004_add_failed_discovery_status.sql").read_text(
-        encoding="utf-8"
-    )
-    assert "'failed'" in sql
-    assert "cities_discovery_status_check" in sql
 
 
 # ──────────────────────────────────────────────────────────────────────
