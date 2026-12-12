@@ -47,6 +47,8 @@ class OvertureLocality:
     country: str = "ES"
     half: float = 0.05
     population: int | None = None
+    wikidata: str | None = None
+    division_class: str | None = "city"
 
 
 def write_localities_release(
@@ -67,7 +69,7 @@ def write_localities_release(
     try:
         con.execute(
             "CREATE TABLE locality (id VARCHAR, name VARCHAR, country VARCHAR,"
-            " population INTEGER, wkt VARCHAR)"
+            " population INTEGER, wikidata VARCHAR, class VARCHAR, wkt VARCHAR)"
         )
         rows = [
             (
@@ -75,6 +77,8 @@ def write_localities_release(
                 loc.name,
                 loc.country,
                 loc.population,
+                loc.wikidata,
+                loc.division_class,
                 f"POLYGON(({loc.lng - loc.half} {loc.lat - loc.half},"
                 f" {loc.lng + loc.half} {loc.lat - loc.half},"
                 f" {loc.lng + loc.half} {loc.lat + loc.half},"
@@ -83,7 +87,7 @@ def write_localities_release(
             )
             for loc in localities
         ]
-        con.executemany("INSERT INTO locality VALUES (?, ?, ?, ?, ?)", rows)
+        con.executemany("INSERT INTO locality VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
         con.execute(
             f"""
             COPY (SELECT 'area-' || id AS id, id AS division_id, {{'primary': name}} AS names,
@@ -96,7 +100,7 @@ def write_localities_release(
         con.execute(
             f"""
             COPY (SELECT id, {{'primary': name}} AS names, country, 'locality' AS subtype,
-                         population, NULL::VARCHAR AS wikidata, 'city' AS class,
+                         population, wikidata, class,
                          ST_GeomFromText('POINT(0 0)') AS geometry
                   FROM locality)
             TO '{divisions}/type=division/part-0.parquet'

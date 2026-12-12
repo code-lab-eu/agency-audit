@@ -80,27 +80,3 @@ def test_city_slugify():
     assert slugify("Велико Търново") == "велико-търново"
     assert slugify("Район Централен") == "район-централен"
     assert slugify("Straße") == "straße"
-
-
-def test_places_tiling_config_defaults() -> None:
-    """Places tiling knobs load with their documented defaults."""
-    from agency_audit.config import Settings
-
-    s = Settings()
-    assert s.places_tile_max_depth == 3
-    assert s.places_tile_saturation_threshold == 60
-    assert s.places_max_calls_per_city == 200
-
-
-def test_places_tiling_config_env_override(monkeypatch) -> None:
-    """Places tiling knobs honour AGENCY_AUDIT_* environment overrides."""
-    from agency_audit.config import Settings
-
-    monkeypatch.setenv("AGENCY_AUDIT_PLACES_TILE_MAX_DEPTH", "7")
-    monkeypatch.setenv("AGENCY_AUDIT_PLACES_TILE_SATURATION_THRESHOLD", "80")
-    monkeypatch.setenv("AGENCY_AUDIT_PLACES_MAX_CALLS_PER_CITY", "500")
-
-    s = Settings()
-    assert s.places_tile_max_depth == 7
-    assert s.places_tile_saturation_threshold == 80
-    assert s.places_max_calls_per_city == 500

@@ -621,8 +621,8 @@ class TestTracking:
 
         log_id = await log_discovery_run(
             country=TEST_COUNTRY,
-            cities_processed=5,
-            agencies_found=12,
+            sources_refreshed=2,
+            places_found=12,
             duration_seconds=3.5,
         )
 
@@ -634,8 +634,8 @@ class TestTracking:
         assert row is not None
         assert row["country"] == TEST_COUNTRY
         assert row["run_type"] == "discovery"
-        assert row["items_processed"] == 5
-        assert row["items_succeeded"] == 12
+        assert row["items_processed"] == 2
+        assert row["items_succeeded"] == 2
         assert float(row["duration_seconds"]) == 3.5
 
 
@@ -660,7 +660,7 @@ class TestOrchestrator:
 
         result = {
             "phases": {
-                "discovery": {"cities_processed": 5, "agencies_found": 12},
+                "discovery": {"sources_refreshed": 2, "places_found": 12},
                 "audit": {"succeeded": 10, "failed": 2},
                 "qc": {"findings": 3},
                 "reaudit": {"queued": 0},
@@ -668,7 +668,7 @@ class TestOrchestrator:
             "errors": [],
         }
         s = _format_summary(result)
-        assert "discovery:5c/12a" in s
+        assert "discovery:2s/12p" in s
         assert "audit:10✓/2✗" in s
         assert "qc:3" in s
         assert "reaudit:0q" in s
@@ -679,8 +679,8 @@ class TestOrchestrator:
 
         totals = {
             "countries_processed": 5,
-            "cities_processed": 20,
-            "agencies_found": 45,
+            "sources_refreshed": 20,
+            "places_found": 45,
             "audits_succeeded": 40,
             "audits_failed": 5,
             "qc_findings": 8,
@@ -688,8 +688,8 @@ class TestOrchestrator:
         }
         s = _format_totals(totals)
         assert "5 countries" in s
-        assert "20 cities" in s
-        assert "45 agencies" in s
+        assert "20 source refreshes" in s
+        assert "45 places" in s
         assert "40✓/5✗ audits" in s
         assert "8 qc" in s
         assert "12 reaudits" in s
@@ -725,6 +725,64 @@ class TestOrchestrator:
         assert (
             await fresh_db.fetchval("SELECT audit_status FROM websites WHERE id = $1", locked["id"])
             == "pending"
+        )
+
+    async def test_discovery_refreshes_the_places_of_the_country(
+        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Discovery is the refresh of the country by the sources, logged per run."""
+        from agency_audit import sources
+        from agency_audit.loop.orchestrator import run_country
+        from agency_audit.places import PlaceRefresh, RebuildResult
+        from agency_audit.sources import SourceRefresh, store_refresh
+
+        class _Source:
+            name = "fake"
+
+            async def latest_release(self) -> str:
+                return "2026-12-01.0"
+
+            async def refresh(
+                self, conn: asyncpg.Connection, country: str, release: str
+            ) -> SourceRefresh:
+                await store_refresh(conn, self.name, country, release, 4)
+                websites = RebuildResult(0, 0, 0, 0, 2)
+                return SourceRefresh(
+                    self.name, country, release, 4, PlaceRefresh(4, 0, 0, websites)
+                )
+
+        class _Broken(_Source):
+            name = "broken"
+
+            async def refresh(
+                self, conn: asyncpg.Connection, country: str, release: str
+            ) -> SourceRefresh:
+                raise ValueError("unreadable")
+
+        monkeypatch.setattr(settings, "discovery_sources", ["fake", "broken"])
+        monkeypatch.setitem(sources.SOURCES, "fake", _Source)
+        monkeypatch.setitem(sources.SOURCES, "broken", _Broken)
+
+        result = await run_country("bg", skip_audit=True, skip_qc=True, skip_reaudit=True)
+
+        discovery = result["phases"]["discovery"]
+        assert (discovery["sources_refreshed"], discovery["places_found"]) == (1, 4)
+        assert discovery["websites_created"] == 2
+        error = "broken refresh of BG from 2026-12-01.0 failed: unreadable"
+        assert result["errors"] == [f"discovery: {error}"]
+        row = await fresh_db.fetchrow(
+            "SELECT items_processed, items_succeeded, items_failed, summary"
+            " FROM audit_log WHERE run_type = 'discovery' AND country = 'BG'"
+        )
+        assert (row["items_processed"], row["items_succeeded"], row["items_failed"]) == (2, 1, 1)
+        assert json.loads(row["summary"])["places_found"] == 4
+        full_loop = await fresh_db.fetchrow(
+            "SELECT items_processed, items_succeeded, items_failed"
+            " FROM audit_log WHERE run_type = 'full_loop' AND country = 'BG'"
+        )
+        assert tuple(full_loop) == (2, 1, 1)
+        assert await fresh_db.fetchval(
+            "SELECT release FROM place_refreshes WHERE source = 'fake' AND country = 'BG'"
         )
 
 

@@ -308,48 +308,12 @@ class TestRetryMarkFailed:
         assert log_row["country"] == "BG"
         assert log_row["items_failed"] == 1
 
-    async def test_mark_failed_discovery(self, fresh_db: asyncpg.Connection) -> None:
-        from agency_audit.loop.retry import mark_failed_discovery
-
-        # Resolve Sofia from the reference seed.
-        sofia_id = await fresh_db.fetchval(
-            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
-        )
-        assert sofia_id is not None
-
-        # Reset to pending first (seed cities start as 'pending', but be explicit).
-        await fresh_db.execute(
-            "UPDATE cities SET discovery_status = 'pending' WHERE id = $1", sofia_id
-        )
-        await mark_failed_discovery(sofia_id, "discovery error")
-
-        row = await fresh_db.fetchrow("SELECT discovery_status FROM cities WHERE id = $1", sofia_id)
-        assert row is not None
-        assert row["discovery_status"] == "skipped"
-
-        # Check discovery_log entry — pristine database: exactly one row.
-        log_row = await fresh_db.fetchrow(
-            "SELECT city_id, status, last_error, attempt FROM discovery_log "
-            "WHERE city_id = $1 AND last_error = 'discovery error'",
-            sofia_id,
-        )
-        assert log_row is not None
-        assert log_row["status"] == "failed"
-        assert log_row["attempt"] == 3
-
     async def test_mark_failed_website_type(self) -> None:
         from agency_audit.loop.retry import mark_failed
 
         with patch("agency_audit.loop.retry.mark_failed_website") as mock_ws:
             await mark_failed("website", 42, "error")
             mock_ws.assert_called_once_with(42, "error")
-
-    async def test_mark_failed_city_type(self) -> None:
-        from agency_audit.loop.retry import mark_failed
-
-        with patch("agency_audit.loop.retry.mark_failed_discovery") as mock_city:
-            await mark_failed("city", 7, "error")
-            mock_city.assert_called_once_with(7, "error")
 
     async def test_mark_failed_unknown_type(self) -> None:
         from agency_audit.loop.retry import mark_failed
@@ -367,7 +331,7 @@ class TestTrackingLogFunctions:
     async def test_log_discovery_run(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_discovery_run
 
-        log_id = await log_discovery_run("BG", 5, 12, 2.5)
+        log_id = await log_discovery_run("BG", 2, 12, 2.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -380,17 +344,17 @@ class TestTrackingLogFunctions:
         assert row["country"] == "BG"
         assert row["run_type"] == "discovery"
         assert float(row["duration_seconds"]) == 2.5
-        assert row["items_processed"] == 5
-        assert row["items_succeeded"] == 12
+        assert row["items_processed"] == 2
+        assert row["items_succeeded"] == 2
         assert row["items_failed"] == 0
         summary = json.loads(row["summary"])
-        assert summary["cities_processed"] == 5
-        assert summary["agencies_found"] == 12
+        assert summary["sources_refreshed"] == 2
+        assert summary["places_found"] == 12
 
     async def test_log_discovery_run_with_errors(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_discovery_run
 
-        log_id = await log_discovery_run("BG", 3, 5, 1.0, errors=["err1", "err2"])
+        log_id = await log_discovery_run("BG", 1, 5, 1.0, errors=["err1", "err2"])
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -402,6 +366,10 @@ class TestTrackingLogFunctions:
         assert row["items_failed"] == 2
         summary = json.loads(row["summary"])
         assert summary["errors"] == ["err1", "err2"]
+        processed = await fresh_db.fetchval(
+            "SELECT items_processed FROM audit_log WHERE id = $1", log_id
+        )
+        assert processed == 3
 
     async def test_log_audit_run(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_audit_run
@@ -469,7 +437,7 @@ class TestTrackingLogFunctions:
     async def test_log_full_loop_run(self, fresh_db: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_full_loop_run
 
-        log_id = await log_full_loop_run("BG", 10, 25, 20, 18, 2, 3, 5, 30.5)
+        log_id = await log_full_loop_run("BG", 1, 25, 20, 18, 2, 3, 5, 30.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -482,12 +450,30 @@ class TestTrackingLogFunctions:
         assert row["country"] == "BG"
         assert row["run_type"] == "full_loop"
         assert float(row["duration_seconds"]) == 30.5
-        assert row["items_processed"] == 30  # cities + websites
-        assert row["items_succeeded"] == 43  # agencies + succeeded audits
+        assert row["items_processed"] == 21  # source refreshes + websites
+        assert row["items_succeeded"] == 19  # source refreshes + succeeded audits
         assert row["items_failed"] == 2
         summary = json.loads(row["summary"])
+        assert summary["sources_refreshed"] == 1
+        assert summary["places_found"] == 25
         assert summary["qc_findings"] == 3
         assert summary["reaudit_queued"] == 5
+
+    async def test_log_full_loop_run_counts_failed_sources(
+        self, fresh_db: asyncpg.Connection
+    ) -> None:
+        """A failed source is an item processed and failed, as in the discovery log."""
+        from agency_audit.loop.tracking import log_full_loop_run
+
+        log_id = await log_full_loop_run(
+            "BG", 1, 25, 20, 18, 2, 3, 5, 30.5, ["discovery: osm failed"], sources_failed=1
+        )
+
+        row = await fresh_db.fetchrow(
+            "SELECT items_processed, items_succeeded, items_failed FROM audit_log WHERE id = $1",
+            log_id,
+        )
+        assert tuple(row) == (22, 19, 3)
 
 
 # ══════════════════════════════════════════════════════════════════════

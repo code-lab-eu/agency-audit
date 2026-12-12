@@ -1,4 +1,4 @@
-"""MCP tool registration tests — verifies that all 5 tools are declared on the
+"""MCP tool registration tests — verifies that all 4 tools are declared on the
 FastMCP server at import time.
 
 These tests are intentionally DB-free: no autouse DB fixtures, no PostgreSQL
@@ -19,7 +19,6 @@ class TestMCPToolRegistration:
     """
 
     EXPECTED_TOOLS = {
-        "get_next_city",
         "report_website",
         "get_unaudited_website",
         "submit_audit",
@@ -27,8 +26,8 @@ class TestMCPToolRegistration:
     }
 
     @pytest.mark.asyncio
-    async def test_all_five_tools_registered(self) -> None:
-        """Importing mcp_server registers all 5 tools on the FastMCP instance."""
+    async def test_all_four_tools_registered(self) -> None:
+        """Importing mcp_server registers all 4 tools on the FastMCP instance."""
         from agency_audit.mcp_server import mcp
 
         tools = await mcp.list_tools()

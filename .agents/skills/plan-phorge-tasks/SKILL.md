@@ -21,10 +21,19 @@ Save it to `docs/prompts/<slug>.md`, where `<slug>` is a short kebab-case name f
 the work (e.g. `docs/prompts/remove-bbox-fallback.md`), with the plan title as the
 top-level `# heading`. Keep the file to the plan itself.
 
-Read `AGENTS.md` first. It is the source of truth for commands, layout, the merge
-gate, how tasks are filed ("Contribution workflow": project, repository field,
-priority, subtasks, "Blocked by") and what may happen to stored data ("Data is
-disposable"). Every task you write follows both sections.
+Read `AGENTS.md` first. It is the source of truth for the merge gate, the
+branches, commits and pull requests, and what may happen to stored data ("Data
+is disposable"). Every task you write follows it, and "How tasks are filed"
+below.
+
+## How tasks are filed
+
+Work is tracked as Phorge tasks in the agency-audit project, with the repository
+field `code-lab-eu/agency-audit`. In the plan file, each task has a line such as
+`Priority: Normal` under its heading: set that priority on the Phorge task and
+leave the line out of the task description. When a task is split, make the parts
+subtasks of the parent. A description opens with its dependencies under a
+"**Blocked by**" heading, when it has any, then "Part of T<parent>."
 
 ## Each task stands alone
 

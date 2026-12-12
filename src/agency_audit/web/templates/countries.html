@@ -9,9 +9,6 @@
                 <tr>
                     <th>Country</th>
                     <th class="text-end">Cities</th>
-                    <th class="text-end">Discovered</th>
-                    <th class="text-end">Pending</th>
-                    <th>Progress</th>
                     <th class="text-end">Websites</th>
                     <th class="text-end">Audited</th>
                     <th class="text-end">Avg Score</th>
@@ -26,19 +23,6 @@
                         <small class="text-muted">({{ c.iso }})</small>
                     </td>
                     <td class="text-end">{{ c.city_count }}</td>
-                    <td class="text-end">{{ c.cities_done }}</td>
-                    <td class="text-end">{{ c.cities_pending }}</td>
-                    <td>
-                        {% if c.city_count > 0 %}
-                        {% set pct = (c.cities_done / c.city_count * 100) | int %}
-                        <div class="progress">
-                            <div class="progress-bar bg-success" style="width: {{ pct }}%"></div>
-                        </div>
-                        <small class="text-muted">{{ pct }}%</small>
-                        {% else %}
-                        <span class="text-muted">—</span>
-                        {% endif %}
-                    </td>
                     <td class="text-end">{{ c.websites_discovered }}</td>
                     <td class="text-end">{{ c.websites_audited }}</td>
                     <td class="text-end">

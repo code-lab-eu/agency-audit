@@ -89,7 +89,7 @@ class TestHelpText:
     def test_discover_help(self):
         result = runner.invoke(app, ["discover", "--help"])
         assert result.exit_code == 0
-        assert "Discover real estate agencies" in result.output
+        assert "Refresh the places of each country" in result.output
 
     def test_run_command_help(self):
         result = runner.invoke(app, ["run", "--help"])
@@ -244,13 +244,11 @@ def test_run_command_executes():
 
 def test_run_command_with_result_phases():
     """run command prints results for each phase."""
-    from agency_audit.config import settings
-
     with patch("agency_audit.loop.orchestrator.run_country") as mock_run:
         mock_run.return_value = {
             "country": "BG",
             "phases": {
-                "discovery": {"cities_processed": 3, "agencies_found": 10},
+                "discovery": {"sources_refreshed": 1, "places_found": 10, "websites_created": 3},
                 "audit": {"audits_succeeded": 8, "audits_failed": 2, "websites_audited": 10},
                 "qc": {"findings": 2, "suspicious_scores": 1, "duplicate_domains": 1},
                 "reaudit": {"queued": 0, "oldest_age_days": None},
@@ -258,14 +256,14 @@ def test_run_command_with_result_phases():
             "errors": [],
             "duration_seconds": 5.5,
         }
-        with patch.object(settings, "google_maps_api_key", "test-key"):
-            result = runner.invoke(app, ["run", "--country", "BG"])
+        result = runner.invoke(app, ["run", "--country", "BG"])
         assert result.exit_code == 0
         assert "Loop Results" in result.output
         assert "BG" in result.output
         assert "Discovery" in result.output
-        assert "3 cities" in result.output
-        assert "10 agencies" in result.output
+        assert "1 sources refreshed" in result.output
+        assert "10 places" in result.output
+        assert "3 new websites" in result.output
         assert "Audit" in result.output
         assert "✓" in result.output
         assert "✗" in result.output
@@ -274,6 +272,49 @@ def test_run_command_with_result_phases():
         assert "Re-audit" in result.output
         assert "0 websites" in result.output
         assert "5.5s" in result.output
+
+
+@pytest.mark.parametrize(
+    ("flags", "checked"),
+    [
+        ([], ["db", "audit"]),
+        (["--skip-discovery"], ["db", "audit"]),
+        (["--skip-audit"], ["db"]),
+    ],
+)
+def test_run_command_checks_the_configuration_of_the_phases_that_run(
+    flags: list[str], checked: list[str]
+):
+    """run checks the audit configuration unless the audit phase is skipped."""
+    with (
+        patch("agency_audit.loop.orchestrator.run_country") as mock_run,
+        patch.object(type(settings), "ensure_ready_for") as mock_check,
+    ):
+        mock_run.return_value = {
+            "country": "BG",
+            "phases": {},
+            "errors": [],
+            "duration_seconds": 0.01,
+        }
+        result = runner.invoke(app, ["run", "--country", "BG", *flags])
+    assert result.exit_code == 0, result.output
+    assert [c.args[0] for c in mock_check.call_args_list] == checked
+
+
+def test_run_command_prints_errors_with_brackets():
+    """run prints the errors and a phase error as they are, brackets included."""
+    with patch("agency_audit.loop.orchestrator.run_country") as mock_run:
+        mock_run.return_value = {
+            "country": "BG",
+            "phases": {"audit": {"error": "[bold] boom"}},
+            "errors": ["discovery: [no] release", "audit: [/x] closed"],
+            "duration_seconds": 0.01,
+        }
+        result = runner.invoke(app, ["run", "--country", "BG"])
+    assert result.exit_code == 0, result.output
+    assert "discovery: [no] release" in result.output
+    assert "audit: [/x] closed" in result.output
+    assert "ERROR: [bold] boom" in result.output
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -288,8 +329,8 @@ def test_run_all_command_executes():
             "results": {},
             "totals": {
                 "countries_processed": 0,
-                "cities_processed": 0,
-                "agencies_found": 0,
+                "sources_refreshed": 0,
+                "places_found": 0,
                 "websites_audited": 0,
                 "audits_succeeded": 0,
                 "audits_failed": 0,
@@ -302,6 +343,31 @@ def test_run_all_command_executes():
         assert result.exit_code == 0
         assert "Run-All Results" in result.output
         assert "Countries processed" in result.output
+
+
+def test_run_all_command_prints_country_error_with_brackets():
+    """run-all prints the error of a country as it is, brackets included."""
+    with patch("agency_audit.loop.orchestrator.run_all_countries") as mock_run:
+        mock_run.return_value = {
+            "results": {
+                "BG": {"error": "[/x] boom"},
+                "ES": {"phases": {}, "duration_seconds": 1.0},
+            },
+            "totals": {
+                "countries_processed": 2,
+                "sources_refreshed": 0,
+                "places_found": 0,
+                "websites_audited": 0,
+                "audits_succeeded": 0,
+                "audits_failed": 0,
+                "qc_findings": 0,
+                "reaudit_queued": 0,
+                "errors": ["BG: [/x] boom"],
+            },
+        }
+        result = runner.invoke(app, ["run-all", "--countries", "BG,ES"])
+    assert result.exit_code == 0, result.output
+    assert "[/x] boom" in result.output
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -457,8 +523,6 @@ def test_progress_command_with_data():
             "overview": {
                 "countries": 44,
                 "cities_total": 100,
-                "cities_done": 50,
-                "cities_pending": 50,
                 "websites_total": 200,
                 "websites_audited": 150,
                 "websites_pending": 30,
@@ -471,7 +535,6 @@ def test_progress_command_with_data():
                     "iso": "BG",
                     "label": "Bulgaria",
                     "total_cities": 20,
-                    "cities_done": 5,
                     "total_websites": 50,
                     "websites_audited": 30,
                     "avg_score": 78.0,
@@ -505,40 +568,91 @@ def test_progress_command_with_data():
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_discover_command(monkeypatch):
-    """discover command invokes run_discovery and prints results table."""
-    from agency_audit.config import settings
+class _FakeSource:
+    """A discovery source on release RELEASE whose refresh finds no places, or fails."""
 
-    monkeypatch.setattr(settings, "google_maps_api_key", "test-key")
-    with patch("agency_audit.discovery.run_discovery") as mock_disc:
-        mock_disc.return_value = {
-            "countries_processed": 1,
-            "cities_processed": 3,
-            "agencies_found": 15,
-            "results": {"BG": {"cities": 3, "agencies": 15}},
-        }
-        result = runner.invoke(app, ["discover", "--country", "BG", "--max-cities", "3"])
-        assert result.exit_code == 0
-        assert "Discovery Pipeline Results" in result.output
-        assert "BG" in result.output
-        assert "15" in result.output
+    RELEASE = "2026-12-01.0"
+
+    def __init__(self, name: str = "fake", error: str | None = None) -> None:
+        self.name = name
+        self.error = error
+
+    async def latest_release(self) -> str:
+        return self.RELEASE
+
+    async def refresh(self, conn: asyncpg.Connection, country: str, release: str):
+        from agency_audit.places import PlaceRefresh, RebuildResult
+        from agency_audit.sources import SourceRefresh, store_refresh
+
+        if self.error is not None:
+            raise RuntimeError(self.error)
+        await store_refresh(conn, self.name, country, release, 0)
+        return SourceRefresh(
+            self.name, country, release, 0, PlaceRefresh(0, 0, 0, RebuildResult(0, 0, 0, 0, 0))
+        )
 
 
-def test_discover_command_no_results(monkeypatch):
-    """discover command with no results shows warning message."""
-    from agency_audit.config import settings
+async def test_discover_refreshes_each_country_by_each_source(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """discover refreshes the countries it is given, and leaves out a source they have."""
+    from agency_audit import sources
 
-    monkeypatch.setattr(settings, "google_maps_api_key", "test-key")
-    with patch("agency_audit.discovery.run_discovery") as mock_disc:
-        mock_disc.return_value = {
-            "countries_processed": 0,
-            "cities_processed": 0,
-            "agencies_found": 0,
-            "results": {},
-        }
-        result = runner.invoke(app, ["discover", "--country", "XX"])
-        assert result.exit_code == 0
-        assert "No pending cities" in result.output
+    monkeypatch.setattr(settings, "discovery_sources", ["fake", "other"])
+    monkeypatch.setitem(sources.SOURCES, "fake", _FakeSource)
+    monkeypatch.setitem(sources.SOURCES, "other", lambda: _FakeSource("other"))
+    await sources.store_refresh(fresh_db, "other", "BG", _FakeSource.RELEASE, 0)
+
+    result = await asyncio.to_thread(runner.invoke, app, ["discover", "--countries", "bg,es"])
+
+    assert result.exit_code == 0, result.output
+    assert "Discovery: refresh of the places" in result.output
+    rows = await fresh_db.fetch("SELECT source, country FROM place_refreshes ORDER BY 2, 1")
+    assert [tuple(r) for r in rows] == [
+        ("fake", "BG"),
+        ("other", "BG"),
+        ("fake", "ES"),
+        ("other", "ES"),
+    ]
+    bg = next(line for line in result.output.splitlines() if "│ BG" in line)
+    cells = [cell.strip() for cell in bg.split("│")[1:-1]]
+    # Country, Refreshed, Places, New websites, Up to date, Failed
+    assert (cells[1], cells[4]) == ("fake", "other")
+
+
+async def test_discover_defaults_to_the_active_countries(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agency_audit import sources
+
+    monkeypatch.setattr(settings, "discovery_sources", ["fake"])
+    monkeypatch.setitem(sources.SOURCES, "fake", _FakeSource)
+
+    result = await asyncio.to_thread(runner.invoke, app, ["discover"])
+
+    assert result.exit_code == 0, result.output
+    active = await fresh_db.fetch("SELECT iso FROM countries WHERE active ORDER BY iso")
+    refreshed = await fresh_db.fetch("SELECT country FROM place_refreshes ORDER BY country")
+    assert [r["country"] for r in refreshed] == [r["iso"] for r in active]
+
+
+async def test_discover_exits_1_and_stores_a_failed_refresh(
+    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agency_audit import sources
+
+    monkeypatch.setattr(settings, "discovery_sources", ["fake"])
+    monkeypatch.setitem(sources.SOURCES, "fake", lambda: _FakeSource(error="[no] release"))
+
+    # The traceback of the failed refresh is logged; keep it out of the output.
+    monkeypatch.setattr(settings, "log_level", "CRITICAL")
+
+    result = await asyncio.to_thread(runner.invoke, app, ["discover", "-c", "BG"])
+
+    assert result.exit_code == 1, result.output
+    assert "BG: fake refresh of BG from 2026-12-01.0 failed: [no] release" in result.output
+    failure = await fresh_db.fetchrow("SELECT source, country, error FROM place_refresh_failures")
+    assert tuple(failure) == ("fake", "BG", "[no] release")
 
 
 # ──────────────────────────────────────────────────────────────────────

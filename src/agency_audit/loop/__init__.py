@@ -5,7 +5,7 @@ Modules:
     qc:           Quality control checks (suspicious scores, duplicates, manual review)
     reaudit:      Re-audit scheduling (websites older than 30 days)
     tick:         The daily bounded audit and discovery run
-    tracking:     Progress tracking via discovery_log and audit_log
+    tracking:     Progress tracking via audit_log
     retry:        Error recovery with exponential backoff (3 retries max)
 """
 

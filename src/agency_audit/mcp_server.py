@@ -1,7 +1,6 @@
 """FastMCP server exposing discovery & audit tools for the agency-audit system.
 
 Tools:
-  get_next_city          — Returns next unprocessed city, marks as in_progress
   report_website         — Records a discovered website for a city
   get_unaudited_website  — Returns next pending website for audit
   submit_audit           — Stores audit results for a website
@@ -17,8 +16,7 @@ from typing import Any
 import asyncpg
 from fastmcp import FastMCP
 
-from agency_audit.claims import claim_next_city, claim_websites
-from agency_audit.config import settings
+from agency_audit.claims import claim_websites
 from agency_audit.db import get_pool
 from agency_audit.places import PLACE_SOURCES, Place, log_found, record_place
 
@@ -28,8 +26,7 @@ mcp = FastMCP(
     name="agency-audit",
     instructions=(
         "MCP server for the Real Estate Radar discovery & audit pipeline. "
-        "Use get_next_city to claim a city for Google Maps research, "
-        "report_website to submit discovered agencies, "
+        "Use report_website to submit discovered agencies, "
         "get_unaudited_website to claim a website for audit, "
         "submit_audit to store audit results, "
         "and get_stats for progress overview."
@@ -45,30 +42,6 @@ mcp = FastMCP(
 async def _execute(pool: asyncpg.Pool, query: str, *args: Any) -> str:
     async with pool.acquire() as conn:
         return str(await conn.execute(query, *args))
-
-
-# ---------------------------------------------------------------------------
-# Tool: get_next_city
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-async def get_next_city(country: str | None = None) -> dict[str, Any]:
-    """Return the next unprocessed city for discovery and mark it as in_progress.
-
-    Args:
-        country: Optional ISO country code (e.g. "BG"). If omitted, the
-            highest-population pending city from any country is returned.
-
-    Returns:
-        City dict with id, country, label, slug, population
-        — or {"error": "no pending cities"} if none available.
-    """
-    row = await claim_next_city(country)
-    if row is None:
-        return {"error": "no pending cities"}
-
-    return {key: row[key] for key in ("id", "country", "label", "slug", "population")}
 
 
 # ---------------------------------------------------------------------------
@@ -99,8 +72,8 @@ async def report_website(
         url:        Website URL of the place, as the source gives it.
         name:       Agency display name.
         city:       City slug (e.g. "sofia") or city ID as string.
-        source:     Source of the place: "overture", "osm" or "google".
-        source_id:  Id of the place in that source (for "google", the place ID).
+        source:     Source of the place: "overture" or "osm".
+        source_id:  Id of the place in that source.
         address:    Physical address of the agency.
         phone:      Phone number.
         lat:        Latitude of the place.
@@ -284,26 +257,12 @@ async def get_stats() -> dict[str, Any]:
     """Return summary statistics about the discovery & audit pipeline.
 
     Returns:
-        Dict with countries_processed, cities_processed, cities_in_progress,
-        cities_pending, websites_discovered, websites_audited,
-        websites_pending, average_score.
+        Dict with websites_discovered, websites_audited, websites_pending,
+        average_score.
     """
     pool = await get_pool()
 
     async with pool.acquire() as conn:
-        countries_processed = await conn.fetchval(
-            "SELECT COUNT(DISTINCT country) FROM cities WHERE discovery_status = 'done'"
-        )
-        cities_processed = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'done'"
-        )
-        cities_in_progress = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'in_progress'"
-        )
-        cities_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE discovery_status = 'pending' AND population >= $1",
-            settings.city_min_population,
-        )
         websites_discovered = await conn.fetchval("SELECT COUNT(*) FROM websites")
         websites_audited = await conn.fetchval(
             "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
@@ -316,10 +275,6 @@ async def get_stats() -> dict[str, Any]:
         )
 
     return {
-        "countries_processed": countries_processed,
-        "cities_processed": cities_processed,
-        "cities_in_progress": cities_in_progress,
-        "cities_pending": cities_pending,
         "websites_discovered": websites_discovered,
         "websites_audited": websites_audited,
         "websites_pending": websites_pending,

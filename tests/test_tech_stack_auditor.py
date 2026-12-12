@@ -573,6 +573,7 @@ class TestLanguageDetection:
 # ============================================================================
 
 
+@pytest.mark.usefixtures("fake_ssl_check")
 class TestResponseTime:
     """Test that response_time_ms is set correctly during audit."""
 
@@ -800,6 +801,7 @@ class TestDetectTechStack:
 class TestAuditorLanguageAndSsl:
     """Integration tests for language/SSL/response-time through audit_website."""
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_language_from_html_lang(self):
         """Language is detected from <html lang> in full audit."""
 
@@ -819,6 +821,7 @@ class TestAuditorLanguageAndSsl:
             result = await audit_website("https://example.com", client=client)
         assert result.language == "fr"
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_language_from_content_language(self):
         """Language is detected from Content-Language header."""
 
@@ -888,6 +891,7 @@ class TestAuditorLanguageAndSsl:
         # HTTP URL → _check_ssl_valid returns False immediately
         assert result.ssl_valid is False
 
+    @pytest.mark.usefixtures("fake_ssl_check")
     async def test_response_time_recorded(self):
         """response_time_ms is recorded in the audit result."""
 

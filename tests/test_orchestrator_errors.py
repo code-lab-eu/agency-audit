@@ -7,6 +7,7 @@ import pytest
 
 from agency_audit.config import settings
 from agency_audit.db import close_pool
+from agency_audit.sources import CountryRefresh
 
 
 @pytest.fixture(autouse=True)
@@ -40,17 +41,14 @@ class TestOrchestratorErrorPaths:
                 "agency_audit.loop.orchestrator.get_pool"
             ) as mock_get_pool,  # db-mock-check: ignore
             patch("agency_audit.loop.orchestrator.log_full_loop_run") as mock_log,
-            patch("agency_audit.loop.orchestrator.DiscoveryPipeline") as mock_dp_cls,
+            patch(
+                "agency_audit.loop.orchestrator.refresh_country",
+                AsyncMock(side_effect=RuntimeError("database gone")),
+            ) as mock_refresh,
         ):
             mock_pool = MagicMock()
             mock_get_pool.return_value = mock_pool
             mock_log.return_value = 1
-
-            # Make DiscoveryPipeline().run_for_countries raise
-            mock_dp = MagicMock()
-            mock_dp.run_for_countries = AsyncMock(side_effect=RuntimeError("maps api error"))
-            mock_dp.close = AsyncMock()
-            mock_dp_cls.return_value = mock_dp
 
             result = await run_country(
                 "bg",
@@ -63,7 +61,7 @@ class TestOrchestratorErrorPaths:
             assert "discovery" in result["phases"]
             assert "error" in result["phases"]["discovery"]
             assert any("discovery" in err for err in result["errors"])
-            mock_dp_cls.assert_called_once()
+            mock_refresh.assert_awaited_once_with(mock_pool, "BG")
 
     @pytest.mark.asyncio
     async def test_audit_phase_error(self):
@@ -247,22 +245,13 @@ class TestOrchestratorHappyPaths:
 
         with (
             patch("agency_audit.loop.orchestrator.get_pool"),  # db-mock-check: ignore
-            patch("agency_audit.loop.orchestrator.DiscoveryPipeline") as mock_dp_cls,
+            patch(
+                "agency_audit.loop.orchestrator.refresh_country",
+                AsyncMock(return_value=CountryRefresh("BG", current=["overture"])),
+            ),
             patch("agency_audit.loop.orchestrator.log_discovery_run") as mock_log,
             patch("agency_audit.loop.orchestrator.log_full_loop_run"),
         ):
-            mock_dp = MagicMock()
-            mock_dp.run_for_countries = AsyncMock(
-                return_value={
-                    "cities_processed": 5,
-                    "agencies_found": 12,
-                    "countries_processed": 1,
-                    "results": {},
-                }
-            )
-            mock_dp.close = AsyncMock()
-            mock_dp_cls.return_value = mock_dp
-
             result = await run_country(
                 "bg",
                 skip_discovery=False,
@@ -451,7 +440,6 @@ class TestOrchestratorSkipPaths:
             assert result["totals"]["countries_processed"] == 1
             mock_run.assert_called_once_with(
                 country_iso="BG",
-                max_cities=None,
                 audit_concurrency=3,
                 reaudit_interval_days=30,
                 reaudit_limit=100,

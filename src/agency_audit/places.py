@@ -1,12 +1,12 @@
 """Place records: one ``places`` row per (source, source id).
 
-A discovery source (Overture Maps Places, OpenStreetMap, and the Google Places
-pipeline until it is removed) delivers place records with its own ids.  A place
-belongs to the website whose ``url_key`` it carries (:func:`agency_audit.urls.website_key`
-of the place URL and the country of its city); the ``websites`` row holds the
-identity and the audit.  A place keeps its own URL, e.g. a branch page, while
-its website is the registrable domain, with the home page of a place host as
-its URL (:func:`agency_audit.urls.website_url`).  A place whose URL is on an excluded
+A discovery source (Overture Maps Places, OpenStreetMap) delivers place records
+with its own ids.  A place belongs to the website whose ``url_key`` it carries
+(:func:`agency_audit.urls.website_key` of the place URL and the country of its
+city); the ``websites`` row holds the identity and the audit.  A place keeps
+its own URL, e.g. a branch page, while its website is the registrable domain,
+with the home page of a place host as its URL
+(:func:`agency_audit.urls.website_url`).  A place whose URL is on an excluded
 domain (a portal or a social network) is not recorded.
 
 The cities of a website are the cities of its places (the ``website_cities``
@@ -60,7 +60,7 @@ from agency_audit.urls import (
 
 logger = logging.getLogger(__name__)
 
-PLACE_SOURCES = ("overture", "osm", "google")
+PLACE_SOURCES = ("overture", "osm")
 """The values of ``places.source``, as its CHECK constraint allows them."""
 
 

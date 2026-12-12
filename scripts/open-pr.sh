@@ -13,8 +13,9 @@
 #   scripts/open-pr.sh --help                   Show this help.
 #
 # Re-run it after resolving merge conflicts, or to push new commits to a branch
-# that has a pull request: it then skips `gh pr create`. Exits non-zero when the
-# merge, the QA gate, the push or a CI check fails.
+# that has a pull request: it then sets the title and body it is given with
+# `gh pr edit`. Exits non-zero when the merge, the QA gate, the push or a CI
+# check fails.
 
 set -euo pipefail
 
@@ -22,7 +23,7 @@ cd "$(dirname "$0")/.."
 
 case "${1:-}" in
   -h | --help)
-    sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
 esac
@@ -48,7 +49,20 @@ scripts/qa.sh
 
 git push -u origin HEAD
 
-if ! gh pr view --json number >/dev/null 2>&1; then
+if gh pr view --json number >/dev/null 2>&1; then
+  # The title and body options of `gh pr create` that `gh pr edit` takes too.
+  edit=()
+  while (($#)); do
+    case "$1" in
+      -t | --title | -b | --body | -F | --body-file) edit+=("$1" "$2"); shift 2 ;;
+      --title=* | --body=* | --body-file=*) edit+=("$1"); shift ;;
+      *) shift ;;
+    esac
+  done
+  if ((${#edit[@]})); then
+    gh pr edit "${edit[@]}"
+  fi
+else
   gh pr create --base master "$@"
 fi
 pr=$(gh pr view --json number --jq .number)

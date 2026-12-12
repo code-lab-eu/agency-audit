@@ -14,7 +14,7 @@ import asyncio
 import asyncpg
 import pytest
 
-from agency_audit.claims import claim_next_city, claim_websites, release_stale_claims
+from agency_audit.claims import claim_websites, release_stale_claims
 from agency_audit.config import settings
 from agency_audit.urls import NO_OVERRIDES, website_key
 from tests.db_helpers import insert_city, link_city
@@ -159,87 +159,10 @@ class TestClaimWebsites:
         assert claimed == [in_vidin, in_village, in_hamlet]
 
 
-class TestClaimNextCity:
-    async def test_claim_marks_largest_city_in_progress(self, fresh_db: asyncpg.Connection) -> None:
-        city = await claim_next_city("bg")
-
-        assert city is not None
-        assert city["slug"] == "sofia"
-        row = await fresh_db.fetchrow(
-            "SELECT discovery_status, discovery_claimed_at FROM cities WHERE id = $1", city["id"]
-        )
-        assert row is not None
-        assert row["discovery_status"] == "in_progress"
-        assert row["discovery_claimed_at"] is not None
-
-    async def test_claim_skips_city_locked_by_another_claim(
-        self, fresh_db: asyncpg.Connection
-    ) -> None:
-        sofia_id = await _city_id(fresh_db, "sofia")
-
-        async with fresh_db.transaction():
-            await fresh_db.execute("SELECT id FROM cities WHERE id = $1 FOR UPDATE", sofia_id)
-            async with asyncio.timeout(CLAIM_TIMEOUT_SECONDS):
-                city = await claim_next_city("BG")
-
-        assert city is not None
-        assert city["slug"] == "plovdiv"
-
-    async def test_concurrent_claims_never_return_the_same_city(
-        self, fresh_db: asyncpg.Connection
-    ) -> None:
-        async with asyncio.timeout(CLAIM_TIMEOUT_SECONDS):
-            cities = await asyncio.gather(*(claim_next_city("BG") for _ in range(5)))
-
-        slugs = [city["slug"] for city in cities if city is not None]
-        assert sorted(slugs) == sorted(["sofia", "plovdiv", "varna", "burgas", "ruse"])
-
-    async def test_no_pending_city_returns_none(self, fresh_db: asyncpg.Connection) -> None:
-        await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
-
-        assert await claim_next_city() is None
-
-    async def test_claimed_city_has_the_bounding_box_of_its_area(
-        self, fresh_db: asyncpg.Connection
-    ) -> None:
-        city = await claim_next_city("BG")
-
-        assert city is not None
-        assert (city["bbox_xmin"], city["bbox_ymin"]) == (23.2719, 42.6477)
-        assert (city["bbox_xmax"], city["bbox_ymax"]) == (23.3719, 42.7477)
-
-    async def test_cities_below_the_threshold_are_not_claimed(
-        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Only cities at or above the threshold go to Google discovery."""
-        await fresh_db.execute("UPDATE cities SET discovery_status = 'done'")
-        await insert_city(fresh_db, "unknown")
-        await insert_city(fresh_db, "small", 10)
-        await insert_city(fresh_db, "town", 40_000)
-        monkeypatch.setattr(settings, "city_min_population", 40_000)
-
-        city = await claim_next_city("BG")
-
-        assert city is not None
-        assert city["slug"] == "town"
-        # The village and the locality without population stay pending.
-        assert await claim_next_city("BG") is None
-        assert await claim_next_city() is None
-
-
 class TestReleaseStaleClaims:
     @pytest.fixture
     async def claims(self, fresh_db: asyncpg.Connection) -> dict[str, int]:
-        """One stale (3 hours) and one fresh (10 minutes) claim per table."""
-        stale_city = await _city_id(fresh_db, "sofia")
-        fresh_city = await _city_id(fresh_db, "plovdiv")
-        for city_id, minutes_ago in ((stale_city, 180), (fresh_city, 10)):
-            await fresh_db.execute(
-                "UPDATE cities SET discovery_status = 'in_progress', "
-                "discovery_claimed_at = now() - make_interval(mins => $2) WHERE id = $1",
-                city_id,
-                minutes_ago,
-            )
+        """One stale (3 hours) and one fresh (10 minutes) website claim."""
         return {
             "stale_website": await _seed_website(
                 fresh_db, "stale", audit_status="auditing", claimed_minutes_ago=180
@@ -247,26 +170,16 @@ class TestReleaseStaleClaims:
             "fresh_website": await _seed_website(
                 fresh_db, "fresh", audit_status="auditing", claimed_minutes_ago=10
             ),
-            "stale_city": stale_city,
-            "fresh_city": fresh_city,
         }
-
-    async def _city_status(self, conn: asyncpg.Connection, city_id: int) -> str:
-        status: str = await conn.fetchval(
-            "SELECT discovery_status FROM cities WHERE id = $1", city_id
-        )
-        return status
 
     async def test_releases_only_claims_older_than_the_limit(
         self, fresh_db: asyncpg.Connection, claims: dict[str, int]
     ) -> None:
         released = await release_stale_claims(120)
 
-        assert released == {"websites": 1, "cities": 1}
+        assert released == 1
         assert (await _website(fresh_db, claims["stale_website"]))["audit_status"] == "pending"
         assert (await _website(fresh_db, claims["fresh_website"]))["audit_status"] == "auditing"
-        assert await self._city_status(fresh_db, claims["stale_city"]) == "pending"
-        assert await self._city_status(fresh_db, claims["fresh_city"]) == "in_progress"
 
     async def test_limit_defaults_to_setting(
         self,
@@ -276,7 +189,7 @@ class TestReleaseStaleClaims:
     ) -> None:
         monkeypatch.setattr(settings, "claim_timeout_minutes", 5)
 
-        assert await release_stale_claims() == {"websites": 2, "cities": 2}
+        assert await release_stale_claims() == 2
 
     async def test_released_website_can_be_claimed_again(
         self, fresh_db: asyncpg.Connection, claims: dict[str, int]
