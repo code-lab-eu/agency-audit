@@ -23,6 +23,11 @@ that no polygon contains gets the nearest locality within 20 km
 agency on a pier or in a marina lies some metres outside it (Spain, release
 2026-11-18.0: 18 of 50,115 places, 1 to 312 m outside).
 
+The import also stores the area of the country (``countries.geometry``,
+:func:`fetch_divisions`): the Overture divisions of subtype ``country``, land
+and territorial waters.  A source whose places reach past the border, as
+an OpenStreetMap extract does, keeps those inside it (:func:`within`).
+
 The point-in-polygon test runs in DuckDB ``spatial``, the engine the Overture
 data is read with: PostgreSQL stores the polygons as WKB and needs no PostGIS.
 
@@ -37,7 +42,7 @@ import asyncio
 import logging
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 import asyncpg
@@ -180,11 +185,26 @@ async def latest_release(client: httpx.AsyncClient | None = None) -> str:
     return check_release(str(response.json()["latest"]))
 
 
-def fetch_localities(country: str, release: str, releases: str | None = None) -> list[Locality]:
-    """Read every locality with an area of *country* from an Overture release.
+@dataclass(frozen=True)
+class Divisions:
+    """The localities of a country and its area, read from an Overture release.
+
+    ``geometry`` is the area of the country as WKB, ``None`` when the release
+    has none: the union of its divisions of subtype ``country``, its land area
+    and its territorial one, which reaches into the sea.
+    """
+
+    localities: list[Locality]
+    geometry: bytes | None
+
+
+def fetch_divisions(country: str, release: str, releases: str | None = None) -> Divisions:
+    """Read every locality with an area of *country*, and its area, from an Overture release.
 
     A division with several areas (a land area and a territorial one on a
-    coast) keeps its land area.  A locality without a name is left out.
+    coast) keeps its land area.  A locality without a name is left out.  The
+    areas of both are read in one pass, as a pass reads the areas of the
+    whole release (2026-11-18.0: 145 s for the areas of 7 countries).
 
     Args:
         country: ISO code, e.g. ``ES``.
@@ -198,12 +218,21 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
     divisions = f"{releases or OVERTURE_RELEASES}/{release}/theme=divisions"
     con = connect_duckdb()
     try:
+        con.execute(
+            f"""
+            CREATE TABLE area AS
+            SELECT id, division_id, names."primary" AS name, subtype, is_land, geometry
+            FROM read_parquet('{divisions}/type=division_area/*', hive_partitioning = 1)
+            WHERE country = $country AND subtype IN ('locality', 'country')
+            """,
+            {"country": country.upper()},
+        )
         rows = con.execute(
             f"""
-            WITH area AS (
-                SELECT division_id, names."primary" AS name, geometry
-                FROM read_parquet('{divisions}/type=division_area/*', hive_partitioning = 1)
-                WHERE country = $country AND subtype = 'locality'
+            WITH locality_area AS (
+                SELECT division_id, name, geometry
+                FROM area
+                WHERE subtype = 'locality'
                 QUALIFY row_number() OVER (
                     PARTITION BY division_id ORDER BY is_land DESC NULLS LAST, id
                 ) = 1
@@ -221,16 +250,20 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
                    ST_AsWKB(a.geometry) AS geometry,
                    ST_XMin(a.geometry), ST_YMin(a.geometry),
                    ST_XMax(a.geometry), ST_YMax(a.geometry)
-            FROM area a
+            FROM locality_area a
             LEFT JOIN division d ON d.id = a.division_id
             WHERE coalesce(a.name, d.name) IS NOT NULL
             ORDER BY a.division_id
             """,
             {"country": country.upper()},
         ).fetchall()
+        area = con.execute(
+            "SELECT ST_AsWKB(ST_Union_Agg(geometry)) FROM area WHERE subtype = 'country'"
+            " HAVING count(*) > 0"
+        ).fetchone()
     finally:
         con.close()
-    return [
+    localities = [
         Locality(
             division_id=row[0],
             label=row[1],
@@ -245,6 +278,8 @@ def fetch_localities(country: str, release: str, releases: str | None = None) ->
         )
         for row in rows
     ]
+    geometry = None if area is None else bytes(area[0])
+    return Divisions(localities, geometry)
 
 
 def wikidata_client() -> httpx.AsyncClient:
@@ -444,16 +479,12 @@ async def store_localities(
 def locate(
     points: Sequence[tuple[int, float, float]],
     areas: Sequence[tuple[int, bytes, bool]],
-    *,
-    nearest: Collection[int] | None = None,
 ) -> dict[int, int]:
     """The area that contains each point, by point id.
 
     Args:
         points: ``(id, longitude, latitude)`` of each point.
         areas: ``(id, WKB geometry, preferred)`` of each area.
-        nearest: The ids of the points that may get the nearest area when no
-            area contains them; every point by default.
 
     Returns:
         The id of the area that contains each point that one contains.  Of
@@ -462,8 +493,7 @@ def locate(
         area within :data:`NEAREST_WITHIN`; of the areas no more than
         :data:`SAME_DISTANCE` farther than the nearest, as overlapping areas
         with the same coastline are, a preferred one comes first, then the
-        smallest.  A point farther from every area, or not in *nearest*,
-        gets none.
+        smallest.  A point farther from every area gets none.
     """
     if not points or not areas:
         return {}
@@ -506,18 +536,15 @@ def locate(
                 """
             ).fetchall()
         )
-        outside = [p[0] for p in points if p[0] not in located]
-        if nearest is not None:
-            outside = [i for i in outside if i in nearest]
-        if outside:
-            located.update(_nearest(con, outside))
+        if len(located) < len(points):
+            located.update(_nearest(con, list(located)))
     finally:
         con.close()
     return located
 
 
-def _nearest(con: duckdb.DuckDBPyConnection, outside: Sequence[int]) -> dict[int, int]:
-    """The nearest area within :data:`NEAREST_WITHIN` of each point of *outside*.
+def _nearest(con: duckdb.DuckDBPyConnection, located: Sequence[int]) -> dict[int, int]:
+    """The nearest area within :data:`NEAREST_WITHIN` of each point not in *located*.
 
     Reads the tables ``point`` and ``area`` of :func:`locate`.  Distances are
     in metres, in :data:`METRIC_CRS`.
@@ -527,9 +554,9 @@ def _nearest(con: duckdb.DuckDBPyConnection, outside: Sequence[int]) -> dict[int
         f"""
         CREATE TABLE outside AS
         SELECT id, geometry, ST_X(geometry) AS x, ST_Y(geometry) AS y
-        FROM (SELECT id, {transform} AS geometry FROM point WHERE id IN (SELECT unnest($ids)))
+        FROM (SELECT id, {transform} AS geometry FROM point WHERE id NOT IN (SELECT unnest($ids)))
         """,
-        {"ids": list(outside)},
+        {"ids": list(located)},
     )
     con.execute(
         f"""
@@ -564,6 +591,30 @@ def _nearest(con: duckdb.DuckDBPyConnection, outside: Sequence[int]) -> dict[int
         {"within": NEAREST_WITHIN, "same": SAME_DISTANCE},
     ).fetchall()
     return dict(rows)
+
+
+def within(points: Sequence[tuple[int, float, float]], area: bytes) -> set[int]:
+    """The ids of the *points*, ``(id, longitude, latitude)``, that *area* (WKB) contains."""
+    if not points:
+        return set()
+    con = connect_duckdb()
+    try:
+        rows = con.execute(
+            """
+            SELECT id
+            FROM (SELECT unnest($ids) AS id, ST_Point(unnest($lng), unnest($lat)) AS geometry)
+            WHERE ST_Contains(ST_GeomFromWKB($area), geometry)
+            """,
+            {
+                "ids": [p[0] for p in points],
+                "lng": [p[1] for p in points],
+                "lat": [p[2] for p in points],
+                "area": area,
+            },
+        ).fetchall()
+    finally:
+        con.close()
+    return {row[0] for row in rows}
 
 
 async def assign_place_cities(conn: asyncpg.Connection, country: str) -> int:
@@ -639,10 +690,13 @@ async def import_cities(
     cannot be read, the Overture populations stay.  The places of the country
     then get their city by their coordinates (:func:`assign_place_cities`),
     and *release* is stored as the release of the cities of the country
-    (``countries.cities_release``), unless the release has no locality of it.
+    (``countries.cities_release``), with the area of the country
+    (``countries.geometry``, :func:`fetch_divisions`), unless the
+    release has no locality of it.
     """
     country = country.upper()
-    localities = await asyncio.to_thread(fetch_localities, country, release, releases)
+    divisions = await asyncio.to_thread(fetch_divisions, country, release, releases)
+    localities = divisions.localities
     asked = [loc for loc in localities if takes_wikidata_population(loc)]
     try:
         populations = await fetch_populations((loc.wikidata or "" for loc in asked), client)
@@ -662,7 +716,10 @@ async def import_cities(
     stored = await store_localities(conn, country, localities)
     if localities:
         await conn.execute(
-            "UPDATE countries SET cities_release = $2 WHERE iso = $1", country, release
+            "UPDATE countries SET cities_release = $2, geometry = $3 WHERE iso = $1",
+            country,
+            release,
+            divisions.geometry,
         )
     located = await assign_place_cities(conn, country)
     logger.info(

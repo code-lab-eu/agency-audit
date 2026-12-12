@@ -27,8 +27,10 @@ from an older release: a country without cities is not read.
 The OpenStreetMap source (:class:`OsmSource`) downloads the Geofabrik extract
 of a country, reads its real-estate agencies with pyosmium
 (:mod:`agency_audit.osm`) and deletes the file.  Its release is the month, e.g.
-``2026-12``: an active country is refreshed once a month.  It reads a country
-that has cities only, which the Overture refresh imports.
+``2026-12``: an active country is refreshed once a month.  An extract reaches
+past the border of its country, so the refresh keeps the places inside the
+area of the country, which the Overture refresh imports with its cities; a
+country without one is not read.
 """
 
 from __future__ import annotations
@@ -40,7 +42,6 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -48,12 +49,7 @@ import asyncpg
 import httpx
 
 from agency_audit import cities
-from agency_audit.cities import (
-    OVERTURE_RELEASES,
-    check_release,
-    connect_duckdb,
-    ensure_cities,
-)
+from agency_audit.cities import OVERTURE_RELEASES, check_release, connect_duckdb, ensure_cities
 from agency_audit.config import settings
 from agency_audit.osm import download_extract, extract_url, read_osm_places
 from agency_audit.places import Place, PlaceRefresh, refresh_places
@@ -224,8 +220,9 @@ async def due_refresh(
 
     *releases* maps each source to its latest release.  A country is due for a
     source when its stored release of that source is older, or when the source
-    never refreshed it.  Release names sort by date (``YYYY-MM-DD.N``), so the
-    comparison is that of the names.
+    never refreshed it.  The release names of a source sort by date (Overture
+    ``YYYY-MM-DD.N``, OpenStreetMap ``YYYY-MM``), so the comparison is that of
+    the names.
 
     Of the due, a country never refreshed comes first, then the one refreshed
     the longest ago, whatever the source: no country and no source waits for
@@ -421,19 +418,18 @@ class OsmSource:
         The extract is downloaded to ``AGENCY_AUDIT_OSM_DOWNLOAD_DIR`` and
         deleted once read, whether the read succeeds or fails.  An extract
         reaches past the border, e.g. that of Ireland holds Northern Ireland,
-        so :func:`agency_audit.places.refresh_places` leaves out a place that
-        no city of the country contains, unless its ``addr:country`` names the
-        country and a city is within 20 km (an agency on a pier or in a
-        marina); one without coordinates is left out too.
+        so :func:`agency_audit.places.refresh_places` leaves out a place
+        outside the area of the country (``countries.geometry``), or without
+        coordinates.
 
         Raises:
-            ValueError: *country* has no cities, or Geofabrik has no extract of it.
+            ValueError: *country* has no area, which the Overture refresh
+                imports with its cities, or Geofabrik has no extract of it.
         """
         country = country.upper()
-        if not await conn.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM cities WHERE country = $1)", country
-        ):
-            raise ValueError(f"{country} has no cities; its Overture refresh imports them")
+        area = await conn.fetchval("SELECT geometry FROM countries WHERE iso = $1", country)
+        if area is None:
+            raise ValueError(f"{country} has no area; its Overture refresh imports it")
         rules = await load_identity_rules(conn)
         async with self._client() as client:
             url = await extract_url(client, country)
@@ -445,18 +441,10 @@ class OsmSource:
                 logger.info("Downloaded %s: %d bytes", url, size)
                 read = await asyncio.to_thread(read_osm_places, path, country, rules, release)
         async with conn.transaction():
-            refreshed = await refresh_places(
-                conn, self.name, country, read, in_country=partial(_osm_in_country, country)
-            )
+            refreshed = await refresh_places(conn, self.name, country, read, area=area)
             found = len(read) - refreshed.outside
             await store_refresh(conn, self.name, country, release, found)
         return SourceRefresh(self.name, country, release, found, refreshed)
-
-
-def _osm_in_country(country: str, place: Place) -> bool:
-    """Whether the ``addr:country`` tag of the OpenStreetMap *place* names *country*."""
-    tags = place.raw.get("tags", {})
-    return str(tags.get("addr:country", "")).strip().upper() == country
 
 
 SOURCES: dict[str, Callable[[], PlaceSource]] = {

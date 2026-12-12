@@ -7,10 +7,10 @@ next in `code-lab-eu/real_estate_scraper`. It publishes nothing; audit results
 stay in its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources (Overture
-Maps Places, OpenStreetMap) → audit each site with 7 checks → score 0–100 → queue re-audits
-for stale entries. `agency-audit tick`, the daily run, refreshes one country per
-new source release and audits; `agency-audit run` runs the full loop (discover →
-audit → QC → reaudit) for one country.
+Maps Places, OpenStreetMap) → audit each site with 7 checks → score 0–100 →
+queue re-audits for stale entries. `agency-audit tick`, the daily run, refreshes
+one country per new source release and audits; `agency-audit run` runs the
+full loop (discover → audit → QC → reaudit) for one country.
 
 ## Every session
 

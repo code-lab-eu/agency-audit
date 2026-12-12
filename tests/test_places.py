@@ -24,7 +24,7 @@ from agency_audit.places import (
     refresh_places,
     remove_identity_override,
 )
-from tests.db_helpers import insert_city
+from tests.db_helpers import insert_city, square_wkb
 
 
 async def _city_id(conn: asyncpg.Connection, slug: str) -> int:
@@ -1087,6 +1087,44 @@ async def test_refresh_places_refuses_a_refresh_that_finds_fewer_than_half(
 
     assert refresh.deleted == 2
     assert list(await _place_rows(db_conn)) == ["a"]
+
+
+async def test_refresh_places_in_an_area_leaves_out_the_places_outside_it(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """A place outside the area of the country, or without coordinates, is left out."""
+    area = square_wkb(SOFIA[0], SOFIA[1], 0.5)
+
+    refresh = await refresh_places(
+        db_conn,
+        "osm",
+        "BG",
+        [
+            _found("in"),
+            _found("rural", lng=SOFIA[0] + 0.4),
+            _found("across", lng=SOFIA[0] + 0.6),
+            _found("nowhere", lng=None, lat=None),
+        ],
+        area=area,
+    )
+
+    assert (refresh.created, refresh.outside) == (2, 2)
+    assert list(await _place_rows(db_conn)) == ["in", "rural"]
+
+
+async def test_refresh_places_in_an_area_counts_only_the_places_inside_it(
+    db_conn: asyncpg.Connection,
+) -> None:
+    area = square_wkb(SOFIA[0], SOFIA[1], 0.5)
+    await refresh_places(db_conn, "osm", "BG", [_found("a"), _found("b"), _found("c")], area=area)
+    across = [_found(f"across-{n}", lng=SOFIA[0] + 0.6) for n in range(3)]
+
+    with pytest.raises(ValueError, match="osm found 1 places in BG, fewer than 50% of the 3"):
+        await refresh_places(db_conn, "osm", "BG", [_found("a"), *across], area=area)
+    with pytest.raises(ValueError, match="no osm places found inside BG"):
+        await refresh_places(db_conn, "osm", "BG", across, area=area)
+
+    assert list(await _place_rows(db_conn)) == ["a", "b", "c"]
 
 
 async def test_refresh_places_without_places_changes_nothing(

@@ -32,7 +32,9 @@ Rules for writing and running the tests in this directory.
   the cities
 - **OpenStreetMap in tests:** a test never downloads from Geofabrik. It writes
   an extract with `tests.osm_helpers.write_extract` and serves it to
-  `OsmSource(client)` with an `httpx.MockTransport` of `tests.osm_helpers.geofabrik`
+  `OsmSource(client)` with an `httpx.MockTransport` of
+  `tests.osm_helpers.geofabrik`. The refresh reads only a country with an
+  area: set one with `tests.db_helpers.set_country_geometry`
 - **Cities:** insert cities with `tests.db_helpers.insert_city`
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →

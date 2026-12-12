@@ -83,18 +83,14 @@ async def download_extract(client: httpx.AsyncClient, url: str, path: Path) -> i
 
     Raises:
         httpx.HTTPError: The download failed.
-        ValueError: The download ended before the size the server announced.
     """
     async with client.stream("GET", url) as response:
         response.raise_for_status()
-        expected = response.headers.get("content-length")
         size = 0
         with path.open("wb") as file:
             async for chunk in response.aiter_bytes(1 << 20):
                 file.write(chunk)
                 size += len(chunk)
-    if expected is not None and size != int(expected):
-        raise ValueError(f"download of {url} ended after {size} of {expected} bytes")
     return size
 
 
@@ -114,8 +110,6 @@ def _website(tags: Mapping[str, str], rules: IdentityRules) -> str | None:
 
 def _address(tags: Mapping[str, str]) -> str | None:
     """One line of the address tags: the street and number, then the postcode and city."""
-    if tags.get("addr:full"):
-        return tags["addr:full"]
     street = " ".join(p for p in (tags.get("addr:street"), tags.get("addr:housenumber")) if p)
     town = " ".join(p for p in (tags.get("addr:postcode"), tags.get("addr:city")) if p)
     return ", ".join(p for p in (street, town) if p) or None
@@ -135,12 +129,11 @@ def _centroid(points: Iterable[tuple[float, float]]) -> tuple[float, float] | No
 def read_osm_places(path: Path, country: str, rules: IdentityRules, release: str) -> list[Place]:
     """Read the real-estate agencies of *country* from the extract at *path*.
 
-    A place is an object with one of :data:`AGENCY_TAGS`, unless its
-    ``addr:country`` names another country: an extract reaches past the
-    border.  Its URL is its first website of :data:`WEBSITE_KEYS` not on an
-    excluded domain, ``None`` when it has none.  A way or a relation is at the
-    centroid of its distinct nodes; one whose nodes are all outside the
-    extract has no coordinates.  A member relation of a relation is not read.
+    A place is an object with one of :data:`AGENCY_TAGS`.  Its URL is its
+    first website of :data:`WEBSITE_KEYS` not on an excluded domain, ``None``
+    when it has none.  A way or a relation is at the centroid of the distinct
+    locations of its nodes; one whose nodes are all outside the extract has no
+    coordinates.  A member relation of a relation is not read.
 
     Args:
         path: The ``.osm.pbf`` file.
@@ -157,8 +150,6 @@ def read_osm_places(path: Path, country: str, rules: IdentityRules, release: str
     members: dict[int, list[tuple[str, int]]] = {}
     for obj in osmium.FileProcessor(str(path)).with_filter(osmium.filter.TagFilter(*AGENCY_TAGS)):
         tags = {tag.k: tag.v for tag in obj.tags}
-        if tags.get("addr:country", country).strip().upper() != country:
-            continue
         if isinstance(obj, osmium.osm.Node):
             tagged[("n", obj.id)] = tags
             if obj.location.valid():

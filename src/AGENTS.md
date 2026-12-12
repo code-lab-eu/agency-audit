@@ -31,7 +31,8 @@ tables:
 - `sources.py`: discovery sources, releases, `due_refresh`, failed refreshes,
   the Overture and OpenStreetMap sources
 - `osm.py`: the Geofabrik extracts and the agencies read from them
-- `cities.py`: cities as Overture localities, the city of a place (`locate`)
+- `cities.py`: cities as Overture localities, the area of a country, the city
+  of a place (`locate`)
 - `loop/tick.py`: the daily run
 - `audit/scoring.py`: where the scoring weights are read from; adjust them in
   `audit/scoring_config.yaml`

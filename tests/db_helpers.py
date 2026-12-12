@@ -66,6 +66,18 @@ async def insert_city(
     return city_id
 
 
+async def set_country_geometry(
+    conn: asyncpg.Connection, country: str, lng: float, lat: float, half: float
+) -> None:
+    """Make the area of *country* a square of side ``2 * half`` degrees centred on (*lng*, *lat*).
+
+    The import of the cities stores the area with them (``countries.geometry``).
+    """
+    await conn.execute(
+        "UPDATE countries SET geometry = $2 WHERE iso = $1", country, square_wkb(lng, lat, half)
+    )
+
+
 async def link_city(conn: asyncpg.Connection, website_id: int, city_id: int) -> None:
     """Link a website to a city as discovery does: with an active place of the website there.
 

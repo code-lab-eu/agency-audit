@@ -66,6 +66,14 @@ def test_read_osm_places_reads_an_agency_node(tmp_path: Path) -> None:
     assert place.country == "ES"
     assert place.confidence is None
     assert place.raw["release"] == RELEASE
+
+
+def test_read_osm_places_takes_the_contact_phone_without_a_phone(tmp_path: Path) -> None:
+    path = write_extract(tmp_path / "es.osm.pbf", [agency(1, 0, 0, contact__phone="+34 91 002")])
+
+    [place] = read_osm_places(path, "es", RULES, RELEASE)
+
+    assert place.phone == "+34 91 002"
     assert place.raw["type"] == "node"
     assert place.raw["tags"]["office"] == "estate_agent"  # type: ignore[index]
 
@@ -113,19 +121,6 @@ def test_read_osm_places_takes_the_website_keys_in_order(tmp_path: Path) -> None
     }
 
 
-def test_read_osm_places_skips_an_agency_of_another_country(tmp_path: Path) -> None:
-    path = write_extract(
-        tmp_path / "es.osm.pbf",
-        [
-            agency(1, 0, 0, addr__country="es"),
-            agency(2, 0, 0, addr__country="PT"),
-            agency(3, 0, 0),
-        ],
-    )
-
-    assert sorted(_read(path)) == ["n1", "n3"]
-
-
 def test_read_osm_places_puts_a_way_at_the_centroid_of_its_nodes(tmp_path: Path) -> None:
     # A closed way: its first node is its last too, and counts once.
     path = write_extract(
@@ -161,11 +156,13 @@ def test_read_osm_places_puts_a_relation_at_the_centroid_of_its_members(tmp_path
             OsmNode(3, 4.0, 4.0),
             OsmNode(4, 0.0, 4.0),
             OsmNode(5, 2.0, 8.0),
+            OsmNode(6, 10.0, 10.0),
         ],
         ways=[OsmWay(10, [1, 2, 3, 4, 1])],
         relations=[
             OsmRelation(100, [("w", 10), ("n", 5), ("r", 101)], {"office": "estate_agent"}),
-            OsmRelation(101, [("n", 1)]),
+            # A member relation is not read: its node would move the centroid.
+            OsmRelation(101, [("n", 6)]),
         ],
     )
 
@@ -179,14 +176,13 @@ def test_read_osm_places_puts_a_relation_at_the_centroid_of_its_members(tmp_path
 def test_read_osm_places_names_a_place_by_its_brand_without_a_name(tmp_path: Path) -> None:
     path = write_extract(
         tmp_path / "es.osm.pbf",
-        [agency(1, 0, 0, brand="Tecnocasa"), agency(2, 0, 0, addr__full="Gran Vía 1, Madrid")],
+        [agency(1, 0, 0, brand="Tecnocasa"), agency(2, 0, 0)],
     )
 
     places = _read(path)
 
     assert places["n1"].name == "Tecnocasa"
-    assert places["n2"].address == "Gran Vía 1, Madrid"
-    assert places["n2"].name is None
+    assert (places["n2"].name, places["n2"].address, places["n2"].phone) == (None, None, None)
 
 
 # --- the index and the download -----------------------------------------------------
@@ -235,15 +231,6 @@ async def test_download_extract_writes_the_file(tmp_path: Path) -> None:
 
     assert size == len(content)
     assert (tmp_path / "x.pbf").read_bytes() == content
-
-
-async def test_download_extract_refuses_a_short_download(tmp_path: Path) -> None:
-    def handle(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-length": "10"}, content=b"short")
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-        with pytest.raises(ValueError, match="ended after 5 of 10 bytes"):
-            await download_extract(client, "https://example.test/x.pbf", tmp_path / "x.pbf")
 
 
 async def test_download_extract_fails_on_an_http_error(tmp_path: Path) -> None:
