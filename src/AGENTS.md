@@ -24,15 +24,15 @@ docstrings of its functions. Read them before you change a module or query its
 tables:
 
 - `places.py`: place records per `(source, source_id)`, the website of a place,
-  `refresh_places`, `rebuild_websites`, the website with a Phorge task, the
-  lock order
+  `refresh_places`, `rebuild_websites`, the website with a Phorge task, the lock
+  order
 - `urls.py`: the key and the URL of a website, the identity overrides
   (`IdentityRules`)
 - `sources.py`: discovery sources, releases, `due_refresh`, failed refreshes,
   the Overture and OpenStreetMap sources
 - `osm.py`: the Geofabrik extracts and the agencies read from them
-- `cities.py`: cities as Overture localities, the area of a country, the city
-  of a place (`locate`)
+- `cities.py`: cities as Overture localities, the area of a country, the city of
+  a place (`locate`)
 - `loop/tick.py`: the daily run
 - `audit/scoring.py`: where the scoring weights are read from; adjust them in
   `audit/scoring_config.yaml`
@@ -43,8 +43,8 @@ tables:
 Rules for code that uses these modules:
 
 - Write a place with `agency_audit.places.record_place`, or with
-  `agency_audit.places.refresh_places` for the complete refresh of a source in
-  a country. `website_cities` and `website_place` are views.
+  `agency_audit.places.refresh_places` for the complete refresh of a source in a
+  country. `website_cities` and `website_place` are views.
 - Link a Phorge task with `agency_audit.places.link_phorge_task`, which takes
   the overrides lock so that a rebuild cannot delete the website meanwhile.
 - The identity overrides are rows of `website_identity_overrides`, edited on the

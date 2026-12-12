@@ -40,6 +40,11 @@ jobs:
       - name: Type check (mypy)
         run: uv run --extra dev mypy src/
 
+      # The hooks of .pre-commit-config.yaml on every file, such as rumdl on
+      # the Markdown files; a hook that changes a file fails the step.
+      - name: Pre-commit hooks (prek)
+        run: uv run --extra dev prek run --all-files --show-diff-on-failure
+
   test:
     needs: quality
     runs-on: ubuntu-latest

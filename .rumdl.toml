@@ -1,0 +1,9 @@
+[MD013]
+line-length = 80
+# A command in a code block or a code span cannot be wrapped.
+code-blocks = false
+code-spans = false
+# Wrap prose to the line length, instead of only reporting a long line, and
+# refill a paragraph that an edit left with a short line.
+reflow = true
+reflow-mode = "normalize"

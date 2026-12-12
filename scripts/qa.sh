@@ -2,11 +2,10 @@
 #
 # qa.sh — run the full local QA gate for agency-audit.
 #
-# Mirrors the CI `quality` job (ruff lint, ruff format check, mypy) plus the
-# local test suite, so a green run here means CI should pass too. This is the
-# single source of truth for "is my branch ready to push": AGENTS.md, agents,
-# and a future pre-commit hook should all call this script rather than listing
-# the individual commands.
+# Mirrors the CI `quality` job (ruff lint, ruff format check, mypy, the
+# pre-commit hooks) plus the local test suite, so a green run here means CI should pass too. This is the
+# single source of truth for "is my branch ready to push": AGENTS.md and agents
+# call this script rather than listing the individual commands.
 #
 # Usage:
 #   scripts/qa.sh          Run every check; exit non-zero if any fail.
@@ -83,6 +82,9 @@ run "Lint (ruff check)"          uv run --extra dev ruff check src/ tests/
 run "Format check (ruff format)" uv run --extra dev ruff format --check src/ tests/
 run "No new DB mocks in tests"   uv run python scripts/check_test_db_mocks.py
 run "Type check (mypy)"          uv run --extra dev mypy src/
+# The hooks fix what they can, such as rumdl wrapping Markdown at 80 columns,
+# and fail when they change a file: review the change and run again.
+run "Pre-commit hooks (prek)"     uv run --extra dev prek run --all-files
 run "Tests + coverage (pytest)"  uv run --extra dev pytest --cov=src/agency_audit --cov-report=term-missing
 
 # --- Summary ----------------------------------------------------------------

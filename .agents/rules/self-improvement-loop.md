@@ -14,10 +14,10 @@ it is. Seed the file with the template at the bottom of this rule.
 
 These notes are **ephemeral**: `docs/notes/` is git-ignored and the developer
 purges it regularly. Treat a note as scratch input for the loop, never as a
-source of truth. **Never link to or cite a session note from durable
-documentation** (guides, ADRs, READMEs, skills, rules, code comments) — anything
-worth keeping must be promoted into its proper home when the loop closes
-(section 4).
+source of truth.
+**Never link to or cite a session note from durable documentation** (guides,
+ADRs, READMEs, skills, rules, code comments) — anything worth keeping must be
+promoted into its proper home when the loop closes (section 4).
 
 ## 2. During the session — record noteworthy facts
 
@@ -26,12 +26,13 @@ exact command, file, error, or wording); a finding a future session can act on
 beats a vague summary.
 
 - **Lessons learned** — anything now understood that wasn't before.
-- **Developer corrections** — what the developer pushed back on, and the rule
-  it implies. Cross-check existing memory and rules; flag conflicts.
+- **Developer corrections** — what the developer pushed back on, and the rule it
+  implies. Cross-check existing memory and rules; flag conflicts.
 - **Non-trivial discovery** — how a non-obvious fact was found (the search path,
   not just the answer), so it need not be rediscovered.
 - **Skill gaps** — a task that should have a skill/rule but doesn't.
-- **Repeated attempts** — anything that took several tries to get right, and why.
+- **Repeated attempts** — anything that took several tries to get right, and
+  why.
 - **Inconsistencies & conflicts** — contradictions between docs, rules, memory,
   code, or developer instructions.
 - **Automatable repetition** — actions repeated often enough to become a skill,
@@ -69,12 +70,13 @@ preserve it.
 
 ### Where promoted knowledge lives
 
-Durable knowledge goes into **version-controlled repo homes**, so it is available
-on every machine and to every contributor:
+Durable knowledge goes into **version-controlled repo homes**, so it is
+available on every machine and to every contributor:
 
 - `.agents/rules/` — agent conventions and working practices.
 - `.agents/skills/` — procedures the agent runs.
-- `docs/` — project facts and decisions (guides, and ADRs under `docs/decisions/`).
+- `docs/` — project facts and decisions (guides, and ADRs under
+  `docs/decisions/`).
 
 Do **not** rely on the agent's local memory as a durable home: it is per-machine
 and not version-controlled, so it is invisible on other developers' machines.

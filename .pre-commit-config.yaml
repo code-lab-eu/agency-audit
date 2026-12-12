@@ -1,0 +1,14 @@
+# Run the hooks with prek (`uv run --extra dev prek install` once). Every tool
+# comes from the project's locked dev dependencies, so that the hooks, CI and
+# `scripts/qa.sh` use the same versions.
+repos:
+  - repo: local
+    hooks:
+      # Lint the Markdown files and fix what rumdl can, such as wrapping prose
+      # at 80 columns; the commit stops when it changes a file, so that the
+      # fixes can be reviewed and staged.
+      - id: rumdl
+        name: rumdl
+        entry: uv run --frozen --extra dev rumdl check --fix
+        language: system
+        types: [markdown]

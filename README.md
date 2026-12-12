@@ -22,8 +22,8 @@ The system runs as a single operational pipeline, one country at a time:
 3. **QC** — flag low-confidence results for review.
 4. **Re-audit** — re-run flagged or stale websites.
 
-Results are stored in PostgreSQL and browsable through a built-in FastAPI +
-HTMX dashboard.
+Results are stored in PostgreSQL and browsable through a built-in FastAPI + HTMX
+dashboard.
 
 ## Quick Start
 
@@ -77,11 +77,13 @@ agency-audit application serving the dashboard.
 
 The unit files are in `quadlet/`: the image build, the application, the daily
 run, the PostgreSQL container with its volume, and their network. The timer of
-the daily run is in `systemd/`, because Quadlet does not generate timers. Only the dashboard is
-published, on `127.0.0.1:8000`; the database is not reachable from the host.
+the daily run is in `systemd/`, because Quadlet does not generate timers. Only
+the dashboard is published, on `127.0.0.1:8000`; the database is not reachable
+from the host.
 
 1. Create the database password and the Conduit API token of the Phorge bot
    account as podman secrets:
+
    ```bash
    openssl rand -hex 32 | podman secret create agency-audit-db-password -
    read -rs KEY && printf %s "$KEY" | podman secret create agency-audit-phorge-api-token -
@@ -89,37 +91,44 @@ published, on `127.0.0.1:8000`; the database is not reachable from the host.
 
 2. Link the unit directory into the Podman configuration of your user, load the
    units and start the stack. The first start builds the image:
+
    ```bash
    mkdir -p ~/.config/containers/systemd
    ln -s "$PWD/quadlet" ~/.config/containers/systemd/agency-audit
    systemctl --user daemon-reload
    systemctl --user start agency-audit
    ```
+
    Quadlet follows the link and resolves the build context `..` of
    `agency-audit.build` against the repository. `podman quadlet install` copies
    the units without the repository, so do not use it here.
 
 3. Load the reference data:
+
    ```bash
    podman exec agency-audit agency-audit seed-countries
    podman exec agency-audit agency-audit import-cities
    ```
 
 4. Schedule the [daily run](#daily-run). Quadlet generates
-   `agency-audit-tick.service` from `quadlet/agency-audit-tick.container`;
-   the timer `systemd/agency-audit-tick.timer` starts it every night between
-   03:00 and 04:00, and at the next start of your user instance after a missed
-   run. `systemctl enable` with a full path links the timer into
+   `agency-audit-tick.service` from `quadlet/agency-audit-tick.container`; the
+   timer `systemd/agency-audit-tick.timer` starts it every night between 03:00
+   and 04:00, and at the next start of your user instance after a missed run.
+   `systemctl enable` with a full path links the timer into
    `~/.config/systemd/user/` and enables it:
+
    ```bash
    systemctl --user daemon-reload
    systemctl --user enable --now "$PWD/systemd/agency-audit-tick.timer"
    ```
+
    Start a run by hand, and read the log of the runs:
+
    ```bash
    systemctl --user start agency-audit-tick
    journalctl --user -u agency-audit-tick
    ```
+
    `systemctl --user list-timers agency-audit-tick` shows the next run.
 
 The stack starts at boot when systemd starts your user instance at boot:
@@ -135,9 +144,9 @@ PublishPort=
 PublishPort=127.0.0.1:8123:8000
 ```
 
-After a change to the units, check them with a dry run of the Quadlet
-generator, which prints the systemd units without installing them. The path of
-the generator differs between distributions:
+After a change to the units, check them with a dry run of the Quadlet generator,
+which prints the systemd units without installing them. The path of the
+generator differs between distributions:
 
 ```bash
 QUADLET_UNIT_DIRS="$PWD/quadlet" /usr/lib/systemd/system-generators/podman-system-generator --user --dryrun
@@ -177,15 +186,15 @@ localities: the divisions of subtype `locality` that have an area, with their
 population and Wikidata id, all from OpenStreetMap. `import-cities` reads them
 with DuckDB from the Overture release on S3, without credentials, and replaces
 the cities of each country with them; a city whose locality is gone is deleted.
-It stores the area of the country too, its divisions of subtype `country`
-(land and territorial waters), read in the same pass: the OpenStreetMap
-refresh keeps the places inside it.
-A locality without a population, such as Roeselare, takes the population of its
-Wikidata item from the [Wikidata Query Service](https://query.wikidata.org/),
-and a town or city takes it when it is larger, as Beveren's municipality is
-than the town centre OpenStreetMap counts. A locality without a class, an
-administrative area such as a Spanish comarca, never does. When that read
-fails, the import goes on and logs a warning.
+It stores the area of the country too, its divisions of subtype `country` (land
+and territorial waters), read in the same pass: the OpenStreetMap refresh keeps
+the places inside it. A locality without a population, such as Roeselare, takes
+the population of its Wikidata item from the
+[Wikidata Query Service](https://query.wikidata.org/), and a town or city takes
+it when it is larger, as Beveren's municipality is than the town centre
+OpenStreetMap counts. A locality without a class, an administrative area such as
+a Spanish comarca, never does. When that read fails, the import goes on and logs
+a warning.
 
 ```bash
 # The active countries, from the latest Overture release
@@ -195,25 +204,25 @@ agency-audit import-cities
 agency-audit import-cities --countries ES,BG --release 2026-11-18.0
 ```
 
-Every locality is imported, whatever its population (Spain: 8,653 localities,
-57 s to read on release 2026-11-18.0). The cities of at least
+Every locality is imported, whatever its population (Spain: 8,653 localities, 57
+s to read on release 2026-11-18.0). The cities of at least
 `AGENCY_AUDIT_CITY_MIN_POPULATION` (25,000) inhabitants are audited first and
 make the city list of a country on the dashboard.
 
 A place gets its city by its coordinates: the locality whose polygon contains
 it, tested with DuckDB `spatial`. Overture files some administrative areas as
-localities too, without a class, such as the comarca Barcelonès around
-Barcelona or the districts of Sofia; a locality with a class (city, town,
-village, hamlet) comes first, then the smallest one. After an import, the
-places of the country with coordinates get their city again.
+localities too, without a class, such as the comarca Barcelonès around Barcelona
+or the districts of Sofia; a locality with a class (city, town, village, hamlet)
+comes first, then the smallest one. After an import, the places of the country
+with coordinates get their city again.
 
 ### Discover agencies
 
 Refreshes the places of countries now, as the [daily run](#daily-run) does one
 country at a time: each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` refreshes a
-country from its latest release, unless the country already has that release.
-A refresh that fails changes nothing and is stored, as in the daily run, and
-the command exits with status 1.
+country from its latest release, unless the country already has that release. A
+refresh that fails changes nothing and is stored, as in the daily run, and the
+command exits with status 1.
 
 ```bash
 # The active countries
@@ -272,57 +281,54 @@ amount of work:
 2. Refresh the places of at most one country. The run reads the latest release
    of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
    `["overture", "osm"]`; a name without a source is skipped with a warning;
-   Overture: the
-   [STAC catalog](https://stac.overturemaps.org/catalog.json); releases are
-   monthly; OpenStreetMap: the month, e.g. `2026-12`, so that an active
-   country is refreshed once a month). An active country is due for a source
-   when its stored release of that source is older. Of the due, the run
+   Overture: the [STAC catalog](https://stac.overturemaps.org/catalog.json);
+   releases are monthly; OpenStreetMap: the month, e.g. `2026-12`, so that an
+   active country is refreshed once a month). An active country is due for a
+   source when its stored release of that source is older. Of the due, the run
    refreshes the country that its source refreshed the longest ago, a country
-   never refreshed first, so that no country and no source waits for the
-   others forever; between equals the lowest `discovery_rank` goes first, then
-   the first source. Overture is read per country with DuckDB from S3: the
-   places in the bounding box of the cities of the country with that country
-   in their first address, in the categories `real_estate_agent`,
-   `apartment_agent`, `real_estate_service` and `commercial_real_estate`, and
-   not permanently closed (Spain: about 51,000
-   places, 45 s, 455 MB received). OpenStreetMap is read from the
-   [Geofabrik](https://download.geofabrik.de/europe.html) extract of the
-   country, downloaded to `AGENCY_AUDIT_OSM_DOWNLOAD_DIR` and deleted after the
-   import (Spain 1.5 GB, Germany 4.9 GB): the objects tagged
+   never refreshed first, so that no country and no source waits for the others
+   forever; between equals the lowest `discovery_rank` goes first, then the
+   first source. Overture is read per country with DuckDB from S3: the places in
+   the bounding box of the cities of the country with that country in their
+   first address, in the categories `real_estate_agent`, `apartment_agent`,
+   `real_estate_service` and `commercial_real_estate`, and not permanently
+   closed (Spain: about 51,000 places, 45 s, 455 MB received). OpenStreetMap is
+   read from the [Geofabrik](https://download.geofabrik.de/europe.html) extract
+   of the country, downloaded to `AGENCY_AUDIT_OSM_DOWNLOAD_DIR` and deleted
+   after the import (Spain 1.5 GB, Germany 4.9 GB): the objects tagged
    `office=estate_agent` or `shop=estate_agent`, a node at its location, a way
    or relation at the centroid of its nodes, with the website of the first of
    `website`, `contact:website`, `url` and `brand:website` (Luxembourg, 48 MB:
    152 places, 40 with a website, read in 1 s; Comunidad de Madrid, 86 MB: 603
-   places in 1.8 s). An extract reaches past the border, so a place outside
-   the area of the country is left out (Germany: 20,000 places tested in 13 s);
-   a country without an area, which the import of its [cities](#cities)
-   stores, is not read. San Marino has no extract of its own. The places
-   found are upserted and get the city that contains them, or the nearest city
-   within 20 km when none does (an agency on a pier lies outside the area of
-   its city); the places of the source and country that the refresh did not
-   find are deleted, with the websites left without places and
-   their audits. A website with a Phorge task is never deleted and stays in the
-   lists of its cities and countries: its last place in a city, or in the
-   country when the place has no city, is kept, and the website page shows it
-   as no longer found. It stays queued for audits. The release and
-   the refresh time are stored per country and source (`place_refreshes`). A
-   failed refresh changes nothing; it is stored with its error
-   (`place_refresh_failures`), and the country is tried again after 7 days,
-   once the countries whose refresh did not fail have the release, so the next
-   run refreshes the next due country. The dashboard shows both per country,
-   on `/countries` and on the page of the country: the release and date of the
-   last refresh of each source, and the attempt that failed since, with its
-   error. When every active country has the latest release, the run only
+   places in 1.8 s). An extract reaches past the border, so a place outside the
+   area of the country is left out (Germany: 20,000 places tested in 13 s); a
+   country without an area, which the import of its [cities](#cities) stores, is
+   not read. San Marino has no extract of its own. The places found are upserted
+   and get the city that contains them, or the nearest city within 20 km when
+   none does (an agency on a pier lies outside the area of its city); the places
+   of the source and country that the refresh did not find are deleted, with the
+   websites left without places and their audits. A website with a Phorge task
+   is never deleted and stays in the lists of its cities and countries: its last
+   place in a city, or in the country when the place has no city, is kept, and
+   the website page shows it as no longer found. It stays queued for audits. The
+   release and the refresh time are stored per country and source
+   (`place_refreshes`). A failed refresh changes nothing; it is stored with its
+   error (`place_refresh_failures`), and the country is tried again after 7
+   days, once the countries whose refresh did not fail have the release, so the
+   next run refreshes the next due country. The dashboard shows both per
+   country, on `/countries` and on the page of the country: the release and date
+   of the last refresh of each source, and the attempt that failed since, with
+   its error. When every active country has the latest release, the run only
    audits.
 3. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
-   of the active countries, lowest `discovery_rank` first; within a country,
-   the websites of the most populous city first, then those without a city.
+   of the active countries, lowest `discovery_rank` first; within a country, the
+   websites of the most populous city first, then those without a city.
 4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
-The cities of a country give the places their city and the refresh its
-bounding box. The refresh imports them from its release first, when the country
-has none or they come from an older release (Serbia: 4,734 localities in 50 s;
-Spain: 8,653 in 69 s), so a country that is made active needs no other step.
+The cities of a country give the places their city and the refresh its bounding
+box. The refresh imports them from its release first, when the country has none
+or they come from an older release (Serbia: 4,734 localities in 50 s; Spain:
+8,653 in 69 s), so a country that is made active needs no other step.
 `agency-audit import-cities` does the same by hand.
 
 ```bash
@@ -344,8 +350,8 @@ agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ### MCP server
 
 `agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 4
-tools on the database: `report_website`, `get_unaudited_website`,
-`submit_audit` and `get_stats`.
+tools on the database: `report_website`, `get_unaudited_website`, `submit_audit`
+and `get_stats`.
 
 ```bash
 agency-audit-mcp
@@ -371,11 +377,17 @@ agency-audit reaudit --action trigger --limit 50
 
 ## Development
 
-Install the project with its dev dependencies (ruff, pytest, mypy):
+Install the project with its dev dependencies (ruff, pytest, mypy, rumdl, prek),
+and the pre-commit hooks of `.pre-commit-config.yaml` with prek:
 
 ```bash
 uv sync --extra dev
+uv run --extra dev prek install
 ```
+
+The hooks run on each commit. rumdl checks the Markdown files by the rules of
+`.rumdl.toml` and wraps prose at 80 columns; a commit in which it changes a file
+stops, so that the change can be reviewed and staged.
 
 ### Run on the host
 
@@ -394,9 +406,9 @@ uv run agency-audit stats             # verify the setup
 
 ### Quality gate
 
-`scripts/qa.sh` runs lint, format check, type check, and tests with coverage
-in a single pass — the same checks CI runs. If it is green locally, CI should
-pass too.
+`scripts/qa.sh` runs lint, format check, type check, the pre-commit hooks, and
+tests with coverage in a single pass — the same checks CI runs. If it is green
+locally, CI should pass too.
 
 ```bash
 # All-in-one (mirrors CI)
@@ -424,8 +436,8 @@ uv run ruff format src/ tests/
 
 ### Test data
 
-`src/agency_audit/scripts/seed_test_data.py` populates the database with
-sample agencies and audit records for dashboard development:
+`src/agency_audit/scripts/seed_test_data.py` populates the database with sample
+agencies and audit records for dashboard development:
 
 ```bash
 uv run python src/agency_audit/scripts/seed_test_data.py
