@@ -2,17 +2,17 @@
 
 All tests run against a live PostgreSQL database.
 
-Each test receives a private, pristine database via the ``fresh_db`` fixture
-(conftest.py).  ``fresh_db`` clones a schema-only session template, redirects
-``get_pool()`` onto the private database, seeds it with the canonical reference
-data (44 countries + 20 BG cities), and drops the database on teardown.  No
-manual cleanup is required, and exact-count assertions are safe because the
-database is pristine.
+Each test runs in a transaction that the ``pool_conn`` fixture (conftest.py)
+rolls back at teardown, seeded with the canonical reference data (44 countries
++ 20 BG cities).  No manual cleanup is required, and exact-count assertions are
+safe because the mutable tables start empty.
 
 The MCP tools (``get_unaudited_website``, ``report_website``, ``submit_audit``,
-``get_stats``) all open their own connections via
-``get_pool()``, so the transaction-rollback isolation of the shared ``db_conn``
-fixture cannot reach them — ``fresh_db`` is the correct fit for this module.
+``get_stats``) all open their own connections via ``get_pool()``, which the
+transaction of the shared ``db_conn`` fixture cannot reach; ``pool_conn``
+makes ``get_pool()`` return a pool over the test's connection.  The test of
+the claim of a locked row needs a second connection and uses ``fresh_db``, a
+private database.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from agency_audit.mcp_server import (
 # ---------------------------------------------------------------------------
 
 
-async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_creates_new(pool_conn: asyncpg.Connection) -> None:
     result = await report_website(
         url="https://test-agency-example.com/sofia?utm_source=gmb",
         name="Test Agency",
@@ -52,14 +52,14 @@ async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
     assert "website_id" in result
     assert "city_id" in result
 
-    row = await fresh_db.fetchrow(
+    row = await pool_conn.fetchrow(
         "SELECT url, url_key, label FROM websites WHERE id = $1", result["website_id"]
     )
     assert row["url"] == "https://test-agency-example.com/"
     assert row["url_key"] == "test-agency-example.com"
     assert row["label"] == "Test Agency"
 
-    place = await fresh_db.fetchrow("SELECT * FROM places WHERE id = $1", result["place_id"])
+    place = await pool_conn.fetchrow("SELECT * FROM places WHERE id = $1", result["place_id"])
     assert place["source"] == "overture"
     assert place["source_id"] == "08f1e6b0-overture"
     assert place["url"] == "https://test-agency-example.com/sofia?utm_source=gmb"
@@ -71,21 +71,21 @@ async def test_report_website_creates_new(fresh_db: asyncpg.Connection) -> None:
     assert place["city_id"] == result["city_id"]
     assert json.loads(place["raw"])["name"] == "Test Agency"
 
-    link = await fresh_db.fetchrow(
+    link = await pool_conn.fetchrow(
         "SELECT * FROM website_cities WHERE website_id = $1 AND city_id = $2",
         result["website_id"],
         result["city_id"],
     )
     assert link is not None
 
-    log = await fresh_db.fetchrow(
+    log = await pool_conn.fetchrow(
         "SELECT agent, place_id, status FROM discovery_log WHERE website_id = $1",
         result["website_id"],
     )
     assert tuple(log) == ("overture", result["place_id"], "found")
 
 
-async def test_report_website_same_place_twice(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_same_place_twice(pool_conn: asyncpg.Connection) -> None:
     """A place reported twice is one place and one website, updated by the second report."""
     r1 = await report_website(
         url="https://test-dup-example.com",
@@ -107,7 +107,7 @@ async def test_report_website_same_place_twice(fresh_db: asyncpg.Connection) -> 
     assert r1["created"] is True
     assert r2["created"] is False
 
-    place = await fresh_db.fetchrow(
+    place = await pool_conn.fetchrow(
         "SELECT name, phone, city_id FROM places WHERE id = $1", r1["place_id"]
     )
     assert place["name"] == "Dup Agency Renamed"
@@ -115,7 +115,7 @@ async def test_report_website_same_place_twice(fresh_db: asyncpg.Connection) -> 
     assert place["city_id"] == r1["city_id"], "a place keeps the city it was first reported in"
 
 
-async def test_report_website_rejects_excluded_domain(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_rejects_excluded_domain(pool_conn: asyncpg.Connection) -> None:
     result = await report_website(
         url="https://www.facebook.com/test-agency",
         name="Test Agency",
@@ -124,12 +124,12 @@ async def test_report_website_rejects_excluded_domain(fresh_db: asyncpg.Connecti
         source_id="fb-overture",
     )
     assert "excluded domain" in result["error"]
-    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
-    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
-    assert await fresh_db.fetchval("SELECT count(*) FROM discovery_log") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM places") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM websites") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM discovery_log") == 0
 
 
-async def test_report_website_ignores_tracking_parameters(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_ignores_tracking_parameters(pool_conn: asyncpg.Connection) -> None:
     """Places whose links differ only by tracking parameters share one website."""
     r1 = await report_website(
         url="https://www.test-track-example.com/?utm_campaign=gmb+sofia",
@@ -148,19 +148,19 @@ async def test_report_website_ignores_tracking_parameters(fresh_db: asyncpg.Conn
     assert r1["website_id"] == r2["website_id"]
     assert r1["place_id"] != r2["place_id"]
     assert r2["created"] is False
-    row = await fresh_db.fetchrow(
+    row = await pool_conn.fetchrow(
         "SELECT url, url_key FROM websites WHERE id = $1", r1["website_id"]
     )
     assert row["url"] == "https://www.test-track-example.com/"
     assert row["url_key"] == "test-track-example.com"
-    cities = await fresh_db.fetch(
+    cities = await pool_conn.fetch(
         "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id",
         r1["website_id"],
     )
     assert [c["city_id"] for c in cities] == sorted([r1["city_id"], r2["city_id"]])
 
 
-async def test_report_website_unknown_city(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_unknown_city(pool_conn: asyncpg.Connection) -> None:
     result = await report_website(
         url="https://test-unknown-example.com",
         name="Unknown City Agency",
@@ -171,7 +171,7 @@ async def test_report_website_unknown_city(fresh_db: asyncpg.Connection) -> None
     assert "error" in result
 
 
-async def test_report_website_unknown_source(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_unknown_source(pool_conn: asyncpg.Connection) -> None:
     result = await report_website(
         url="https://test-source-example.com",
         name="Source Agency",
@@ -180,10 +180,10 @@ async def test_report_website_unknown_source(fresh_db: asyncpg.Connection) -> No
         source_id="ChIJ1234",
     )
     assert "unknown source" in result["error"]
-    assert await fresh_db.fetchval("SELECT count(*) FROM websites") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM websites") == 0
 
 
-async def test_report_website_refuses_google_places(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_refuses_google_places(pool_conn: asyncpg.Connection) -> None:
     """Google Maps content may not be stored: the source "google" is gone."""
     result = await report_website(
         url="https://test-source-example.com",
@@ -193,10 +193,10 @@ async def test_report_website_refuses_google_places(fresh_db: asyncpg.Connection
         source_id="ChIJ1234",
     )
     assert result["error"] == "unknown source: google (one of overture, osm)"
-    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM places") == 0
 
 
-async def test_report_website_empty_source_id(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_empty_source_id(pool_conn: asyncpg.Connection) -> None:
     result = await report_website(
         url="https://test-source-example.com",
         name="Source Agency",
@@ -205,12 +205,12 @@ async def test_report_website_empty_source_id(fresh_db: asyncpg.Connection) -> N
         source_id="",
     )
     assert "error" in result
-    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM places") == 0
 
 
 @pytest.mark.parametrize("confidence", [90.0, -0.1, float("nan")])
 async def test_report_website_confidence_out_of_range(
-    fresh_db: asyncpg.Connection, confidence: float
+    pool_conn: asyncpg.Connection, confidence: float
 ) -> None:
     result = await report_website(
         url="https://test-confidence-example.com",
@@ -221,12 +221,12 @@ async def test_report_website_confidence_out_of_range(
         confidence=confidence,
     )
     assert "confidence" in result["error"]
-    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM places") == 0
 
 
-async def test_report_website_city_by_id(fresh_db: asyncpg.Connection) -> None:
+async def test_report_website_city_by_id(pool_conn: asyncpg.Connection) -> None:
     """Report website using numeric city ID."""
-    city_id = await fresh_db.fetchval("SELECT id FROM cities LIMIT 1")
+    city_id = await pool_conn.fetchval("SELECT id FROM cities LIMIT 1")
     result = await report_website(
         url="https://test-byid-example.com",
         name="ByID Agency",
@@ -242,7 +242,7 @@ async def test_report_website_city_by_id(fresh_db: asyncpg.Connection) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_get_unaudited_website_returns_pending(fresh_db: asyncpg.Connection) -> None:
+async def test_get_unaudited_website_returns_pending(pool_conn: asyncpg.Connection) -> None:
     # First report a website (must be visible to the pool's connections)
     await report_website(
         url="https://test-unaudited-example.com",
@@ -261,13 +261,13 @@ async def test_get_unaudited_website_returns_pending(fresh_db: asyncpg.Connectio
     assert [c["slug"] for c in result["cities"]] == ["sofia"]
 
     # Verify it was marked as auditing
-    status = await fresh_db.fetchval(
+    status = await pool_conn.fetchval(
         "SELECT audit_status FROM websites WHERE id = $1", result["id"]
     )
     assert status == "auditing"
 
 
-async def test_get_unaudited_website_none_pending(fresh_db: asyncpg.Connection) -> None:
+async def test_get_unaudited_website_none_pending(pool_conn: asyncpg.Connection) -> None:
     """When no pending websites exist, return error.
 
     The pristine database has zero websites, so there are no unaudited
@@ -282,7 +282,7 @@ async def test_get_unaudited_website_none_pending(fresh_db: asyncpg.Connection) 
 # ---------------------------------------------------------------------------
 
 
-async def test_submit_audit_stores_results(fresh_db: asyncpg.Connection) -> None:
+async def test_submit_audit_stores_results(pool_conn: asyncpg.Connection) -> None:
     # Create a website to audit
     ws = await report_website(
         url="https://test-audit-example.com",
@@ -308,7 +308,7 @@ async def test_submit_audit_stores_results(fresh_db: asyncpg.Connection) -> None
     assert result["website_id"] == website_id
 
     # Verify stored data
-    row = await fresh_db.fetchrow(
+    row = await pool_conn.fetchrow(
         "SELECT audit_data, score, audit_status, last_audited_at FROM websites WHERE id = $1",
         website_id,
     )
@@ -326,7 +326,7 @@ async def test_submit_audit_stores_results(fresh_db: asyncpg.Connection) -> None
     assert audit["notes"] == "Good site, clean structure"
 
 
-async def test_submit_audit_nonexistent_website(fresh_db: asyncpg.Connection) -> None:
+async def test_submit_audit_nonexistent_website(pool_conn: asyncpg.Connection) -> None:
     result = await submit_audit(
         website_id=999999,
         robots_txt_ok=True,
@@ -339,7 +339,7 @@ async def test_submit_audit_nonexistent_website(fresh_db: asyncpg.Connection) ->
     assert "error" in result
 
 
-async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None:
+async def test_submit_audit_negative_score(pool_conn: asyncpg.Connection) -> None:
     """Score can be negative for unsuitable sites."""
     ws = await report_website(
         url="https://test-negative-example.com",
@@ -359,7 +359,7 @@ async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None
     )
     assert result["status"] == "audited"
 
-    score = await fresh_db.fetchval("SELECT score FROM websites WHERE id = $1", ws["website_id"])
+    score = await pool_conn.fetchval("SELECT score FROM websites WHERE id = $1", ws["website_id"])
     assert score == -50
 
 
@@ -368,7 +368,7 @@ async def test_submit_audit_negative_score(fresh_db: asyncpg.Connection) -> None
 # ---------------------------------------------------------------------------
 
 
-async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> None:
+async def test_get_stats_returns_all_fields(pool_conn: asyncpg.Connection) -> None:
     """Stats on a pristine seed: no website."""
     result = await get_stats()
     assert result == {
@@ -379,7 +379,7 @@ async def test_get_stats_returns_all_fields(fresh_db: asyncpg.Connection) -> Non
     }
 
 
-async def test_get_stats_reflects_audit(fresh_db: asyncpg.Connection) -> None:
+async def test_get_stats_reflects_audit(pool_conn: asyncpg.Connection) -> None:
     # Report and audit a website
     ws = await report_website(
         url="https://test-stats-example.com",
@@ -409,7 +409,7 @@ async def test_get_stats_reflects_audit(fresh_db: asyncpg.Connection) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_full_pipeline(fresh_db: asyncpg.Connection) -> None:
+async def test_full_pipeline(pool_conn: asyncpg.Connection) -> None:
     """Test the full discovery → audit pipeline flow."""
     # 1. Report a website for a city
     ws = await report_website(

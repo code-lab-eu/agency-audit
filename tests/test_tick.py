@@ -1,11 +1,13 @@
 """Tests for the daily run (``agency_audit.loop.tick``).
 
-Each test runs against a private database from the ``fresh_db`` fixture
-(conftest.py), seeded with the canonical countries (active: ES, BE, BG, RS;
-discovery ranks 1, 2, 3 and 32) and 20 BG cities. The audit is replaced: it
-marks the website ``audited``.  The Overture source reads a local release
-directory (``tests/overture_helpers.py``), and the STAC catalog names its
-latest release.
+Each test runs in a transaction that the ``pool_conn`` fixture (conftest.py)
+rolls back at teardown, seeded with the canonical countries (active: ES, BE,
+BG, RS; discovery ranks 1, 2, 3 and 32) and 20 BG cities. The audits run with
+one worker, as the pool of ``pool_conn`` has one connection; the test of the
+limit that the workers share runs three on a private database from
+``fresh_db``. The audit is replaced: it marks the website ``audited``.  The
+Overture source reads a local release directory (``tests/overture_helpers.py``),
+and the STAC catalog names its latest release.
 """
 
 from __future__ import annotations
@@ -41,7 +43,8 @@ async def _audited(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "audit_concurrency", 3)
+    # One worker: the pool of pool_conn has one connection.
+    monkeypatch.setattr(settings, "audit_concurrency", 1)
     monkeypatch.setattr(settings, "daily_audit_limit", 100)
     monkeypatch.setattr(settings, "discovery_sources", [])
 
@@ -151,6 +154,8 @@ class TestAudit:
         audit: AsyncMock,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """The workers share the limit."""
+        monkeypatch.setattr(settings, "audit_concurrency", 3)
         monkeypatch.setattr(settings, "daily_audit_limit", 4)
         for n in range(10):
             await _add_website(fresh_db, f"site{n}")
@@ -165,21 +170,21 @@ class TestAudit:
         )
 
     async def test_audits_follow_discovery_rank(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
     ) -> None:
-        rs = await _add_website(fresh_db, "rs", country="RS")
-        bg = await _add_website(fresh_db, "bg", country="BG")
-        es = await _add_website(fresh_db, "es", country="ES")
+        rs = await _add_website(pool_conn, "rs", country="RS")
+        bg = await _add_website(pool_conn, "bg", country="BG")
+        es = await _add_website(pool_conn, "es", country="ES")
 
         await run_tick(audit_limit=2)
 
-        assert await _audit_status(fresh_db, es) == "audited"
-        assert await _audit_status(fresh_db, bg) == "audited"
-        assert await _audit_status(fresh_db, rs) == "pending"
+        assert await _audit_status(pool_conn, es) == "audited"
+        assert await _audit_status(pool_conn, bg) == "audited"
+        assert await _audit_status(pool_conn, rs) == "pending"
 
-    async def test_failed_audits_are_counted(self, fresh_db: asyncpg.Connection) -> None:
-        await _add_website(fresh_db, "ok")
-        await _add_website(fresh_db, "broken")
+    async def test_failed_audits_are_counted(self, pool_conn: asyncpg.Connection) -> None:
+        await _add_website(pool_conn, "ok")
+        await _add_website(pool_conn, "broken")
 
         async def _audit(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
             if "broken" in url:
@@ -195,77 +200,77 @@ class TestAudit:
         assert (result.audited, result.failed) == (1, 1)
 
     async def test_stale_claims_are_released_and_audited(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
     ) -> None:
         stale = await _add_website(
-            fresh_db, "stale", audit_status="auditing", claimed_minutes_ago=600
+            pool_conn, "stale", audit_status="auditing", claimed_minutes_ago=600
         )
 
         result = await run_tick()
 
         assert result.released_websites == 1
-        assert await _audit_status(fresh_db, stale) == "audited"
+        assert await _audit_status(pool_conn, stale) == "audited"
 
     async def test_locked_countries_are_never_audited(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
     ) -> None:
-        locked = await _add_website(fresh_db, "de", country="DE")
+        locked = await _add_website(pool_conn, "de", country="DE")
 
         await run_tick()
 
         audit.assert_not_awaited()
-        assert await _audit_status(fresh_db, locked) == "pending"
+        assert await _audit_status(pool_conn, locked) == "pending"
 
     async def test_websites_without_a_city_come_after_those_with_one(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
     ) -> None:
-        rural = await fresh_db.fetchval(
+        rural = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label)"
             " VALUES ('https://rural-example.com/', 'rural-example.com', 'rural') RETURNING id"
         )
-        await fresh_db.execute(
+        await pool_conn.execute(
             "INSERT INTO places (source, source_id, url, url_key, country)"
             " VALUES ('overture', 'rural', 'https://rural-example.com/', 'rural-example.com', 'BG')"
         )
-        varna = await _add_website(fresh_db, "varna")
-        await fresh_db.execute(
+        varna = await _add_website(pool_conn, "varna")
+        await pool_conn.execute(
             "UPDATE places SET city_id = (SELECT id FROM cities WHERE slug = 'varna')"
             " WHERE url_key = 'varna-example.com'"
         )
-        sofia = await _add_website(fresh_db, "sofia")
+        sofia = await _add_website(pool_conn, "sofia")
 
         await run_tick(audit_limit=2)
 
-        assert await _audit_status(fresh_db, sofia) == "audited"
-        assert await _audit_status(fresh_db, varna) == "audited"
-        assert await _audit_status(fresh_db, rural) == "pending"
+        assert await _audit_status(pool_conn, sofia) == "audited"
+        assert await _audit_status(pool_conn, varna) == "audited"
+        assert await _audit_status(pool_conn, rural) == "pending"
 
         await run_tick(audit_limit=2)
 
-        assert await _audit_status(fresh_db, rural) == "audited"
+        assert await _audit_status(pool_conn, rural) == "audited"
 
     async def test_website_with_a_phorge_task_and_no_place_stays_queued(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
     ) -> None:
-        linked = await fresh_db.fetchval(
+        linked = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label, phorge_task_id)"
             " VALUES ('https://gone-example.com/', 'gone-example.com', 'gone', 12) RETURNING id"
         )
 
         await run_tick()
 
-        assert await _audit_status(fresh_db, linked) == "audited"
+        assert await _audit_status(pool_conn, linked) == "audited"
 
 
 class TestRefresh:
     async def test_the_active_country_refreshed_the_longest_ago_is_refreshed(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
         # ES and BG have an older release; ES has the lower rank, BG the older refresh.
-        await _refreshed(fresh_db, "BE", "RS")
-        await store_refresh(fresh_db, "overture", "ES", "2026-10-21.0", 1)
-        await store_refresh(fresh_db, "overture", "BG", "2026-10-21.0", 1)
-        await fresh_db.execute(
+        await _refreshed(pool_conn, "BE", "RS")
+        await store_refresh(pool_conn, "overture", "ES", "2026-10-21.0", 1)
+        await store_refresh(pool_conn, "overture", "BG", "2026-10-21.0", 1)
+        await pool_conn.execute(
             "UPDATE place_refreshes SET refreshed_at = now() - interval '30 days'"
             " WHERE country = 'BG'"
         )
@@ -277,7 +282,7 @@ class TestRefresh:
         assert result.refresh is not None
         assert result.refresh.found == 3
         assert result.refresh_error is None
-        places = await fresh_db.fetch(
+        places = await pool_conn.fetch(
             "SELECT source_id, country, city_id IS NOT NULL AS in_city FROM places ORDER BY 1"
         )
         assert [tuple(p) for p in places] == [
@@ -286,59 +291,59 @@ class TestRefresh:
             ("bg-rural", "BG", False),
         ]
         assert (
-            await fresh_db.fetchval("SELECT release FROM place_refreshes WHERE country = 'BG'")
+            await pool_conn.fetchval("SELECT release FROM place_refreshes WHERE country = 'BG'")
             == RELEASE
         )
         # The websites found are audited by the same run.
         assert result.audited == 3
 
     async def test_a_country_never_refreshed_is_due(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
-        await _refreshed(fresh_db, "ES")
-        await insert_city(fresh_db, "brussels", 1_200_000, country="BE", lng=4.35, lat=50.85)
+        await _refreshed(pool_conn, "ES")
+        await insert_city(pool_conn, "brussels", 1_200_000, country="BE", lng=4.35, lat=50.85)
 
         result = await run_tick()
 
         assert result.country == "BE"
-        assert await fresh_db.fetchval("SELECT count(*) FROM places WHERE country = 'BE'") == 1
+        assert await pool_conn.fetchval("SELECT count(*) FROM places WHERE country = 'BE'") == 1
 
     async def test_only_audits_when_every_active_country_has_the_latest_release(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
-        await _refreshed(fresh_db, "ES", "BE", "BG", "RS")
-        site = await _add_website(fresh_db, "site")
+        await _refreshed(pool_conn, "ES", "BE", "BG", "RS")
+        site = await _add_website(pool_conn, "site")
 
         result = await run_tick()
 
         assert (result.country, result.refresh, result.refresh_error) == (None, None, None)
-        assert await _audit_status(fresh_db, site) == "audited"
-        assert not await fresh_db.fetchval("SELECT count(*) FROM places WHERE source = 'overture'")
+        assert await _audit_status(pool_conn, site) == "audited"
+        assert not await pool_conn.fetchval("SELECT count(*) FROM places WHERE source = 'overture'")
         assert result.summary() == "Tick: 1 audited, 0 failed, no refresh due"
 
     async def test_locked_countries_are_never_refreshed(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
-        await _refreshed(fresh_db, "ES", "BE", "BG", "RS")
+        await _refreshed(pool_conn, "ES", "BE", "BG", "RS")
 
         result = await run_tick()
 
         assert result.country is None
-        assert not await fresh_db.fetchval(
+        assert not await pool_conn.fetchval(
             "SELECT count(*) FROM place_refreshes WHERE country = 'DE'"
         )
 
     async def test_a_newer_release_deletes_the_places_not_found(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
-        await _refreshed(fresh_db, "ES", "BE", "RS")
-        await store_refresh(fresh_db, "overture", "BG", "2026-10-21.0", 1)
-        await fresh_db.execute(
+        await _refreshed(pool_conn, "ES", "BE", "RS")
+        await store_refresh(pool_conn, "overture", "BG", "2026-10-21.0", 1)
+        await pool_conn.execute(
             "INSERT INTO places (source, source_id, url, url_key, country)"
             " VALUES ('overture', 'bg-closed', 'https://closed-example.com/',"
             " 'closed-example.com', 'BG')"
         )
-        await fresh_db.execute(
+        await pool_conn.execute(
             "INSERT INTO websites (url, url_key, label)"
             " VALUES ('https://closed-example.com/', 'closed-example.com', 'closed')"
         )
@@ -348,13 +353,13 @@ class TestRefresh:
         assert result.refresh is not None
         assert result.refresh.places.deleted == 1
         assert result.refresh.places.websites.websites_deleted == 1
-        assert not await fresh_db.fetchval(
+        assert not await pool_conn.fetchval(
             "SELECT count(*) FROM websites WHERE url_key = 'closed-example.com'"
         )
 
     async def test_failed_refresh_changes_nothing_and_audits_go_on(
         self,
-        fresh_db: asyncpg.Connection,
+        pool_conn: asyncpg.Connection,
         audit: AsyncMock,
         overture: AsyncMock,
         monkeypatch: pytest.MonkeyPatch,
@@ -363,8 +368,8 @@ class TestRefresh:
         monkeypatch.setitem(
             sources.SOURCES, "overture", lambda: OvertureSource(str(tmp_path / "missing"))
         )
-        await insert_city(fresh_db, "madrid", 3_300_000, country="ES", lng=-3.70, lat=40.42)
-        site = await _add_website(fresh_db, "site")
+        await insert_city(pool_conn, "madrid", 3_300_000, country="ES", lng=-3.70, lat=40.42)
+        site = await _add_website(pool_conn, "site")
 
         result = await run_tick()
 
@@ -373,22 +378,22 @@ class TestRefresh:
         assert result.summary().startswith(
             f"Tick: 1 audited, 0 failed, refresh of ES from overture {RELEASE} failed: "
         )
-        assert await _audit_status(fresh_db, site) == "audited"
-        assert not await fresh_db.fetchval("SELECT count(*) FROM place_refreshes")
-        failure = await fresh_db.fetchrow(
+        assert await _audit_status(pool_conn, site) == "audited"
+        assert not await pool_conn.fetchval("SELECT count(*) FROM place_refreshes")
+        failure = await pool_conn.fetchrow(
             "SELECT source, country, release, error FROM place_refresh_failures"
         )
         assert tuple(failure) == ("overture", "ES", RELEASE, result.refresh_error)
 
     async def test_audits_go_on_when_the_failure_cannot_be_stored(
         self,
-        fresh_db: asyncpg.Connection,
+        pool_conn: asyncpg.Connection,
         audit: AsyncMock,
         overture: AsyncMock,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         # ES has no cities, so its refresh fails; then the database goes away.
-        site = await _add_website(fresh_db, "site")
+        site = await _add_website(pool_conn, "site")
         lost = AsyncMock(side_effect=OSError("connection lost"))
 
         with (
@@ -402,15 +407,15 @@ class TestRefresh:
         assert result.refresh_error is not None
         assert "ES has no cities" in result.refresh_error
         assert "The failed overture refresh of ES could not be stored" in caplog.text
-        assert await _audit_status(fresh_db, site) == "audited"
-        summary = await fresh_db.fetchval("SELECT summary FROM audit_log WHERE run_type = 'tick'")
+        assert await _audit_status(pool_conn, site) == "audited"
+        summary = await pool_conn.fetchval("SELECT summary FROM audit_log WHERE run_type = 'tick'")
         assert result.summary() in summary
 
     async def test_a_failing_country_does_not_hold_up_the_next(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
         # ES has no cities, so its refresh fails; BE is due after it.
-        await insert_city(fresh_db, "brussels", 1_200_000, country="BE", lng=4.35, lat=50.85)
+        await insert_city(pool_conn, "brussels", 1_200_000, country="BE", lng=4.35, lat=50.85)
 
         first = await run_tick()
         second = await run_tick()
@@ -421,11 +426,11 @@ class TestRefresh:
         assert second.country == "BE"
         assert second.refresh is not None
         assert second.refresh.found == 1
-        assert await fresh_db.fetchval("SELECT count(*) FROM place_refresh_failures") == 1
+        assert await pool_conn.fetchval("SELECT count(*) FROM place_refresh_failures") == 1
 
     async def test_a_due_country_of_one_source_does_not_hold_up_another_source(
         self,
-        fresh_db: asyncpg.Connection,
+        pool_conn: asyncpg.Connection,
         audit: AsyncMock,
         overture: AsyncMock,
         monkeypatch: pytest.MonkeyPatch,
@@ -433,12 +438,12 @@ class TestRefresh:
         monkeypatch.setattr(settings, "discovery_sources", ["overture", "other"])
         monkeypatch.setitem(sources.SOURCES, "other", _OtherSource)
         # Overture has a newer release for ES; the other source refreshed BG longer ago.
-        await _refreshed(fresh_db, "BE", "BG", "RS")
-        await store_refresh(fresh_db, "overture", "ES", "2026-10-21.0", 1)
+        await _refreshed(pool_conn, "BE", "BG", "RS")
+        await store_refresh(pool_conn, "overture", "ES", "2026-10-21.0", 1)
         for country in ("ES", "BE", "RS"):
-            await store_refresh(fresh_db, "other", country, _OtherSource.RELEASE, 0)
-        await store_refresh(fresh_db, "other", "BG", "2026-11-01", 0)
-        await fresh_db.execute(
+            await store_refresh(pool_conn, "other", country, _OtherSource.RELEASE, 0)
+        await store_refresh(pool_conn, "other", "BG", "2026-11-01", 0)
+        await pool_conn.execute(
             "UPDATE place_refreshes SET refreshed_at = now() - interval '30 days'"
             " WHERE source = 'other' AND country = 'BG'"
         )
@@ -451,27 +456,27 @@ class TestRefresh:
         assert (second.source, second.country) == ("overture", "ES")
 
     async def test_unreadable_catalog_skips_the_refresh(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
         overture.side_effect = RuntimeError("catalog down")
-        site = await _add_website(fresh_db, "site")
+        site = await _add_website(pool_conn, "site")
 
         result = await run_tick()
 
         assert result.country is None
         assert result.refresh_error == "latest overture release unknown: catalog down"
-        assert await _audit_status(fresh_db, site) == "audited"
+        assert await _audit_status(pool_conn, site) == "audited"
 
     async def test_unknown_source_is_skipped(
         self,
-        fresh_db: asyncpg.Connection,
+        pool_conn: asyncpg.Connection,
         audit: AsyncMock,
         overture: AsyncMock,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         monkeypatch.setattr(settings, "discovery_sources", ["osm-missing", "overture"])
-        await _refreshed(fresh_db, "ES")
+        await _refreshed(pool_conn, "ES")
 
         with caplog.at_level(logging.WARNING, logger="agency_audit.sources"):
             result = await run_tick()
@@ -482,13 +487,13 @@ class TestRefresh:
 
 class TestLog:
     async def test_summary_is_written_to_audit_log(
-        self, fresh_db: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
     ) -> None:
-        await _refreshed(fresh_db, "ES", "BE")
+        await _refreshed(pool_conn, "ES", "BE")
 
         result = await run_tick()
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT run_type, country, items_processed, items_succeeded, items_failed, summary "
             "FROM audit_log"
         )

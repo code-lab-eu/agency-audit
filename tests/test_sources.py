@@ -697,7 +697,7 @@ def _configure(monkeypatch: pytest.MonkeyPatch, *configured: _Source | OvertureS
 
 
 async def test_refresh_country_refreshes_each_source_without_its_latest_release(
-    fresh_db: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
+    pool_conn: asyncpg.Connection, releases: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agency_audit.db import get_pool
 
@@ -709,8 +709,8 @@ async def test_refresh_country_refreshes_each_source_without_its_latest_release(
         _Source("newer"),
         _Source("unknown", release_error="catalog down"),
     )
-    await store_refresh(fresh_db, "current", "BG", RELEASE, 0)
-    await store_refresh(fresh_db, "newer", "BG", NEXT, 0)
+    await store_refresh(pool_conn, "current", "BG", RELEASE, 0)
+    await store_refresh(pool_conn, "newer", "BG", NEXT, 0)
     pool = await get_pool()
 
     result = await refresh_country(pool, "bg")
@@ -720,7 +720,7 @@ async def test_refresh_country_refreshes_each_source_without_its_latest_release(
     assert (result.found, result.websites_created) == (3, 3)
     assert result.current == ["current", "newer"]
     assert result.errors == ["latest unknown release unknown: catalog down"]
-    assert await _places(fresh_db) == ["gone", "kept", "linked"]
+    assert await _places(pool_conn) == ["gone", "kept", "linked"]
 
     again = await refresh_country(pool, "BG")
 
@@ -729,7 +729,7 @@ async def test_refresh_country_refreshes_each_source_without_its_latest_release(
 
 
 async def test_refresh_country_stores_a_failed_refresh_and_goes_on(
-    fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    pool_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agency_audit.db import get_pool
 
@@ -740,7 +740,7 @@ async def test_refresh_country_stores_a_failed_refresh_and_goes_on(
 
     assert [r.source for r in result.refreshed] == ["fine"]
     assert result.errors == [f"broken refresh of BG from {RELEASE} failed: no places"]
-    failure = await fresh_db.fetchrow(
+    failure = await pool_conn.fetchrow(
         "SELECT source, country, release, error FROM place_refresh_failures"
     )
     assert tuple(failure) == ("broken", "BG", RELEASE, "no places")
