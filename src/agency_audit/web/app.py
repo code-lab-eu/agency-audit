@@ -182,17 +182,17 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
             ),
             website_stats AS (
                 SELECT country,
-                       count(*) AS websites_total,
-                       count(*) FILTER (WHERE audit_status = 'audited') AS websites_audited,
-                       coalesce(avg(score) FILTER (WHERE audit_status = 'audited'), 0)
+                       COUNT(*) AS websites_total,
+                       COUNT(*) FILTER (WHERE audit_status = 'audited') AS websites_audited,
+                       coalesce(AVG(score) FILTER (WHERE audit_status = 'audited'), 0)
                            ::numeric(10,2) AS avg_score
                 FROM country_websites
                 GROUP BY country
             ),
             city_stats AS (
                 SELECT ci.country,
-                       count(*) AS cities,
-                       count(*) FILTER (WHERE EXISTS (
+                       COUNT(*) AS cities,
+                       COUNT(*) FILTER (WHERE EXISTS (
                            SELECT 1 FROM website_cities wc WHERE wc.city_id = ci.id
                        )) AS cities_covered
                 FROM cities ci
