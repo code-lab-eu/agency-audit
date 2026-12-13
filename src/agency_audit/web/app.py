@@ -146,7 +146,10 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
 
 CITY_COVERAGE_TARGET = 20
 """The percentage of a country's cities, of at least ``city_min_population``
-inhabitants, that should have a website: the target the Countries page marks."""
+inhabitants, that should have a website with a Phorge task: the target the
+Countries page marks. A Phorge task records the decision to scrape a website
+for the Real Estate Radar search engine; the team unlocks the next country
+when the scrapers cover this share of the current one."""
 
 
 def _country_row_context() -> dict[str, int]:
@@ -162,8 +165,8 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
 
     A row has the rank, whether the country is unlocked (``active``), its cities
     of at least ``city_min_population`` inhabitants (``cities``) with those that
-    have a website (``cities_covered``) and their percentage (``coverage``,
-    None without cities), its websites (those with a place in the country, as
+    have a website with a Phorge task (``cities_covered``) and their percentage
+    (``coverage``, None without cities), its websites (those with a place in the country, as
     on its page) with the audited ones and their average score, and the
     refresh state of its places.
     """
@@ -193,7 +196,10 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
                 SELECT ci.country,
                        COUNT(*) AS cities,
                        COUNT(*) FILTER (WHERE EXISTS (
-                           SELECT 1 FROM website_cities wc WHERE wc.city_id = ci.id
+                           SELECT 1
+                           FROM website_cities wc
+                           JOIN websites w ON w.id = wc.website_id
+                           WHERE wc.city_id = ci.id AND w.phorge_task_id IS NOT NULL
                        )) AS cities_covered
                 FROM cities ci
                 WHERE ci.population >= $2 AND ($1::text IS NULL OR ci.country = $1)

@@ -330,8 +330,9 @@ def _coverage_bar(html: str, iso: str) -> tuple[str, str]:
 async def test_countries_show_city_coverage_and_websites_audited(
     client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
 ) -> None:
-    """Of the cities of at least city_min_population, those with a website, against the
-    target; the websites with a place in the country, audited of all."""
+    """Of the cities of at least city_min_population, those with a website that has a
+    Phorge task, against the target; the websites with a place in the country, audited
+    of all."""
     cities = [
         await insert_city(fresh_db, f"be-city-{n}", 100_000 - n, country="BE") for n in range(5)
     ]
@@ -349,10 +350,16 @@ async def test_countries_show_city_coverage_and_websites_audited(
                 status,
             )
         )
-    # Two websites in the largest city, one in a town below the threshold and one
-    # in a city without a population: 1 of the 5 cities has a website, the target.
+    # Websites 0 and 2 have a Phorge task.
+    await fresh_db.execute(
+        "UPDATE websites SET phorge_task_id = 1000 + id WHERE id = ANY($1::int[])",
+        [websites[0], websites[2]],
+    )
+    # A website with a task in the largest city, one without a task in the second,
+    # one with a task in a town below the threshold and one in a city without a
+    # population: 1 of the 5 cities has a website with a task, the target.
     await link_city(fresh_db, websites[0], cities[0])
-    await link_city(fresh_db, websites[1], cities[0])
+    await link_city(fresh_db, websites[1], cities[1])
     await link_city(fresh_db, websites[2], town)
     await link_city(fresh_db, websites[3], no_population)
     # A website in two Belgian cities counts once, in the total and in the average.
@@ -394,8 +401,8 @@ async def test_countries_bar_below_the_target_by_less_than_a_tenth(
 ) -> None:
     """80 of 401 cities, 19.95%, shows as 20.0% but stays below the target of 20%."""
     website = await fresh_db.fetchval(
-        "INSERT INTO websites (url, url_key, label) "
-        "VALUES ('https://rs.example.com', 'rs.example.com', 'Agency') RETURNING id"
+        "INSERT INTO websites (url, url_key, label, phorge_task_id) "
+        "VALUES ('https://rs.example.com', 'rs.example.com', 'Agency', 1000) RETURNING id"
     )
     for n in range(401):
         city = await insert_city(fresh_db, f"rs-city-{n}", 100_000 - n, country="RS")
@@ -1199,6 +1206,13 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
         website_id = row["id"]
         await link_city(conn, website_id, sofia_id)
 
+    # A website without a Phorge task does not cover its city.
+    result = await _country_list(_app_pool)
+    bg = [r for r in result if r["iso"] == "BG"][0]
+    assert bg["cities_covered"] == 0
+
+    async with _app_pool.acquire() as conn:
+        await conn.execute("UPDATE websites SET phorge_task_id = 1426 WHERE id = $1", website_id)
     result = await _country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
     assert bg["cities_covered"] == 1

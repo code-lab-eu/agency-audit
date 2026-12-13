@@ -349,10 +349,12 @@ agency-audit serve --host 127.0.0.1 --port 8080 --reload
 
 The page `/countries` lists every country in `discovery_rank` order: whether it
 is unlocked (`countries.active`), a bar of its cities of at least
-`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants that have a website, with a line
-at the target of 20%, and its websites audited of all. Its Unlock and Lock
-buttons set `active`, after a confirmation: the [daily run](#daily-run)
-refreshes and audits the unlocked countries only.
+`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants that have a website with a Phorge
+task, with a line at the target of 20%, and its websites audited of all. A
+Phorge task records the decision to scrape a website for the search engine: the
+next country is unlocked when the scrapers cover 20% of the current one. Its
+Unlock and Lock buttons set `active`, after a confirmation: the
+[daily run](#daily-run) refreshes and audits the unlocked countries only.
 
 ### MCP server
 
