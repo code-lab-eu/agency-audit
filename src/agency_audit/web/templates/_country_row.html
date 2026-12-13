@@ -6,11 +6,11 @@
     </td>
     <td class="position-relative z-2">
         {% if c.active %}
-        {% set action = "Deactivate " ~ c.label %}
-        {% set question = action ~ "? The daily run no longer discovers or audits its agencies." %}
+        {% set action = 'Deactivate ' ~ c.label %}
+        {% set question = action ~ '? The daily run no longer discovers or audits its agencies.' %}
         {% else %}
-        {% set action = "Activate " ~ c.label %}
-        {% set question = action ~ "? The daily run then discovers and audits its agencies." %}
+        {% set action = 'Activate ' ~ c.label %}
+        {% set question = action ~ '? The daily run then discovers and audits its agencies.' %}
         {% endif %}
         {# The click asks first: cancelling it leaves the switch as it was, and no change event fires. #}
         <div class="form-check form-switch mb-0">
@@ -28,7 +28,7 @@
     </td>
     <td class="position-relative z-2">
         {% if c.cities %}
-        {% set coverage = "%.1f" | format(c.coverage) %}
+        {% set coverage = '%.1f' | format(c.coverage) %}
         <div class="d-flex align-items-center gap-2">
             <div class="progress coverage flex-grow-1" role="progressbar"
                  aria-label="Cities of {{ c.label }} covered"

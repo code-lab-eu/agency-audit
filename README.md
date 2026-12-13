@@ -62,7 +62,7 @@ agency-audit application serving the dashboard.
    ```
 
    `import-cities` reads the [cities](#cities) and the areas of the active
-   countries from Overture Maps; run it again after a country is unlocked.
+   countries from Overture Maps; run it again after a country is activated.
 
 4. Verify everything is running:
 
