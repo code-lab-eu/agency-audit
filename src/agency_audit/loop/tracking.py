@@ -263,22 +263,36 @@ async def get_progress() -> dict[str, Any]:
             "SELECT ROUND(AVG(score), 1) FROM websites WHERE audit_status = 'audited'"
         )
 
-        # Per-country breakdown
+        # Per-country breakdown. A website linked to several cities of a country
+        # counts once in its average: country_scores averages the distinct
+        # (country, website) pairs.
         per_country = await conn.fetch(
-            """SELECT
+            """WITH country_scores AS (
+                   SELECT country, ROUND(AVG(score), 1) AS avg_score
+                   FROM (
+                       SELECT DISTINCT ci.country, w.id, w.score
+                       FROM cities ci
+                       JOIN website_cities wc ON wc.city_id = ci.id
+                       JOIN websites w ON w.id = wc.website_id
+                       WHERE w.audit_status = 'audited'
+                   ) AS audited
+                   GROUP BY country
+               )
+               SELECT
                    c.iso,
                    c.label,
                    COUNT(DISTINCT ci.id) FILTER (WHERE ci.population >= $1) AS total_cities,
                    COUNT(DISTINCT w.id) AS total_websites,
                    COUNT(DISTINCT w.id) FILTER (WHERE w.audit_status = 'audited')
                        AS websites_audited,
-                   ROUND(AVG(w.score) FILTER (WHERE w.audit_status = 'audited'), 1) AS avg_score
+                   s.avg_score
                FROM countries c
+               LEFT JOIN country_scores s ON s.country = c.iso
                LEFT JOIN cities ci ON ci.country = c.iso
                LEFT JOIN website_cities wc ON wc.city_id = ci.id
                LEFT JOIN websites w ON w.id = wc.website_id
                WHERE c.active = true
-               GROUP BY c.iso, c.label
+               GROUP BY c.iso, c.label, s.avg_score
                ORDER BY c.label""",
             settings.city_min_population,
         )
