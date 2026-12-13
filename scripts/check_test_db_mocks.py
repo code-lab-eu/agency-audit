@@ -47,6 +47,7 @@ TESTS_DIR = Path(__file__).resolve().parents[1] / "tests"
 # Files where mocking is correct *by design* — they test connection/runner
 # plumbing, not SQL semantics, so they are permanently exempt.
 ALLOWED: dict[str, str] = {
+    "test_check_test_db_mocks.py": "tests this check; its sample sources hold the mocks it flags",
     "test_db.py": "tests pool lifecycle (get_pool/close_pool), not SQL",
     "test_migrations.py": (
         "tests the migration runner's version-tracking logic; the migration SQL "
@@ -61,11 +62,19 @@ KNOWN_DEBT: set[str] = set()
 
 IGNORE_MARKER = "db-mock-check: ignore"
 
-# Unambiguous signals that a test is mocking the asyncpg database layer.
+# Unambiguous signals that a test is mocking the asyncpg database layer. Each
+# pattern is matched against the whole file: ``[ \t]`` keeps a match on one line,
+# ``\s`` lets it span the lines of a call that ruff format splits.
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "patching the connection pool",
-        re.compile(r"""patch\(\s*["'][^"']*\.(get_pool|create_pool)["']"""),
+        re.compile(r"""patch\([ \t]*["'][^"'\n]*\.(get_pool|create_pool)["']"""),
+    ),
+    (
+        # patch.object(DiscoveryPipeline, "_get_pool", ...): the first argument
+        # ends at its comma, so the match never runs past the attribute name.
+        "patching the connection pool",
+        re.compile(r"""patch\.object\(\s*[^,]+?,\s*["'](_get_pool|get_pool|create_pool)["']"""),
     ),
     (
         "stubbing an asyncpg cursor method return value",
@@ -92,15 +101,25 @@ If a flagged line is genuinely not a database call, append the comment
 
 
 def _scan(path: Path) -> list[tuple[int, str, str]]:
-    """Return (line_no, label, source) for each DB-mock signal in *path*."""
-    hits: list[tuple[int, str, str]] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if IGNORE_MARKER in line:
-            continue
-        for label, pattern in PATTERNS:
-            if pattern.search(line):
-                hits.append((lineno, label, line.strip()))
-    return hits
+    """Return (line_no, label, source) for each DB-mock signal in *path*.
+
+    A signal is ignored when ``IGNORE_MARKER`` is on any line that its match
+    spans; it is reported at the first of those lines.
+    """
+    text = path.read_text(encoding="utf-8")
+    # Split on "\n" only, the same line break that counts ``first`` and ``last``
+    # below: str.splitlines() also breaks on \f, \x1c, \u2028 and others, which
+    # would shift the indices once a string literal holds one of them.
+    lines = text.split("\n")
+    hits: set[tuple[int, str, str]] = set()
+    for label, pattern in PATTERNS:
+        for match in pattern.finditer(text):
+            first = text.count("\n", 0, match.start())
+            last = text.count("\n", 0, match.end())
+            if any(IGNORE_MARKER in line for line in lines[first : last + 1]):
+                continue
+            hits.add((first + 1, label, lines[first].strip()))
+    return sorted(hits)
 
 
 def main() -> int:
