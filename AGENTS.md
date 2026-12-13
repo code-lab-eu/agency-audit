@@ -9,8 +9,8 @@ stay in its database and dashboard.
 Core flow: refresh the places of a country from the discovery sources (Overture
 Maps Places, OpenStreetMap) → audit each site with 7 checks → score 0–100 →
 queue re-audits for stale entries. `agency-audit tick`, the daily run, refreshes
-one country per new source release and audits; `agency-audit run` runs the
-full loop (discover → audit → QC → reaudit) for one country.
+one country per new source release and audits; `agency-audit run` runs the full
+loop (discover → audit → QC → reaudit) for one country.
 
 ## Every session
 
@@ -45,18 +45,20 @@ to scrape that website. Every change keeps it on the same website.
 ## QA gate
 
 Run `scripts/qa.sh` before every push; it must pass. It runs the checks of CI
-(lint, format, types, tests); `scripts/qa.sh --fix` applies the ruff fixes
-first. Run a single tool as `uv run --extra dev mypy src/`, never with `uvx`:
-its older Python reports false syntax errors on PEP 695 generics.
+(lint, format, types, the pre-commit hooks, tests); `scripts/qa.sh --fix`
+applies the ruff fixes first. Run a single tool as
+`uv run --extra dev mypy src/`, never with `uvx`: its older Python reports false
+syntax errors on PEP 695 generics.
 
 ## Branches, commits and pull requests
 
 - Several agents work in parallel: start every branch from the latest remote
   `master`, before you change any code. Stale branches cause merge conflicts.
 - Title a commit with its task number and a capitalised sentence in the
-  imperative that ends with a period: `T1452: Refuse a refresh that finds fewer
-  than half of the stored places.` A commit without a task has the sentence
-  alone. The history before December 2026 has another form.
+  imperative that ends with a period:
+  `T1452: Refuse a refresh that finds fewer than half of the stored places.` A
+  commit without a task has the sentence alone. The history before December 2026
+  has another form.
 - Publish with `scripts/open-pr.sh --title "..." --body "..."`: it merges
   `origin/master`, runs `scripts/qa.sh`, pushes, opens the pull request against
   `master` unless the branch has one, and watches CI. Run it again after new
