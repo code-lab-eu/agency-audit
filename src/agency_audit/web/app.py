@@ -144,44 +144,79 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     }
 
 
-async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+#: The number of largest cities of a country whose discovery the Countries page shows.
+LARGEST_CITIES = 5
+
+
+async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict[str, Any]]:
+    """Every country in ``discovery_rank`` order, or the country *iso* alone when given.
+
+    A row has the rank, whether the country is unlocked (``active``), how many
+    of its :data:`LARGEST_CITIES` most populous cities have a website
+    (``largest_cities_discovered`` of ``largest_cities``, fewer when the
+    country has fewer cities with a population), its websites (those with a
+    place in the country, as on its page) with the audited ones and their
+    average score, and the refresh state of its places.
+    """
     async with pool.acquire() as conn:
         # A website linked to several cities of a country counts once in its
-        # average: country_scores averages the distinct (country, website) pairs.
+        # counts and average: country_websites holds the distinct (country, website) pairs.
         rows = await conn.fetch(
             """
-            WITH country_scores AS (
-                SELECT country, AVG(score) AS avg_score
-                FROM (
-                    SELECT DISTINCT ci.country, w.id, w.score
-                    FROM cities ci
-                    JOIN website_cities wc ON wc.city_id = ci.id
-                    JOIN websites w ON w.id = wc.website_id
-                    WHERE w.audit_status = 'audited'
-                ) AS audited
+            WITH country_websites AS (
+                SELECT DISTINCT coalesce(p.country, ci.country) AS country,
+                       w.id, w.audit_status, w.score
+                FROM places p
+                LEFT JOIN cities ci ON ci.id = p.city_id
+                JOIN websites w ON w.url_key = p.url_key
+                WHERE $1::text IS NULL OR coalesce(p.country, ci.country) = $1
+            ),
+            website_stats AS (
+                SELECT country,
+                       count(*) AS websites_total,
+                       count(*) FILTER (WHERE audit_status = 'audited') AS websites_audited,
+                       coalesce(avg(score) FILTER (WHERE audit_status = 'audited'), 0)
+                           ::numeric(10,2) AS avg_score
+                FROM country_websites
                 GROUP BY country
+            ),
+            largest_cities AS (
+                SELECT id, country
+                FROM (
+                    SELECT id, country,
+                           row_number() OVER (
+                               PARTITION BY country ORDER BY population DESC, id
+                           ) AS position
+                    FROM cities
+                    WHERE population IS NOT NULL AND ($1::text IS NULL OR country = $1)
+                ) ranked
+                WHERE position <= $2
+            ),
+            city_stats AS (
+                SELECT lc.country,
+                       count(*) AS largest_cities,
+                       count(*) FILTER (WHERE EXISTS (
+                           SELECT 1 FROM website_cities wc WHERE wc.city_id = lc.id
+                       )) AS largest_cities_discovered
+                FROM largest_cities lc
+                GROUP BY lc.country
             )
-            SELECT
-                c.iso,
-                c.label,
-                COUNT(DISTINCT CASE WHEN ci.population >= $1
-                    THEN ci.id END) AS city_count,
-                COUNT(DISTINCT w.id) AS websites_discovered,
-                COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
-                    THEN w.id END) AS websites_audited,
-                COALESCE(s.avg_score, 0)::numeric(10,2) AS avg_score
+            SELECT c.iso, c.label, c.active, c.discovery_rank,
+                   coalesce(cs.largest_cities, 0) AS largest_cities,
+                   coalesce(cs.largest_cities_discovered, 0) AS largest_cities_discovered,
+                   coalesce(ws.websites_total, 0) AS websites_total,
+                   coalesce(ws.websites_audited, 0) AS websites_audited,
+                   coalesce(ws.avg_score, 0) AS avg_score
             FROM countries c
-            LEFT JOIN country_scores s ON s.country = c.iso
-            LEFT JOIN cities ci ON ci.country = c.iso
-            LEFT JOIN website_cities wc ON wc.city_id = ci.id
-            LEFT JOIN websites w ON w.id = wc.website_id
-            WHERE c.active = true
-            GROUP BY c.iso, c.label, s.avg_score
-            ORDER BY c.label
+            LEFT JOIN website_stats ws ON ws.country = c.iso
+            LEFT JOIN city_stats cs ON cs.country = c.iso
+            WHERE $1::text IS NULL OR c.iso = $1
+            ORDER BY c.discovery_rank
             """,
-            settings.city_min_population,
+            iso,
+            LARGEST_CITIES,
         )
-        refreshes = await _refreshes(conn)
+        refreshes = await _refreshes(conn, iso)
     countries = []
     for row in rows:
         of_country = refreshes.get(row["iso"], [])
@@ -625,6 +660,25 @@ async def htmx_stats(request: Request):
         "_stats.html",
         {"stats": stats},
     )
+
+
+@app.post("/htmx/country/{iso}/active", response_class=HTMLResponse)
+async def htmx_country_active(request: Request, iso: str, active: bool = Form(...)):
+    """Unlock (*active* true) or lock the country for discovery, and return its row.
+
+    The daily run refreshes and audits the unlocked countries only.  The value
+    is set, not flipped, so that a repeated request changes nothing.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        updated = await conn.fetchval(
+            "UPDATE countries SET active = $2 WHERE iso = $1 RETURNING iso", iso.upper(), active
+        )
+    if updated is None:
+        return HTMLResponse("Not found", status_code=404)
+    logger.info("Country %s %s on the dashboard", updated, "unlocked" if active else "locked")
+    (country,) = await _country_list(pool, updated)
+    return templates.TemplateResponse(request, "_country_row.html", {"c": country})
 
 
 @app.post(

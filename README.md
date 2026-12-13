@@ -347,6 +347,12 @@ agency-audit serve
 agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
 
+The page `/countries` lists every country in `discovery_rank` order: whether it
+is unlocked (`countries.active`), how many of its 5 most populous cities have a
+website, and its websites audited of all. Its Unlock and Lock buttons set
+`active`, after a confirmation: the [daily run](#daily-run) refreshes and audits
+the unlocked countries only.
+
 ### MCP server
 
 `agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 4

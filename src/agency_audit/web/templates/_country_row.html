@@ -1,0 +1,43 @@
+<tr class="position-relative" id="country-{{ c.iso }}">
+    <td class="text-end text-muted">{{ c.discovery_rank }}</td>
+    <td>
+        <a href="/country/{{ c.iso }}" class="stretched-link fw-bold text-reset text-decoration-none">{{ c.label }}</a>
+        <small class="text-muted">({{ c.iso }})</small>
+    </td>
+    <td class="position-relative z-2">
+        {% if c.active %}
+        <span class="badge bg-success">Unlocked</span>
+        <button class="btn btn-sm btn-outline-secondary ms-1"
+                hx-post="/htmx/country/{{ c.iso }}/active"
+                hx-vals='{"active": "false"}'
+                hx-target="closest tr"
+                hx-swap="outerHTML"
+                hx-confirm="Lock {{ c.label }}? The daily run no longer refreshes its places or audits its websites."
+                aria-label="Lock {{ c.label }}">Lock</button>
+        {% else %}
+        <span class="badge bg-secondary">Locked</span>
+        <button class="btn btn-sm btn-outline-success ms-1"
+                hx-post="/htmx/country/{{ c.iso }}/active"
+                hx-vals='{"active": "true"}'
+                hx-target="closest tr"
+                hx-swap="outerHTML"
+                hx-confirm="Unlock {{ c.label }}? The daily run then refreshes its places and audits its websites."
+                aria-label="Unlock {{ c.label }}">Unlock</button>
+        {% endif %}
+    </td>
+    <td class="text-end">
+        {% if c.largest_cities %}{{ c.largest_cities_discovered }} / {{ c.largest_cities }}{% else %}<span class="text-muted" title="No cities imported">—</span>{% endif %}
+    </td>
+    <td class="text-end">{{ c.websites_audited }} / {{ c.websites_total }}</td>
+    <td class="text-end">
+        {% if c.avg_score and c.avg_score > 0 %}
+        <span class="{{ c.avg_score | int | score_color }}">{{ c.avg_score }}</span>
+        {% else %}
+        <span class="text-muted">—</span>
+        {% endif %}
+    </td>
+    <td class="text-nowrap">
+        {% if c.refreshed_at %}{{ c.refreshed_at.strftime('%Y-%m-%d') }}{% else %}<span class="text-muted">—</span>{% endif %}
+        {% if c.refresh_failed %}<span class="badge bg-danger ms-1">Refresh failed</span>{% endif %}
+    </td>
+</tr>

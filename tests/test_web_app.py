@@ -288,6 +288,117 @@ def test_countries_rows_link_to_country(client: TestClient) -> None:
     assert "onclick" not in response.text
 
 
+def _country_rows(html: str) -> dict[str, str]:
+    """The text of each country row of the Countries table, by ISO code, in table order."""
+    return {
+        iso: " ".join(re.sub(r"<[^>]+>", " ", row).split())
+        for iso, row in re.findall(r'<tr[^>]*id="country-(\w+)"[^>]*>(.*?)</tr>', html, re.DOTALL)
+    }
+
+
+async def test_countries_list_every_country_by_discovery_rank(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """The locked countries are listed too, in discovery_rank order, not by name."""
+    # Albania, first by name, swaps rank 38 with Spain.
+    await fresh_db.execute("UPDATE countries SET discovery_rank = 0 WHERE iso = 'AL'")
+    await fresh_db.execute("UPDATE countries SET discovery_rank = 38 WHERE iso = 'ES'")
+    await fresh_db.execute("UPDATE countries SET discovery_rank = 1 WHERE iso = 'AL'")
+    ranked = [
+        row["iso"]
+        for row in await fresh_db.fetch("SELECT iso FROM countries ORDER BY discovery_rank")
+    ]
+
+    rows = _country_rows(client.get("/countries").text)
+
+    assert list(rows) == ranked
+    assert len(rows) == 44
+    assert rows["AL"].startswith("1 Albania (AL) Locked Unlock")
+    assert rows["ES"].startswith("38 Spain (ES) Unlocked Lock")
+    assert rows["DE"].startswith("4 Germany (DE) Locked Unlock")
+
+
+async def test_countries_show_largest_cities_discovered_and_websites_audited(
+    client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """Of the 5 most populous cities, those with a website; the websites with a place
+    in the country, audited of all."""
+    cities = [
+        await insert_city(fresh_db, f"be-city-{n}", 100_000 - n, country="BE") for n in range(6)
+    ]
+    no_population = await insert_city(fresh_db, "be-village", None, country="BE")
+    websites = []
+    for n, status in enumerate(["audited", "pending", "audited", "failed"]):
+        websites.append(
+            await fresh_db.fetchval(
+                "INSERT INTO websites (url, url_key, label, score, audit_status) "
+                "VALUES ($1, $2, 'Agency', $3, $4) RETURNING id",
+                f"https://be-{n}.example.com",
+                f"be-{n}.example.com",
+                40 + n,
+                status,
+            )
+        )
+    # Two websites in the largest city, one in the sixth and one in a city
+    # without a population: one of the 5 largest is discovered.
+    await link_city(fresh_db, websites[0], cities[0])
+    await link_city(fresh_db, websites[1], cities[0])
+    await link_city(fresh_db, websites[2], cities[5])
+    await link_city(fresh_db, websites[3], no_population)
+    # A website in Belgium and in Bulgaria counts in both.
+    await link_city(fresh_db, websites[0], sofia_city_id)
+
+    rows = _country_rows(client.get("/countries").text)
+
+    # Rank, country, lock, cities, websites, average score, refresh.
+    assert rows["BE"] == "2 Belgium (BE) Unlocked Lock 1 / 5 2 / 4 41.00 —"
+    assert rows["BG"] == "3 Bulgaria (BG) Unlocked Lock 1 / 5 1 / 1 40.00 —"
+    # A country without cities and websites.
+    assert rows["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
+
+
+async def test_country_active_toggle_unlocks_and_locks_the_country(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """The toggle sets countries.active and returns the updated row; repeating it changes
+    nothing."""
+    with client:
+        unlocked = client.post("/htmx/country/de/active", data={"active": "true"})
+        active_after_unlock = await fresh_db.fetchval(
+            "SELECT active FROM countries WHERE iso = 'DE'"
+        )
+        again = client.post("/htmx/country/DE/active", data={"active": "true"})
+        locked = client.post("/htmx/country/DE/active", data={"active": "false"})
+
+    assert unlocked.status_code == 200
+    assert active_after_unlock is True
+    assert re.fullmatch(
+        r'\s*<tr class="position-relative" id="country-DE">.*</tr>\s*', unlocked.text, re.DOTALL
+    )
+    assert _country_rows(unlocked.text)["DE"] == "4 Germany (DE) Unlocked Lock — 0 / 0 — —"
+    assert 'hx-confirm="Lock Germany?' in unlocked.text
+    assert 'hx-vals=\'{"active": "false"}\'' in unlocked.text
+    assert again.text == unlocked.text
+
+    assert locked.status_code == 200
+    assert _country_rows(locked.text)["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
+    assert 'hx-confirm="Unlock Germany?' in locked.text
+    assert 'hx-post="/htmx/country/DE/active"' in locked.text
+    assert await fresh_db.fetchval("SELECT active FROM countries WHERE iso = 'DE'") is False
+    # The other countries keep their state.
+    assert await fresh_db.fetchval("SELECT count(*) FROM countries WHERE active") == 4
+
+
+def test_country_active_toggle_of_unknown_country_404(client: TestClient) -> None:
+    response = client.post("/htmx/country/XX/active", data={"active": "true"})
+    assert response.status_code == 404
+
+
+def test_country_active_toggle_needs_a_boolean(client: TestClient) -> None:
+    response = client.post("/htmx/country/DE/active", data={"active": "maybe"})
+    assert response.status_code == 422
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Route: /country/{iso}
 # ──────────────────────────────────────────────────────────────────────
@@ -994,18 +1105,21 @@ async def test_overview_stats(_app_pool: asyncpg.Pool) -> None:
 async def test_country_list(_app_pool: asyncpg.Pool) -> None:
     from agency_audit.web.app import _country_list
 
-    base = await _baseline(_app_pool)
     result = await _country_list(_app_pool)
 
-    # Should have exactly the seeded active countries.
-    assert len(result) == base["active_countries"]
-    isos = {r["iso"] for r in result}
-    assert isos == {"BE", "BG", "ES", "RS"}
+    # Every country, the locked ones too, in discovery order.
+    assert len(result) == 44
+    assert [r["iso"] for r in result[:4]] == ["ES", "BE", "BG", "DE"]
+    assert {r["iso"] for r in result if r["active"]} == {"BE", "BG", "ES", "RS"}
 
-    # BG has the 20 seeded cities, 18 of them at or above the threshold.
+    # BG has the 20 seeded cities: the 5 largest count, none with a website yet.
     bg = [r for r in result if r["iso"] == "BG"][0]
-    assert bg["city_count"] == base["total_cities"]
-    assert bg["websites_discovered"] == 0  # no websites yet
+    assert bg["discovery_rank"] == 3
+    assert bg["largest_cities"] == 5
+    assert bg["largest_cities_discovered"] == 0
+    assert bg["websites_total"] == 0  # no websites yet
+
+    assert await _country_list(_app_pool, "BG") == [bg]
 
 
 @pytest.mark.asyncio
@@ -1033,7 +1147,8 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 
     result = await _country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
-    assert bg["websites_discovered"] == 1
+    assert bg["largest_cities_discovered"] == 1
+    assert bg["websites_total"] == 1
     assert bg["websites_audited"] == 1
     assert float(bg["avg_score"]) == 60.0
 
@@ -1168,7 +1283,7 @@ async def test_city_counts_leave_out_cities_below_threshold(
 ) -> None:
     """A city below the threshold, or without population, is in no city count."""
     from agency_audit.loop.tracking import get_progress
-    from agency_audit.web.app import _country_list, _overview_stats
+    from agency_audit.web.app import _overview_stats
 
     base = await _baseline(_app_pool)
     async with _app_pool.acquire() as conn:
@@ -1177,9 +1292,6 @@ async def test_city_counts_leave_out_cities_below_threshold(
 
     stats = await _overview_stats(_app_pool)
     assert stats["cities_total"] == base["total_cities"]
-
-    bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
-    assert bg["city_count"] == base["total_cities"]
 
     progress = await get_progress()
     assert progress["overview"]["cities_total"] == base["total_cities"]
