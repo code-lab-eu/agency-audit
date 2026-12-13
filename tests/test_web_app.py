@@ -1304,7 +1304,8 @@ async def test_website_detail_none(_app_pool: asyncpg.Pool) -> None:
 async def test_city_counts_leave_out_cities_below_threshold(
     _app_pool: asyncpg.Pool,
 ) -> None:
-    """A city below the threshold, or without population, is in no city count."""
+    """A city below the threshold, or without population, is in neither the overview's
+    city count nor those of get_progress."""
     from agency_audit.loop.tracking import get_progress
     from agency_audit.web.app import _overview_stats
 

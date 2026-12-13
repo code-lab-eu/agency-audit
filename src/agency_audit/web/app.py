@@ -144,8 +144,8 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     }
 
 
-#: The number of largest cities of a country whose discovery the Countries page shows.
 LARGEST_CITIES = 5
+"""The number of largest cities of a country whose discovery the Countries page shows."""
 
 
 async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict[str, Any]]:
