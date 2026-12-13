@@ -783,7 +783,7 @@ async def test_import_cities_command(
 
 
 async def test_import_cities_command_refuses_a_malformed_release(
-    fresh_db: asyncpg.Connection,
+    pool_conn: asyncpg.Connection,
 ) -> None:
     result = await asyncio.to_thread(
         CliRunner().invoke, app, ["import-cities", "--countries", "es", "--release", "x'y"]
@@ -792,4 +792,4 @@ async def test_import_cities_command_refuses_a_malformed_release(
     assert result.exit_code == 2
     assert 'Not an Overture release name (YYYY-MM-DD.N): "x\'y"' in result.output
     assert "Traceback" not in result.output
-    assert await fresh_db.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
+    assert await pool_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'ES'") == 0
