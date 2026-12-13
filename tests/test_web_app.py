@@ -397,7 +397,7 @@ async def test_countries_show_city_coverage_and_websites_audited(
     html = client.get("/countries").text
     rows = _country_rows(html)
 
-    # Rank, country, lock, cities, websites, average score, refresh.
+    # Rank, country, cities covered, websites audited, average score, refresh.
     assert rows["BE"] == "2 Belgium (BE) 1 / 5 2 / 5 41.00 —"
     # Sofia is 1 of the 20 seeded Bulgarian cities.
     assert rows["BG"] == "3 Bulgaria (BG) 1 / 20 1 / 1 40.00 —"
