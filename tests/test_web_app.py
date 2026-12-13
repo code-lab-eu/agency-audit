@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1250,17 +1251,27 @@ def test_health_healthy(client: TestClient) -> None:
     assert data["db"] == "connected"
 
 
-def test_health_unhealthy() -> None:
-    """Health endpoint returns 503 when database is unreachable."""
-    with patch("agency_audit.web.app.get_pool") as mock_get_pool:  # db-mock-check: ignore
+def test_health_unhealthy(caplog: pytest.LogCaptureFixture) -> None:
+    """Health endpoint returns 503 when database is unreachable.
+
+    The response leaves out the database error, which goes to the log.
+    """
+    with (
+        patch("agency_audit.web.app.get_pool") as mock_get_pool,  # db-mock-check: ignore
+        caplog.at_level(logging.ERROR, logger="agency_audit.web.app"),
+    ):
         mock_get_pool.side_effect = RuntimeError("connection refused")
 
         response = TestClient(app).get("/health")
     assert response.status_code == 503
     data = response.json()
-    assert data["status"] == "unhealthy"
-    assert data["db"] == "disconnected"
-    assert "connection refused" in data["detail"]
+    assert data == {"status": "unhealthy", "db": "disconnected"}
+    assert "detail" not in data
+    assert "connection refused" not in response.text
+    [record] = [r for r in caplog.records if r.name == "agency_audit.web.app"]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+    assert str(record.exc_info[1]) == "connection refused"
 
 
 # ──────────────────────────────────────────────────────────────────────
