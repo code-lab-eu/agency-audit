@@ -25,14 +25,15 @@
                 aria-label="Unlock {{ c.label }}">Unlock</button>
         {% endif %}
     </td>
-    <td>
+    <td class="position-relative z-2">
         {% if c.cities %}
+        {% set coverage = "%.1f" | format(c.coverage) %}
         <div class="d-flex align-items-center gap-2">
             <div class="progress coverage flex-grow-1" role="progressbar"
                  aria-label="Cities of {{ c.label }} with a website"
-                 aria-valuenow="{{ c.coverage }}" aria-valuemin="0" aria-valuemax="100"
-                 title="{{ c.coverage }}% of the cities have a website; the target is {{ coverage_target }}%">
-                <div class="progress-bar {{ 'bg-success' if c.coverage >= coverage_target else 'bg-warning' }}" style="width: {{ c.coverage }}%"></div>
+                 aria-valuenow="{{ coverage }}" aria-valuemin="0" aria-valuemax="100"
+                 title="{{ coverage }}% of the cities have a website; the target is {{ coverage_target }}%">
+                <div class="progress-bar {{ 'bg-success' if c.coverage >= coverage_target else 'bg-warning' }}" style="width: {{ coverage }}%"></div>
                 <div class="coverage-target" style="left: {{ coverage_target }}%"></div>
             </div>
             <small class="coverage-label text-nowrap text-end">{{ c.cities_covered }} / {{ c.cities }}</small>

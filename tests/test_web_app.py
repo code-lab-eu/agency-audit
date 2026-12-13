@@ -389,6 +389,25 @@ async def test_countries_show_city_coverage_and_websites_audited(
     assert 'class="coverage-target" style="left: 20%"' in html
 
 
+async def test_countries_bar_below_the_target_by_less_than_a_tenth(
+    client: TestClient, fresh_db: asyncpg.Connection
+) -> None:
+    """80 of 401 cities, 19.95%, shows as 20.0% but stays below the target of 20%."""
+    website = await fresh_db.fetchval(
+        "INSERT INTO websites (url, url_key, label) "
+        "VALUES ('https://rs.example.com', 'rs.example.com', 'Agency') RETURNING id"
+    )
+    for n in range(401):
+        city = await insert_city(fresh_db, f"rs-city-{n}", 100_000 - n, country="RS")
+        if n < 80:
+            await link_city(fresh_db, website, city)
+
+    html = client.get("/countries").text
+
+    assert "80 / 401" in _country_rows(html)["RS"]
+    assert _coverage_bar(html, "RS") == ("bg-warning", "20.0%")
+
+
 async def test_country_active_toggle_unlocks_and_locks_the_country(
     client: TestClient, fresh_db: asyncpg.Connection
 ) -> None:

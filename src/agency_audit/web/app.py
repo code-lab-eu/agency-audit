@@ -222,9 +222,8 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
         countries.append(
             {
                 **dict(row),
-                "coverage": (
-                    round(100 * row["cities_covered"] / row["cities"], 1) if row["cities"] else None
-                ),
+                # Unrounded, so that a coverage just below the target never reaches it.
+                "coverage": 100 * row["cities_covered"] / row["cities"] if row["cities"] else None,
                 # The latest refresh by any source, and whether an attempt failed since.
                 "refreshed_at": max(refreshed, default=None),
                 "refresh_failed": any(r["failed_at"] is not None for r in of_country),
