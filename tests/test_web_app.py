@@ -345,13 +345,29 @@ async def test_countries_show_largest_cities_discovered_and_websites_audited(
     await link_city(fresh_db, websites[1], cities[0])
     await link_city(fresh_db, websites[2], cities[5])
     await link_city(fresh_db, websites[3], no_population)
+    # A website in two Belgian cities counts once, in the total and in the average.
+    await link_city(fresh_db, websites[2], no_population)
     # A website in Belgium and in Bulgaria counts in both.
     await link_city(fresh_db, websites[0], sofia_city_id)
+    # A website whose place is in Belgium but in no city counts in the websites,
+    # not in the cities discovered.
+    await fresh_db.execute(
+        "INSERT INTO websites (url, url_key, label, audit_status) "
+        "VALUES ($1, $2, 'Agency', 'pending')",
+        "https://be-cityless.example.com",
+        "be-cityless.example.com",
+    )
+    await fresh_db.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, country) "
+        "VALUES ('osm', 'be-cityless', $1, $2, 'Agency', 'BE')",
+        "https://be-cityless.example.com",
+        "be-cityless.example.com",
+    )
 
     rows = _country_rows(client.get("/countries").text)
 
     # Rank, country, lock, cities, websites, average score, refresh.
-    assert rows["BE"] == "2 Belgium (BE) Unlocked Lock 1 / 5 2 / 4 41.00 —"
+    assert rows["BE"] == "2 Belgium (BE) Unlocked Lock 1 / 5 2 / 5 41.00 —"
     assert rows["BG"] == "3 Bulgaria (BG) Unlocked Lock 1 / 5 1 / 1 40.00 —"
     # A country without cities and websites.
     assert rows["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
