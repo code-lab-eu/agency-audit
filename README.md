@@ -348,10 +348,11 @@ agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
 
 The page `/countries` lists every country in `discovery_rank` order: whether it
-is unlocked (`countries.active`), how many of its 5 most populous cities have a
-website, and its websites audited of all. Its Unlock and Lock buttons set
-`active`, after a confirmation: the [daily run](#daily-run) refreshes and audits
-the unlocked countries only.
+is unlocked (`countries.active`), a bar of its cities of at least
+`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants that have a website, with a line
+at the target of 20%, and its websites audited of all. Its Unlock and Lock
+buttons set `active`, after a confirmation: the [daily run](#daily-run)
+refreshes and audits the unlocked countries only.
 
 ### MCP server
 

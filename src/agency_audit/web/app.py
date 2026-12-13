@@ -144,19 +144,28 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     }
 
 
-LARGEST_CITIES = 5
-"""The number of largest cities of a country whose discovery the Countries page shows."""
+CITY_COVERAGE_TARGET = 20
+"""The percentage of a country's cities, of at least ``city_min_population``
+inhabitants, that should have a website: the target the Countries page marks."""
+
+
+def _country_row_context() -> dict[str, int]:
+    """The values the row of the Countries table shows next to its country's."""
+    return {
+        "coverage_target": CITY_COVERAGE_TARGET,
+        "min_population": settings.city_min_population,
+    }
 
 
 async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict[str, Any]]:
     """Every country in ``discovery_rank`` order, or the country *iso* alone when given.
 
-    A row has the rank, whether the country is unlocked (``active``), how many
-    of its :data:`LARGEST_CITIES` most populous cities have a website
-    (``largest_cities_discovered`` of ``largest_cities``, fewer when the
-    country has fewer cities with a population), its websites (those with a
-    place in the country, as on its page) with the audited ones and their
-    average score, and the refresh state of its places.
+    A row has the rank, whether the country is unlocked (``active``), its cities
+    of at least ``city_min_population`` inhabitants (``cities``) with those that
+    have a website (``cities_covered``) and their percentage (``coverage``,
+    None without cities), its websites (those with a place in the country, as
+    on its page) with the audited ones and their average score, and the
+    refresh state of its places.
     """
     async with pool.acquire() as conn:
         # A website linked to several cities of a country counts once in its
@@ -180,30 +189,19 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
                 FROM country_websites
                 GROUP BY country
             ),
-            largest_cities AS (
-                SELECT id, country
-                FROM (
-                    SELECT id, country,
-                           row_number() OVER (
-                               PARTITION BY country ORDER BY population DESC NULLS LAST, id
-                           ) AS position
-                    FROM cities
-                    WHERE population IS NOT NULL AND ($1::text IS NULL OR country = $1)
-                ) ranked
-                WHERE position <= $2
-            ),
             city_stats AS (
-                SELECT lc.country,
-                       count(*) AS largest_cities,
+                SELECT ci.country,
+                       count(*) AS cities,
                        count(*) FILTER (WHERE EXISTS (
-                           SELECT 1 FROM website_cities wc WHERE wc.city_id = lc.id
-                       )) AS largest_cities_discovered
-                FROM largest_cities lc
-                GROUP BY lc.country
+                           SELECT 1 FROM website_cities wc WHERE wc.city_id = ci.id
+                       )) AS cities_covered
+                FROM cities ci
+                WHERE ci.population >= $2 AND ($1::text IS NULL OR ci.country = $1)
+                GROUP BY ci.country
             )
             SELECT c.iso, c.label, c.active, c.discovery_rank,
-                   coalesce(cs.largest_cities, 0) AS largest_cities,
-                   coalesce(cs.largest_cities_discovered, 0) AS largest_cities_discovered,
+                   coalesce(cs.cities, 0) AS cities,
+                   coalesce(cs.cities_covered, 0) AS cities_covered,
                    coalesce(ws.websites_total, 0) AS websites_total,
                    coalesce(ws.websites_audited, 0) AS websites_audited,
                    coalesce(ws.avg_score, 0) AS avg_score
@@ -214,7 +212,7 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
             ORDER BY c.discovery_rank
             """,
             iso,
-            LARGEST_CITIES,
+            settings.city_min_population,
         )
         refreshes = await _refreshes(conn, iso)
     countries = []
@@ -224,6 +222,9 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
         countries.append(
             {
                 **dict(row),
+                "coverage": (
+                    round(100 * row["cities_covered"] / row["cities"], 1) if row["cities"] else None
+                ),
                 # The latest refresh by any source, and whether an attempt failed since.
                 "refreshed_at": max(refreshed, default=None),
                 "refresh_failed": any(r["failed_at"] is not None for r in of_country),
@@ -576,7 +577,7 @@ async def countries(request: Request):
     return templates.TemplateResponse(
         request,
         "countries.html",
-        {"countries": countries_data, "page": "countries"},
+        {"countries": countries_data, "page": "countries", **_country_row_context()},
     )
 
 
@@ -678,7 +679,9 @@ async def htmx_country_active(request: Request, iso: str, active: bool = Form(..
         return HTMLResponse("Not found", status_code=404)
     logger.info("Country %s %s on the dashboard", updated, "unlocked" if active else "locked")
     (country,) = await _country_list(pool, updated)
-    return templates.TemplateResponse(request, "_country_row.html", {"c": country})
+    return templates.TemplateResponse(
+        request, "_country_row.html", {"c": country, **_country_row_context()}
+    )
 
 
 @app.post(

@@ -25,8 +25,19 @@
                 aria-label="Unlock {{ c.label }}">Unlock</button>
         {% endif %}
     </td>
-    <td class="text-end">
-        {% if c.largest_cities %}{{ c.largest_cities_discovered }} / {{ c.largest_cities }}{% else %}<span class="text-muted" title="No city with a population">—</span>{% endif %}
+    <td>
+        {% if c.cities %}
+        <div class="d-flex align-items-center gap-2">
+            <div class="progress coverage flex-grow-1" role="progressbar"
+                 aria-label="Cities of {{ c.label }} with a website"
+                 aria-valuenow="{{ c.coverage }}" aria-valuemin="0" aria-valuemax="100"
+                 title="{{ c.coverage }}% of the cities have a website; the target is {{ coverage_target }}%">
+                <div class="progress-bar {{ 'bg-success' if c.coverage >= coverage_target else 'bg-warning' }}" style="width: {{ c.coverage }}%"></div>
+                <div class="coverage-target" style="left: {{ coverage_target }}%"></div>
+            </div>
+            <small class="coverage-label text-nowrap text-end">{{ c.cities_covered }} / {{ c.cities }}</small>
+        </div>
+        {% else %}<span class="text-muted" title="No city of at least {{ min_population | population }} inhabitants">—</span>{% endif %}
     </td>
     <td class="text-end">{{ c.websites_audited }} / {{ c.websites_total }}</td>
     <td class="text-end">

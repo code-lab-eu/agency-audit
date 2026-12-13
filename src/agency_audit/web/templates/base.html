@@ -20,6 +20,11 @@
         .stat-card { transition: transform .15s; }
         .stat-card:hover { transform: translateY(-2px); }
         .progress { height: 8px; }
+        /* The city coverage bar of the Countries page, with a line at the target. */
+        .coverage { position: relative; overflow: visible; }
+        .coverage-target { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--bs-body-color); }
+        /* A fixed width, so that the bars of all rows have the same length. */
+        .coverage-label { min-width: 4.5rem; }
         /* Long, unbroken URLs (e.g. percent-encoded links) must wrap so they
            don't force a table wider than its grid column. */
         .main-content td { overflow-wrap: anywhere; word-break: break-word; }

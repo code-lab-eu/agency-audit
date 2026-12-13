@@ -318,14 +318,24 @@ async def test_countries_list_every_country_by_discovery_rank(
     assert rows["DE"].startswith("4 Germany (DE) Locked Unlock")
 
 
-async def test_countries_show_largest_cities_discovered_and_websites_audited(
+def _coverage_bar(html: str, iso: str) -> tuple[str, str]:
+    """The colour class and the width of the city coverage bar in the row of *iso*."""
+    row = re.search(rf'id="country-{iso}".*?</tr>', html, re.DOTALL)
+    assert row is not None
+    bar = re.search(r'class="progress-bar (bg-\w+)" style="width: ([\d.]+%)"', row.group())
+    assert bar is not None
+    return bar.group(1), bar.group(2)
+
+
+async def test_countries_show_city_coverage_and_websites_audited(
     client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
 ) -> None:
-    """Of the 5 most populous cities, those with a website; the websites with a place
-    in the country, audited of all."""
+    """Of the cities of at least city_min_population, those with a website, against the
+    target; the websites with a place in the country, audited of all."""
     cities = [
-        await insert_city(fresh_db, f"be-city-{n}", 100_000 - n, country="BE") for n in range(6)
+        await insert_city(fresh_db, f"be-city-{n}", 100_000 - n, country="BE") for n in range(5)
     ]
+    town = await insert_city(fresh_db, "be-town", settings.city_min_population - 1, country="BE")
     no_population = await insert_city(fresh_db, "be-village", None, country="BE")
     websites = []
     for n, status in enumerate(["audited", "pending", "audited", "failed"]):
@@ -339,18 +349,18 @@ async def test_countries_show_largest_cities_discovered_and_websites_audited(
                 status,
             )
         )
-    # Two websites in the largest city, one in the sixth and one in a city
-    # without a population: one of the 5 largest is discovered.
+    # Two websites in the largest city, one in a town below the threshold and one
+    # in a city without a population: 1 of the 5 cities has a website, the target.
     await link_city(fresh_db, websites[0], cities[0])
     await link_city(fresh_db, websites[1], cities[0])
-    await link_city(fresh_db, websites[2], cities[5])
+    await link_city(fresh_db, websites[2], town)
     await link_city(fresh_db, websites[3], no_population)
     # A website in two Belgian cities counts once, in the total and in the average.
     await link_city(fresh_db, websites[2], no_population)
     # A website in Belgium and in Bulgaria counts in both.
     await link_city(fresh_db, websites[0], sofia_city_id)
     # A website whose place is in Belgium but in no city counts in the websites,
-    # not in the cities discovered.
+    # not in the cities.
     await fresh_db.execute(
         "INSERT INTO websites (url, url_key, label, audit_status) "
         "VALUES ($1, $2, 'Agency', 'pending')",
@@ -363,21 +373,20 @@ async def test_countries_show_largest_cities_discovered_and_websites_audited(
         "https://be-cityless.example.com",
         "be-cityless.example.com",
     )
-    # A country with 3 cities that have a population shows them out of 3.
-    serbian_cities = [
-        await insert_city(fresh_db, f"rs-city-{n}", 50_000 - n, country="RS") for n in range(3)
-    ]
-    await insert_city(fresh_db, "rs-village", None, country="RS")
-    await link_city(fresh_db, websites[0], serbian_cities[2])
 
-    rows = _country_rows(client.get("/countries").text)
+    html = client.get("/countries").text
+    rows = _country_rows(html)
 
     # Rank, country, lock, cities, websites, average score, refresh.
     assert rows["BE"] == "2 Belgium (BE) Unlocked Lock 1 / 5 2 / 5 41.00 —"
-    assert rows["BG"] == "3 Bulgaria (BG) Unlocked Lock 1 / 5 1 / 1 40.00 —"
-    assert rows["RS"] == "32 Serbia (RS) Unlocked Lock 1 / 3 1 / 1 40.00 —"
+    # Sofia is 1 of the 20 seeded Bulgarian cities.
+    assert rows["BG"] == "3 Bulgaria (BG) Unlocked Lock 1 / 20 1 / 1 40.00 —"
     # A country without cities and websites.
     assert rows["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
+    # The bar is green from the target of 20% on.
+    assert _coverage_bar(html, "BE") == ("bg-success", "20.0%")
+    assert _coverage_bar(html, "BG") == ("bg-warning", "5.0%")
+    assert 'class="coverage-target" style="left: 20%"' in html
 
 
 async def test_country_active_toggle_unlocks_and_locks_the_country(
@@ -1135,11 +1144,14 @@ async def test_country_list(_app_pool: asyncpg.Pool) -> None:
     assert [r["iso"] for r in result[:4]] == ["ES", "BE", "BG", "DE"]
     assert {r["iso"] for r in result if r["active"]} == {"BE", "BG", "ES", "RS"}
 
-    # BG has the 20 seeded cities: the 5 largest count, none with a website yet.
+    # BG has the 20 seeded cities, all above the threshold, none with a website yet.
     bg = [r for r in result if r["iso"] == "BG"][0]
     assert bg["discovery_rank"] == 3
-    assert bg["largest_cities"] == 5
-    assert bg["largest_cities_discovered"] == 0
+    assert bg["cities"] == 20
+    assert bg["cities_covered"] == 0
+    assert bg["coverage"] == 0.0
+    # A country without cities has no coverage.
+    assert [r for r in result if r["iso"] == "DE"][0]["coverage"] is None
     assert bg["websites_total"] == 0  # no websites yet
 
     assert await _country_list(_app_pool, "BG") == [bg]
@@ -1170,7 +1182,8 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 
     result = await _country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
-    assert bg["largest_cities_discovered"] == 1
+    assert bg["cities_covered"] == 1
+    assert bg["coverage"] == 5.0
     assert bg["websites_total"] == 1
     assert bg["websites_audited"] == 1
     assert float(bg["avg_score"]) == 60.0
@@ -1304,10 +1317,9 @@ async def test_website_detail_none(_app_pool: asyncpg.Pool) -> None:
 async def test_city_counts_leave_out_cities_below_threshold(
     _app_pool: asyncpg.Pool,
 ) -> None:
-    """A city below the threshold, or without population, is in neither the overview's
-    city count nor those of get_progress."""
+    """A city below the threshold, or without population, is in no city count."""
     from agency_audit.loop.tracking import get_progress
-    from agency_audit.web.app import _overview_stats
+    from agency_audit.web.app import _country_list, _overview_stats
 
     base = await _baseline(_app_pool)
     async with _app_pool.acquire() as conn:
@@ -1316,6 +1328,9 @@ async def test_city_counts_leave_out_cities_below_threshold(
 
     stats = await _overview_stats(_app_pool)
     assert stats["cities_total"] == base["total_cities"]
+
+    bg = await _country_list(_app_pool, "BG")
+    assert bg[0]["cities"] == base["total_cities"]
 
     progress = await get_progress()
     assert progress["overview"]["cities_total"] == base["total_cities"]
