@@ -363,12 +363,19 @@ async def test_countries_show_largest_cities_discovered_and_websites_audited(
         "https://be-cityless.example.com",
         "be-cityless.example.com",
     )
+    # A country with 3 cities that have a population shows them out of 3.
+    serbian_cities = [
+        await insert_city(fresh_db, f"rs-city-{n}", 50_000 - n, country="RS") for n in range(3)
+    ]
+    await insert_city(fresh_db, "rs-village", None, country="RS")
+    await link_city(fresh_db, websites[0], serbian_cities[2])
 
     rows = _country_rows(client.get("/countries").text)
 
     # Rank, country, lock, cities, websites, average score, refresh.
     assert rows["BE"] == "2 Belgium (BE) Unlocked Lock 1 / 5 2 / 5 41.00 —"
     assert rows["BG"] == "3 Bulgaria (BG) Unlocked Lock 1 / 5 1 / 1 40.00 —"
+    assert rows["RS"] == "32 Serbia (RS) Unlocked Lock 1 / 3 1 / 1 40.00 —"
     # A country without cities and websites.
     assert rows["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
 

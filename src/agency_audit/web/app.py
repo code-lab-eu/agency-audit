@@ -185,7 +185,7 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
                 FROM (
                     SELECT id, country,
                            row_number() OVER (
-                               PARTITION BY country ORDER BY population DESC, id
+                               PARTITION BY country ORDER BY population DESC NULLS LAST, id
                            ) AS position
                     FROM cities
                     WHERE population IS NOT NULL AND ($1::text IS NULL OR country = $1)
