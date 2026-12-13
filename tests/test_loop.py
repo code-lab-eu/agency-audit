@@ -41,8 +41,8 @@ def _test_url(name: str) -> str:
 async def seed_test_country(fresh_db: asyncpg.Connection) -> None:
     """Ensure the XB test country and its city exist in the private database."""
     await fresh_db.execute(
-        "INSERT INTO countries (iso, label, active, discovery_rank) "
-        "VALUES ($1, 'Testland', false, 101) "
+        "INSERT INTO countries (iso, label, slug, active, discovery_rank) "
+        "VALUES ($1, 'Testland', 'testland', false, 101) "
         "ON CONFLICT (iso) DO NOTHING",
         TEST_COUNTRY,
     )

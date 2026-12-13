@@ -347,7 +347,9 @@ def slugify(name: str) -> str:
     """A URL slug of a city name: lower case, words joined by ``-``.
 
     Accents are dropped from Latin letters (``Málaga`` → ``malaga``); the
-    letters of other scripts stay as they are (``Район`` → ``район``).
+    letters of other scripts stay as they are (``Район`` → ``район``).  The
+    slug of a country (``countries.slug``) is the slug of its label too, stored
+    by migration ``022_add_country_slug.sql`` and ``seed/countries.sql``.
     """
     letters = []
     for char in unicodedata.normalize("NFC", name.lower()):

@@ -32,7 +32,8 @@ async def test_db_conn_can_insert_and_query(db_conn: asyncpg.Connection):
     cleanup needed.
     """
     await db_conn.execute(
-        "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Testland', 101)"
+        "INSERT INTO countries (iso, label, slug, discovery_rank)"
+        " VALUES ('XX', 'Testland', 'testland', 101)"
     )
     row = await db_conn.fetchrow("SELECT iso, label FROM countries WHERE iso = 'XX'")
     assert row is not None
@@ -51,7 +52,8 @@ async def test_db_conn_state_does_not_leak(db_conn: asyncpg.Connection, postgres
     """
     # Write inside the transaction
     await db_conn.execute(
-        "INSERT INTO countries (iso, label, discovery_rank) VALUES ('ZZ', 'LeakTest', 101)"
+        "INSERT INTO countries (iso, label, slug, discovery_rank)"
+        " VALUES ('ZZ', 'LeakTest', 'leaktest', 101)"
     )
 
     # Visible within the same transaction
