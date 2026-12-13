@@ -820,14 +820,19 @@ async def health():
     service is ready and the database is reachable.  Returns 503 if the
     database cannot be reached, so orchestrators (Docker, K8s, load-balancers)
     can take the instance out of rotation.
+
+    The 503 response leaves out the database error: the reverse proxy exempts
+    ``/health`` from basic auth, so the error would show host names, ports and
+    user names to anyone on the network. The error goes to the log instead.
     """
     try:
         pool = await get_pool()
         async with pool.acquire() as conn:
             await conn.fetchval("SELECT 1")
-    except Exception as exc:
+    except Exception:
+        logger.exception("Health check failed: the database is unreachable")
         return JSONResponse(
-            {"status": "unhealthy", "db": "disconnected", "detail": str(exc)},
+            {"status": "unhealthy", "db": "disconnected"},
             status_code=503,
         )
     return JSONResponse({"status": "healthy", "db": "connected"})
