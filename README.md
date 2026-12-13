@@ -62,7 +62,8 @@ agency-audit application serving the dashboard.
    ```
 
    `import-cities` reads the [cities](#cities) and the areas of the active
-   countries from Overture Maps; run it again after a country is unlocked.
+   countries from Overture Maps; the daily run imports them for a country that
+   is activated later.
 
 4. Verify everything is running:
 
@@ -346,6 +347,15 @@ agency-audit serve
 # Custom host, port, and auto-reload
 agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
+
+The page `/countries` lists every country in `discovery_rank` order: whether it
+is active (`countries.active`), a bar of its cities of at least
+`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants that are covered, with a line at
+the target of 20%, and its websites audited of all. A city is covered when it
+has an agency in Real Estate Radar; today, a website with a Phorge task
+(`websites.phorge_task_id`). The next country is activated when the current one
+reaches the target. Its switch sets `active`, after a confirmation: the
+[daily run](#daily-run) refreshes and audits the active countries only.
 
 ### MCP server
 
