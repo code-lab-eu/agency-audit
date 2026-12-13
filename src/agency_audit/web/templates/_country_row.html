@@ -6,33 +6,34 @@
     </td>
     <td class="position-relative z-2">
         {% if c.active %}
-        <span class="badge bg-success">Unlocked</span>
-        <button class="btn btn-sm btn-outline-secondary ms-1"
-                hx-post="/htmx/country/{{ c.iso }}/active"
-                hx-vals='{"active": "false"}'
-                hx-target="closest tr"
-                hx-swap="outerHTML"
-                hx-confirm="Lock {{ c.label }}? The daily run no longer refreshes its places or audits its websites."
-                aria-label="Lock {{ c.label }}">Lock</button>
+        {% set action = "Deactivate " ~ c.label %}
+        {% set question = action ~ "? The daily run no longer discovers or audits its agencies." %}
         {% else %}
-        <span class="badge bg-secondary">Locked</span>
-        <button class="btn btn-sm btn-outline-success ms-1"
-                hx-post="/htmx/country/{{ c.iso }}/active"
-                hx-vals='{"active": "true"}'
-                hx-target="closest tr"
-                hx-swap="outerHTML"
-                hx-confirm="Unlock {{ c.label }}? The daily run then refreshes its places and audits its websites."
-                aria-label="Unlock {{ c.label }}">Unlock</button>
+        {% set action = "Activate " ~ c.label %}
+        {% set question = action ~ "? The daily run then discovers and audits its agencies." %}
         {% endif %}
+        {# The click asks first: cancelling it leaves the switch as it was, and no change event fires. #}
+        <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" role="switch"
+                   {% if c.active %}checked{% endif %}
+                   hx-post="/htmx/country/{{ c.iso }}/active"
+                   hx-vals='{"active": "{{ 'false' if c.active else 'true' }}"}'
+                   hx-trigger="change"
+                   hx-target="closest tr"
+                   hx-swap="outerHTML"
+                   hx-on:click='if (!confirm({{ question | tojson }})) event.preventDefault()'
+                   title="{{ action }}"
+                   aria-label="{{ c.label }} active">
+        </div>
     </td>
     <td class="position-relative z-2">
         {% if c.cities %}
         {% set coverage = "%.1f" | format(c.coverage) %}
         <div class="d-flex align-items-center gap-2">
             <div class="progress coverage flex-grow-1" role="progressbar"
-                 aria-label="Cities of {{ c.label }} with a scraper"
+                 aria-label="Cities of {{ c.label }} covered"
                  aria-valuenow="{{ coverage }}" aria-valuemin="0" aria-valuemax="100"
-                 title="{{ coverage }}% of the cities have a website for which a scraper exists or is planned; the target is {{ coverage_target }}%">
+                 title="{{ coverage }}% of the cities have an agency in Real Estate Radar; the target is {{ coverage_target }}%">
                 <div class="progress-bar {{ 'bg-success' if c.coverage >= coverage_target else 'bg-warning' }}" style="width: {{ coverage }}%"></div>
                 <div class="coverage-target" style="left: {{ coverage_target }}%"></div>
             </div>

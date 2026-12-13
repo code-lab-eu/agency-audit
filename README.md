@@ -348,13 +348,13 @@ agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
 
 The page `/countries` lists every country in `discovery_rank` order: whether it
-is unlocked (`countries.active`), a bar of its cities of at least
-`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants with a scraper (a website for
-which a scraper exists or is planned, `websites.phorge_task_id`), with a line at
-the target of 20%, and its websites audited of all. The next country is unlocked
-when the scrapers cover 20% of the current one. Its Unlock and Lock buttons set
-`active`, after a confirmation: the [daily run](#daily-run) refreshes and audits
-the unlocked countries only.
+is active (`countries.active`), a bar of its cities of at least
+`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants that are covered, with a line at
+the target of 20%, and its websites audited of all. A city is covered when it
+has an agency in Real Estate Radar; today, a website with a Phorge task
+(`websites.phorge_task_id`). The next country is activated when the current one
+reaches the target. Its switch sets `active`, after a confirmation: the
+[daily run](#daily-run) refreshes and audits the active countries only.
 
 ### MCP server
 

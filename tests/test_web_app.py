@@ -299,7 +299,7 @@ def _country_rows(html: str) -> dict[str, str]:
 async def test_countries_list_every_country_by_discovery_rank(
     client: TestClient, fresh_db: asyncpg.Connection
 ) -> None:
-    """The locked countries are listed too, in discovery_rank order, not by name."""
+    """The inactive countries are listed too, in discovery_rank order, not by name."""
     # Albania, first by name, swaps rank 38 with Spain.
     await fresh_db.execute("UPDATE countries SET discovery_rank = 0 WHERE iso = 'AL'")
     await fresh_db.execute("UPDATE countries SET discovery_rank = 38 WHERE iso = 'ES'")
@@ -309,13 +309,26 @@ async def test_countries_list_every_country_by_discovery_rank(
         for row in await fresh_db.fetch("SELECT iso FROM countries ORDER BY discovery_rank")
     ]
 
-    rows = _country_rows(client.get("/countries").text)
+    html = client.get("/countries").text
+    rows = _country_rows(html)
 
     assert list(rows) == ranked
     assert len(rows) == 44
-    assert rows["AL"].startswith("1 Albania (AL) Locked Unlock")
-    assert rows["ES"].startswith("38 Spain (ES) Unlocked Lock")
-    assert rows["DE"].startswith("4 Germany (DE) Locked Unlock")
+    assert rows["AL"].startswith("1 Albania (AL)")
+    assert rows["ES"].startswith("38 Spain (ES)")
+    assert _active_switch(html, "AL") == (False, "Activate Albania")
+    assert _active_switch(html, "ES") == (True, "Deactivate Spain")
+
+
+def _active_switch(html: str, iso: str) -> tuple[bool, str]:
+    """Whether the Active switch in the row of *iso* is on, and its title (the action)."""
+    row = re.search(rf'id="country-{iso}".*?</tr>', html, re.DOTALL)
+    assert row is not None
+    switch = re.search(r'<input class="form-check-input"[^>]*>', row.group())
+    assert switch is not None
+    title = re.search(r'title="([^"]*)"', switch.group())
+    assert title is not None
+    return " checked" in switch.group(), title.group(1)
 
 
 def _coverage_bar(html: str, iso: str) -> tuple[str, str]:
@@ -385,11 +398,11 @@ async def test_countries_show_city_coverage_and_websites_audited(
     rows = _country_rows(html)
 
     # Rank, country, lock, cities, websites, average score, refresh.
-    assert rows["BE"] == "2 Belgium (BE) Unlocked Lock 1 / 5 2 / 5 41.00 —"
+    assert rows["BE"] == "2 Belgium (BE) 1 / 5 2 / 5 41.00 —"
     # Sofia is 1 of the 20 seeded Bulgarian cities.
-    assert rows["BG"] == "3 Bulgaria (BG) Unlocked Lock 1 / 20 1 / 1 40.00 —"
+    assert rows["BG"] == "3 Bulgaria (BG) 1 / 20 1 / 1 40.00 —"
     # A country without cities and websites.
-    assert rows["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
+    assert rows["DE"] == "4 Germany (DE) — 0 / 0 — —"
     # The bar is green from the target of 20% on.
     assert _coverage_bar(html, "BE") == ("bg-success", "20.0%")
     assert _coverage_bar(html, "BG") == ("bg-warning", "5.0%")
@@ -415,33 +428,35 @@ async def test_countries_bar_below_the_target_by_less_than_a_tenth(
     assert _coverage_bar(html, "RS") == ("bg-warning", "20.0%")
 
 
-async def test_country_active_toggle_unlocks_and_locks_the_country(
+async def test_country_active_switch_activates_and_deactivates_the_country(
     client: TestClient, fresh_db: asyncpg.Connection
 ) -> None:
-    """The toggle sets countries.active and returns the updated row; repeating it changes
+    """The switch sets countries.active and returns the updated row; repeating it changes
     nothing."""
     with client:
-        unlocked = client.post("/htmx/country/de/active", data={"active": "true"})
-        active_after_unlock = await fresh_db.fetchval(
+        activated = client.post("/htmx/country/de/active", data={"active": "true"})
+        active_after_activation = await fresh_db.fetchval(
             "SELECT active FROM countries WHERE iso = 'DE'"
         )
         again = client.post("/htmx/country/DE/active", data={"active": "true"})
-        locked = client.post("/htmx/country/DE/active", data={"active": "false"})
+        deactivated = client.post("/htmx/country/DE/active", data={"active": "false"})
 
-    assert unlocked.status_code == 200
-    assert active_after_unlock is True
+    assert activated.status_code == 200
+    assert active_after_activation is True
     assert re.fullmatch(
-        r'\s*<tr class="position-relative" id="country-DE">.*</tr>\s*', unlocked.text, re.DOTALL
+        r'\s*<tr class="position-relative" id="country-DE">.*</tr>\s*', activated.text, re.DOTALL
     )
-    assert _country_rows(unlocked.text)["DE"] == "4 Germany (DE) Unlocked Lock — 0 / 0 — —"
-    assert 'hx-confirm="Lock Germany?' in unlocked.text
-    assert 'hx-vals=\'{"active": "false"}\'' in unlocked.text
-    assert again.text == unlocked.text
+    assert _country_rows(activated.text)["DE"] == "4 Germany (DE) — 0 / 0 — —"
+    assert _active_switch(activated.text, "DE") == (True, "Deactivate Germany")
+    assert 'if (!confirm("Deactivate Germany? The daily run' in activated.text
+    assert 'hx-vals=\'{"active": "false"}\'' in activated.text
+    assert again.text == activated.text
 
-    assert locked.status_code == 200
-    assert _country_rows(locked.text)["DE"] == "4 Germany (DE) Locked Unlock — 0 / 0 — —"
-    assert 'hx-confirm="Unlock Germany?' in locked.text
-    assert 'hx-post="/htmx/country/DE/active"' in locked.text
+    assert deactivated.status_code == 200
+    assert _active_switch(deactivated.text, "DE") == (False, "Activate Germany")
+    assert 'if (!confirm("Activate Germany? The daily run' in deactivated.text
+    assert 'hx-vals=\'{"active": "true"}\'' in deactivated.text
+    assert 'hx-post="/htmx/country/DE/active"' in deactivated.text
     assert await fresh_db.fetchval("SELECT active FROM countries WHERE iso = 'DE'") is False
     # The other countries keep their state.
     assert await fresh_db.fetchval("SELECT count(*) FROM countries WHERE active") == 4
@@ -1165,7 +1180,7 @@ async def test_country_list(_app_pool: asyncpg.Pool) -> None:
 
     result = await _country_list(_app_pool)
 
-    # Every country, the locked ones too, in discovery order.
+    # Every country, the inactive ones too, in discovery order.
     assert len(result) == 44
     assert [r["iso"] for r in result[:4]] == ["ES", "BE", "BG", "DE"]
     assert {r["iso"] for r in result if r["active"]} == {"BE", "BG", "ES", "RS"}

@@ -146,10 +146,10 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
 
 CITY_COVERAGE_TARGET = 20
 """The percentage of a country's cities, of at least ``city_min_population``
-inhabitants, that should have a website with a Phorge task: the target the
-Countries page marks. A Phorge task records the decision to scrape a website
-for the Real Estate Radar search engine; the team unlocks the next country
-when the scrapers cover this share of the current one."""
+inhabitants, that should be covered: have an agency in Real Estate Radar. The
+Countries page marks this target; the team activates the next country when
+the current one reaches it. Today a website with a Phorge task counts: the
+task records the decision to include the agency."""
 
 
 def _country_row_context() -> dict[str, int]:
@@ -163,7 +163,7 @@ def _country_row_context() -> dict[str, int]:
 async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict[str, Any]]:
     """Every country in ``discovery_rank`` order, or the country *iso* alone when given.
 
-    A row has the rank, whether the country is unlocked (``active``), its cities
+    A row has the rank, whether the country is active (``active``), its cities
     of at least ``city_min_population`` inhabitants (``cities``) with those that
     have a website with a Phorge task (``cities_covered``) and their percentage
     (``coverage``, None without cities), its websites (those with a place in the country, as
@@ -670,9 +670,9 @@ async def htmx_stats(request: Request):
 
 @app.post("/htmx/country/{iso}/active", response_class=HTMLResponse)
 async def htmx_country_active(request: Request, iso: str, active: bool = Form(...)):
-    """Unlock (*active* true) or lock the country for discovery, and return its row.
+    """Activate (*active* true) or deactivate the country, and return its row.
 
-    The daily run refreshes and audits the unlocked countries only.  The value
+    The daily run refreshes and audits the active countries only.  The value
     is set, not flipped, so that a repeated request changes nothing.
     """
     pool = await get_pool()
@@ -682,7 +682,7 @@ async def htmx_country_active(request: Request, iso: str, active: bool = Form(..
         )
     if updated is None:
         return HTMLResponse("Not found", status_code=404)
-    logger.info("Country %s %s on the dashboard", updated, "unlocked" if active else "locked")
+    logger.info("Country %s %s on the dashboard", updated, "activated" if active else "deactivated")
     (country,) = await _country_list(pool, updated)
     return templates.TemplateResponse(
         request, "_country_row.html", {"c": country, **_country_row_context()}
