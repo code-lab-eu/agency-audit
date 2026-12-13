@@ -107,7 +107,10 @@ def _scan(path: Path) -> list[tuple[int, str, str]]:
     spans; it is reported at the first of those lines.
     """
     text = path.read_text(encoding="utf-8")
-    lines = text.splitlines()
+    # Split on "\n" only, the same line break that counts ``first`` and ``last``
+    # below: str.splitlines() also breaks on \f, \x1c, \u2028 and others, which
+    # would shift the indices once a string literal holds one of them.
+    lines = text.split("\n")
     hits: set[tuple[int, str, str]] = set()
     for label, pattern in PATTERNS:
         for match in pattern.finditer(text):

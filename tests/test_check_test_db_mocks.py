@@ -102,3 +102,23 @@ def test_patch_and_cursor_stub_are_still_flagged(check: ModuleType, tmp_path: Pa
             "conn.execute.return_value = None",
         ),
     ]
+
+
+@pytest.mark.parametrize("separator", ["\f", "\x1c", "\u2028"])
+def test_other_line_separators_do_not_shift_lines(
+    check: ModuleType, tmp_path: Path, separator: str
+) -> None:
+    """A string literal may hold a character that str.splitlines() breaks on."""
+    source = (
+        f'name = "Agency{separator}Name"\n'
+        "conn.execute.return_value = None  # db-mock-check: ignore\n"
+        "conn.fetch.return_value = []\n"
+    )
+
+    assert scan(check, tmp_path, source) == [
+        (
+            3,
+            "stubbing an asyncpg cursor method return value",
+            "conn.fetch.return_value = []",
+        )
+    ]
