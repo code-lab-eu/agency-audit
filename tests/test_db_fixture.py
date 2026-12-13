@@ -1,6 +1,10 @@
 """Tests for the shared test database fixture provided by conftest.py."""
 
 import asyncpg
+import pytest
+
+from agency_audit.db import close_pool, get_pool
+from tests.conftest import SecondAcquireError
 
 
 async def test_db_conn_fixture_is_connected(db_conn: asyncpg.Connection):
@@ -91,3 +95,84 @@ async def test_fresh_db_fixture_is_connected(fresh_db: asyncpg.Connection):
     row = await fresh_db.fetchrow("SELECT 1 AS one")
     assert row is not None
     assert row["one"] == 1
+
+
+class TestPoolConnRollsBackTheQueriesOfTheCode:
+    """The rollback of pool_conn reaches the queries that the code makes through get_pool().
+
+    The two tests run in this order: the first writes a row through
+    ``get_pool()``, and the second finds it gone.
+    """
+
+    async def test_a_row_written_through_get_pool(self, pool_conn: asyncpg.Connection):
+        pool = await get_pool()
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Testland', 101)"
+            )
+
+        assert await pool_conn.fetchval("SELECT label FROM countries WHERE iso = 'XX'") == (
+            "Testland"
+        )
+
+    async def test_is_absent_in_the_next_test(self, pool_conn: asyncpg.Connection):
+        pool = await get_pool()
+
+        assert await pool.fetchval("SELECT count(*) FROM countries WHERE iso = 'XX'") == 0
+
+
+async def test_pool_conn_starts_from_the_seed_of_fresh_db(pool_conn: asyncpg.Connection):
+    """pool_conn seeds the canonical countries and the BG cities, and nothing else."""
+    assert await pool_conn.fetchval("SELECT count(*) FROM countries") == 44
+    assert await pool_conn.fetchval("SELECT count(*) FROM cities WHERE country = 'BG'") == 20
+    assert await pool_conn.fetchval("SELECT count(*) FROM websites") == 0
+
+
+async def test_get_pool_of_pool_conn_acquires_the_test_connection(pool_conn: asyncpg.Connection):
+    pool = await get_pool()
+
+    async with pool.acquire() as conn:
+        assert conn is pool_conn
+
+
+async def test_a_second_acquire_of_the_pool_of_pool_conn_raises(pool_conn: asyncpg.Connection):
+    """Code that needs two connections at once shows itself: its test uses fresh_db."""
+    pool = await get_pool()
+
+    async with pool.acquire():
+        with pytest.raises(SecondAcquireError, match="uses fresh_db"):
+            async with pool.acquire():
+                pass
+        with pytest.raises(SecondAcquireError):
+            await pool.fetchval("SELECT 1")
+
+    async with pool.acquire() as conn:
+        assert await conn.fetchval("SELECT 1") == 1
+
+
+async def test_a_failed_transaction_of_the_code_keeps_the_test_transaction(
+    pool_conn: asyncpg.Connection,
+):
+    """A transaction of the code is a savepoint: its rollback leaves the rows before it."""
+    pool = await get_pool()
+    await pool.execute(
+        "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Testland', 101)"
+    )
+
+    with pytest.raises(asyncpg.UniqueViolationError):
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute("UPDATE countries SET label = 'Renamed' WHERE iso = 'XX'")
+            await conn.execute(
+                "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Again', 102)"
+            )
+
+    assert await pool_conn.fetchval("SELECT label FROM countries WHERE iso = 'XX'") == ("Testland")
+
+
+async def test_closing_the_pool_of_pool_conn_refuses_a_new_pool(pool_conn: asyncpg.Connection):
+    """A new pool would commit outside the test's transaction."""
+    await close_pool()
+
+    with pytest.raises(RuntimeError, match="uses fresh_db"):
+        await get_pool()
+    assert await pool_conn.fetchval("SELECT 1") == 1
