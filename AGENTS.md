@@ -1,10 +1,14 @@
 # AGENTS.md — Agency Audit
 
-Agency Audit is an internal auditing tool of Real Estate Radar: it discovers
-real estate agency websites across 44 European countries, audits them, and ranks
-them as scraping candidates, so the team can choose which scraper to implement
-next in `code-lab-eu/real_estate_scraper`. It publishes nothing; audit results
-stay in its database and dashboard.
+Agency Audit is an internal tool of Real Estate Radar, a search engine for
+houses and apartments: it discovers real estate agency websites across 44
+European countries, audits them, and ranks them as candidates for inclusion in
+Real Estate Radar, so the team can choose which agencies to include next. How an
+agency's listings reach the search engine is a technical detail that changes
+(today mostly scrapers, tracked as Phorge tasks; later feeds, APIs and MCP
+servers, tracked in Forgejo), so the dashboard speaks of agencies in Real Estate
+Radar and never of that mechanism. It publishes nothing; audit results stay in
+its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources (Overture
 Maps Places, OpenStreetMap) → audit each site with 7 checks → score 0–100 →
