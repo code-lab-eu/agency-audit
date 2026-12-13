@@ -1038,6 +1038,48 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 
 
 @pytest.mark.asyncio
+async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool) -> None:
+    """A website linked to two cities of a country counts once in its average score."""
+    from agency_audit.loop.tracking import get_progress
+    from agency_audit.web.app import _country_list
+
+    async with _app_pool.acquire() as conn:
+        sofia_id = await conn.fetchval(
+            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
+        )
+        plovdiv_id = await conn.fetchval(
+            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'plovdiv'"
+        )
+        a_id = await conn.fetchval(
+            """\
+            INSERT INTO websites (url, url_key, label, score, audit_status)
+            VALUES ('https://a.example.com', 'a.example.com', 'A', 80, 'audited')
+            RETURNING id\
+            """
+        )
+        b_id = await conn.fetchval(
+            """\
+            INSERT INTO websites (url, url_key, label, score, audit_status)
+            VALUES ('https://b.example.com', 'b.example.com', 'B', 20, 'audited')
+            RETURNING id\
+            """
+        )
+        await link_city(conn, a_id, sofia_id)
+        await link_city(conn, a_id, plovdiv_id)
+        await link_city(conn, b_id, sofia_id)
+
+    # (80 + 20) / 2, not (80 + 80 + 20) / 3.
+    bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
+    assert bg["websites_audited"] == 2
+    assert float(bg["avg_score"]) == 50.0
+
+    progress = await get_progress()
+    bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
+    assert bg_progress["websites_audited"] == 2
+    assert bg_progress["avg_score"] == 50.0
+
+
+@pytest.mark.asyncio
 async def test_country_detail(_app_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch) -> None:
     from agency_audit.web.app import _country_detail
 

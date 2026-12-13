@@ -146,8 +146,21 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
 
 async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
     async with pool.acquire() as conn:
+        # A website linked to several cities of a country counts once in its
+        # average: country_scores averages the distinct (country, website) pairs.
         rows = await conn.fetch(
             """
+            WITH country_scores AS (
+                SELECT country, AVG(score) AS avg_score
+                FROM (
+                    SELECT DISTINCT ci.country, w.id, w.score
+                    FROM cities ci
+                    JOIN website_cities wc ON wc.city_id = ci.id
+                    JOIN websites w ON w.id = wc.website_id
+                    WHERE w.audit_status = 'audited'
+                ) AS audited
+                GROUP BY country
+            )
             SELECT
                 c.iso,
                 c.label,
@@ -156,14 +169,14 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
                 COUNT(DISTINCT w.id) AS websites_discovered,
                 COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
                     THEN w.id END) AS websites_audited,
-                COALESCE(AVG(CASE WHEN w.audit_status = 'audited'
-                    THEN w.score END), 0)::numeric(10,2) AS avg_score
+                COALESCE(s.avg_score, 0)::numeric(10,2) AS avg_score
             FROM countries c
+            LEFT JOIN country_scores s ON s.country = c.iso
             LEFT JOIN cities ci ON ci.country = c.iso
             LEFT JOIN website_cities wc ON wc.city_id = ci.id
             LEFT JOIN websites w ON w.id = wc.website_id
             WHERE c.active = true
-            GROUP BY c.iso, c.label
+            GROUP BY c.iso, c.label, s.avg_score
             ORDER BY c.label
             """,
             settings.city_min_population,
