@@ -983,7 +983,6 @@ async def test_htmx_audit_website_success(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """Clicking the button returns an 'auditing' row; the audit then stores the score."""
-    # One event loop for both requests: the app's pool is bound to the loop it was created on.
     with patch(
         "agency_audit.loop.orchestrator.retry",
         new_callable=AsyncMock,
