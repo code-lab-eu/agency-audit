@@ -1116,10 +1116,12 @@ async def test_api_stats(client: httpx.AsyncClient) -> None:
 
 @pytest.fixture
 async def _app_pool(pool_conn: asyncpg.Connection) -> asyncpg.Pool:
-    """Pool for the web app's query helpers, bound to the per-test database.
+    """The pool that ``get_pool()`` hands the web app's query helpers.
 
-    ``pool_conn`` has already redirected ``get_pool()`` onto this test's
-    private database, so the pool the app builds here is isolated.
+    It is the ``OneConnectionPool`` over ``pool_conn``, not a new pool: the
+    queries of the helpers run in the test's transaction, which teardown rolls
+    back. The annotation is ``get_pool()``'s ``asyncpg.Pool``, the type that
+    the helpers take.
     """
     from agency_audit.db import get_pool
 
