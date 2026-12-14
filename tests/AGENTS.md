@@ -50,8 +50,11 @@ Rules for writing and running the tests in this directory.
 - **OpenStreetMap in tests:** a test never downloads from Geofabrik. It writes
   an extract with `tests.osm_helpers.write_extract` and serves it to
   `OsmSource(client)` with an `httpx.MockTransport` of
-  `tests.osm_helpers.geofabrik`. The refresh reads only a country with an area:
-  set one with `tests.db_helpers.set_country_geometry`
+  `tests.osm_helpers.geofabrik`. The refresh imports the area of a country
+  without one from the latest Overture release: set one with
+  `tests.db_helpers.set_country_geometry`, or give `OsmSource` a local release
+  whose divisions hold the country (`OvertureLocality(..., subtype="country")`)
+  and patch `cities.latest_release` with `monkeypatch` to name that release
 - **Cities:** insert cities with `tests.db_helpers.insert_city`
 - **Test structure:** Module-level test files mirror source layout
   (`test_audit.py` → `src/agency_audit/audit/`, `test_loop.py` →
