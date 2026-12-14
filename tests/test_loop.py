@@ -45,8 +45,8 @@ async def seed_test_country(pool_conn: asyncpg.Connection) -> None:
 
 async def _seed_test_country(conn: asyncpg.Connection) -> None:
     await conn.execute(
-        "INSERT INTO countries (iso, label, active, discovery_rank) "
-        "VALUES ($1, 'Testland', false, 101) "
+        "INSERT INTO countries (iso, label, slug, active, discovery_rank) "
+        "VALUES ($1, 'Testland', 'testland', false, 101) "
         "ON CONFLICT (iso) DO NOTHING",
         TEST_COUNTRY,
     )

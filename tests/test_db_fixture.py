@@ -36,7 +36,8 @@ async def test_db_conn_can_insert_and_query(db_conn: asyncpg.Connection):
     cleanup needed.
     """
     await db_conn.execute(
-        "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Testland', 101)"
+        "INSERT INTO countries (iso, label, slug, discovery_rank)"
+        " VALUES ('XX', 'Testland', 'testland', 101)"
     )
     row = await db_conn.fetchrow("SELECT iso, label FROM countries WHERE iso = 'XX'")
     assert row is not None
@@ -55,7 +56,8 @@ async def test_db_conn_state_does_not_leak(db_conn: asyncpg.Connection, postgres
     """
     # Write inside the transaction
     await db_conn.execute(
-        "INSERT INTO countries (iso, label, discovery_rank) VALUES ('ZZ', 'LeakTest', 101)"
+        "INSERT INTO countries (iso, label, slug, discovery_rank)"
+        " VALUES ('ZZ', 'LeakTest', 'leaktest', 101)"
     )
 
     # Visible within the same transaction
@@ -108,7 +110,8 @@ class TestPoolConnRollsBackTheQueriesOfTheCode:
         pool = await get_pool()
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(
-                "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Testland', 101)"
+                "INSERT INTO countries (iso, label, slug, discovery_rank) "
+                "VALUES ('XX', 'Testland', 'testland', 101)"
             )
 
         assert await pool_conn.fetchval("SELECT label FROM countries WHERE iso = 'XX'") == (
@@ -156,14 +159,16 @@ async def test_a_failed_transaction_of_the_code_keeps_the_test_transaction(
     """A transaction of the code is a savepoint: its rollback leaves the rows before it."""
     pool = await get_pool()
     await pool.execute(
-        "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Testland', 101)"
+        "INSERT INTO countries (iso, label, slug, discovery_rank) "
+        "VALUES ('XX', 'Testland', 'testland', 101)"
     )
 
     with pytest.raises(asyncpg.UniqueViolationError):
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute("UPDATE countries SET label = 'Renamed' WHERE iso = 'XX'")
             await conn.execute(
-                "INSERT INTO countries (iso, label, discovery_rank) VALUES ('XX', 'Again', 102)"
+                "INSERT INTO countries (iso, label, slug, discovery_rank) "
+                "VALUES ('XX', 'Again', 'again', 102)"
             )
 
     assert await pool_conn.fetchval("SELECT label FROM countries WHERE iso = 'XX'") == ("Testland")

@@ -1,10 +1,14 @@
 # AGENTS.md — Agency Audit
 
-Agency Audit is an internal auditing tool of Real Estate Radar: it discovers
-real estate agency websites across 44 European countries, audits them, and ranks
-them as scraping candidates, so the team can choose which scraper to implement
-next in `code-lab-eu/real_estate_scraper`. It publishes nothing; audit results
-stay in its database and dashboard.
+Agency Audit is an internal tool of Real Estate Radar, a search engine for
+houses and apartments: it discovers real estate agency websites across 44
+European countries, audits them, and ranks them as candidates for inclusion in
+Real Estate Radar, so the team can choose which agencies to include next. How an
+agency's listings reach the search engine is a technical detail that changes
+(today mostly scrapers, tracked as Phorge tasks; later feeds, APIs and MCP
+servers, tracked in Forgejo), so the dashboard speaks of agencies in Real Estate
+Radar and never of that mechanism. It publishes nothing; audit results stay in
+its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources (Overture
 Maps Places, OpenStreetMap) → audit each site with 7 checks → score 0–100 →
@@ -33,10 +37,13 @@ loop (discover → audit → QC → reaudit) for one country.
 Every row in the database can be regenerated: discovery finds the places again,
 and audits are temporary by design, re-run on a schedule and made obsolete by
 every change of the audit code. When a change makes stored rows obsolete, delete
-them in a one-time migration and let discovery and audits rebuild them; the code
-keeps no archive, merge or compatibility path for old rows. Google Maps
-discovery is removed and will not return: the Google Maps Platform Terms allow
-storing no Places content, so no code may call a Google Maps API.
+them in a one-time migration and let discovery and audits rebuild them; check
+that the schedule reruns them: a source refreshes a country only for a new
+release (`due_refresh`), so a cleared column that only a refresh fills stays
+empty until then. The code keeps no archive, merge or compatibility path for old
+rows. Google Maps discovery is removed and will not return: the Google Maps
+Platform Terms allow storing no Places content, so no code may call a Google
+Maps API.
 
 The one exception is the link between a website and its Phorge scraping task
 (`websites.phorge_task_id`, `phorge_task_phid`): it records a person's decision

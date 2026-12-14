@@ -252,22 +252,22 @@ async def test_countries_show_the_refresh_of_each_source(
     await store_failure(pool_conn, "overture", "RS", "2026-11-18.0", no_cities)
 
     countries = (await client.get("/countries")).text
-    bg = (await client.get("/country/BG")).text
-    be = (await client.get("/country/BE")).text
+    bg = (await client.get("/countries/bulgaria")).text
+    be = (await client.get("/countries/belgium")).text
 
     date = r"\d{4}-\d{2}-\d{2}"
     cells = {
         iso: " ".join(re.sub(r"<[^>]+>", " ", cell).split())
         for iso, cell in re.findall(
-            r'href="/country/(\w+)".*?<td class="text-nowrap">(.*?)</td>', countries, re.DOTALL
+            r'href="/countries/([\w-]+)".*?<td class="text-nowrap">(.*?)</td>', countries, re.DOTALL
         )
     }
     assert "<th>Places refreshed</th>" in countries
     # The table has the date and a badge; the error is on the page of the country.
-    assert re.fullmatch(date, cells["ES"])
-    assert re.fullmatch(rf"{date} Refresh failed", cells["BG"])
-    assert cells["RS"] == "— Refresh failed"
-    assert cells["BE"] == "—"
+    assert re.fullmatch(date, cells["spain"])
+    assert re.fullmatch(rf"{date} Refresh failed", cells["bulgaria"])
+    assert cells["serbia"] == "— Refresh failed"
+    assert cells["belgium"] == "—"
     assert "has no cities" not in countries
     assert "IO Error" not in countries
     assert re.search(
@@ -283,9 +283,13 @@ async def test_countries_show_the_refresh_of_each_source(
 
 
 async def test_countries_rows_link_to_country(client: httpx.AsyncClient) -> None:
-    """Each country row has a real link to its detail page, not a script handler."""
+    """Each country row has a real link to its page by its slug, not a script handler."""
     response = await client.get("/countries")
-    assert '<a href="/country/BG"' in response.text
+    links = re.findall(r'<a href="(/countries/[^"]*)"', response.text)
+    assert len(links) == 44
+    assert "/countries/bulgaria" in links
+    assert "/countries/bosnia-and-herzegovina" in links
+    assert 'href="/country/' not in response.text
     assert "onclick" not in response.text
 
 
@@ -473,31 +477,49 @@ async def test_country_active_toggle_needs_a_boolean(client: httpx.AsyncClient) 
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Route: /country/{iso}
+# Route: /countries/{country_slug}
 # ──────────────────────────────────────────────────────────────────────
 
 
 async def test_country_detail_route_found(client: httpx.AsyncClient) -> None:
     """Country detail page for a seeded country (BG)."""
-    response = await client.get("/country/BG")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
+    assert '<h2 class="mb-0">🌍 Bulgaria' in response.text
     assert "0 websites</caption>" in response.text
 
 
-async def test_country_detail_route_not_found(client: httpx.AsyncClient) -> None:
-    """Non-existent country returns 404."""
-    response = await client.get("/country/XX")
+@pytest.mark.parametrize(
+    "path", ["/countries/no-such-country", "/countries/BG", "/countries/Bulgaria", "/country/BG"]
+)
+async def test_country_detail_route_not_found(client: httpx.AsyncClient, path: str) -> None:
+    """An unknown slug is 404, and so are the ISO code and the old /country/{iso} URL."""
+    response = await client.get(path)
     assert response.status_code == 404
 
 
 async def test_country_detail_cities_link_to_city_page(client: httpx.AsyncClient) -> None:
-    """The city name in the Cities table links to the city page."""
-    response = await client.get("/country/BG")
-    assert '<a href="/country/BG/sofia"' in response.text
+    """The city name in the Cities table links to the city page, under the country slug."""
+    response = await client.get("/countries/bulgaria")
+    assert '<a href="/countries/bulgaria/sofia"' in response.text
+    assert 'href="/country/' not in response.text
+
+
+async def test_country_of_several_words_links_to_its_city_page(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A country whose label has several words has a slug with dashes in its URLs."""
+    await insert_city(pool_conn, "sarajevo", 275000, country="BA", label="Sarajevo")
+    country = await client.get("/countries/bosnia-and-herzegovina")
+    city = await client.get("/countries/bosnia-and-herzegovina/sarajevo")
+    assert country.status_code == 200
+    assert '<a href="/countries/bosnia-and-herzegovina/sarajevo"' in country.text
+    assert city.status_code == 200
+    assert 'href="/countries/bosnia-and-herzegovina"' in city.text
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Route: /country/{iso}/{city_slug}
+# Route: /countries/{country_slug}/{city_slug}
 # ──────────────────────────────────────────────────────────────────────
 
 
@@ -520,10 +542,10 @@ async def test_city_page_lists_only_its_websites(
     client: httpx.AsyncClient, _seed_bg_website: int, _seed_plovdiv_website: int
 ) -> None:
     """The city page shows the city's websites, not those of other cities of the country."""
-    response = await client.get("/country/BG/sofia")
+    response = await client.get("/countries/bulgaria/sofia")
     assert response.status_code == 200
     assert "Sofia" in response.text
-    assert 'href="/country/BG"' in response.text
+    assert 'href="/countries/bulgaria"' in response.text
     assert f'href="/website/{_seed_bg_website}"' in response.text
     assert f'href="/website/{_seed_plovdiv_website}"' not in response.text
     assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in response.text
@@ -535,7 +557,7 @@ async def test_city_page_shows_website_of_several_cities_on_each(
     """A website linked to two cities shows on the page of each."""
     await link_city(pool_conn, _seed_bg_website, await _bg_city_id(pool_conn, "plovdiv"))
     for slug in ("sofia", "plovdiv"):
-        response = await client.get(f"/country/BG/{slug}")
+        response = await client.get(f"/countries/bulgaria/{slug}")
         assert response.status_code == 200
         assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
 
@@ -543,15 +565,18 @@ async def test_city_page_shows_website_of_several_cities_on_each(
 @pytest.mark.parametrize(
     "path",
     [
-        "/country/BG/no-such-city",
-        "/country/XX/sofia",
-        "/country/BG/test-brussels",
+        "/countries/bulgaria/no-such-city",
+        "/countries/no-such-country/sofia",
+        "/countries/BG/sofia",
+        "/country/BG/sofia",
+        "/countries/bulgaria/test-brussels",
     ],
 )
 async def test_city_page_unknown_city_404(
     client: httpx.AsyncClient, _test_brussels_city: int, path: str
 ) -> None:
-    """An unknown country, an unknown slug or the slug of another country's city is 404."""
+    """An unknown country slug, an unknown city slug, the ISO code instead of the
+    country slug, the old /country/{iso} URL or the slug of another country's city is 404."""
     assert (await client.get(path)).status_code == 404
 
 
@@ -650,8 +675,8 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
     await refresh("other")
 
     async with _app_client() as client:
-        country = (await client.get("/country/BG")).text
-        city = (await client.get("/country/BG/sofia")).text
+        country = (await client.get("/countries/bulgaria")).text
+        city = (await client.get("/countries/bulgaria/sofia")).text
         linked_page = (await client.get(f"/website/{linked}")).text
         other_page = (await client.get(f"/website/{other}")).text
 
@@ -679,8 +704,8 @@ async def test_country_websites_list_a_website_whose_place_has_no_city(
         " 'rural-test.example.com', 'Rural Agency', 'BG')"
     )
 
-    bg = (await client.get("/country/BG")).text
-    be = (await client.get("/country/BE")).text
+    bg = (await client.get("/countries/bulgaria")).text
+    be = (await client.get("/countries/belgium")).text
 
     assert f'href="/website/{website_id}"' in bg
     assert f'href="/website/{website_id}"' not in be
@@ -691,7 +716,7 @@ async def test_websites_table_shows_name_of_most_confident_place(
 ) -> None:
     await _add_places_to_bg_website(pool_conn)
 
-    html = (await client.get("/country/BG")).text
+    html = (await client.get("/countries/bulgaria")).text
 
     assert ">Agencia Retiro</a>" in html
     assert "Example BG Agency" not in html
@@ -763,7 +788,9 @@ async def test_sidebar_has_no_discovery_queue(client: httpx.AsyncClient) -> None
 async def test_city_row_has_no_discovery_status(client: httpx.AsyncClient) -> None:
     """The Cities table of a country has no status column and no polling row."""
     cities = (
-        (await client.get("/country/BG")).text.split('id="cities-table"')[1].split("</table>")[0]
+        (await client.get("/countries/bulgaria"))
+        .text.split('id="cities-table"')[1]
+        .split("</table>")[0]
     )
     assert "<th>Status</th>" not in cities
     assert "hx-get" not in cities
@@ -784,7 +811,7 @@ async def test_htmx_discover_city_is_gone(
 ) -> None:
     """The dashboard starts no Google discovery: a city row has no button for it."""
     response = await client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
-    country = (await client.get("/country/BE")).text
+    country = (await client.get("/countries/belgium")).text
 
     assert response.status_code in (404, 405)
     assert '/discover"' not in country
@@ -797,7 +824,7 @@ async def test_htmx_discover_city_is_gone(
 
 
 async def test_country_websites_table(client: httpx.AsyncClient, _seed_bg_website: int) -> None:
-    response = await client.get("/country/BG")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert "Example BG Agency" in response.text
     assert "Actions</th>" in response.text
@@ -811,7 +838,7 @@ async def test_country_websites_lists_multi_city_website_once(
 ) -> None:
     """A website linked to two cities of one country is one row, not one per city."""
     await link_city(pool_conn, _seed_bg_website, await _bg_city_id(pool_conn, "plovdiv"))
-    response = await client.get("/country/BG")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
 
@@ -857,15 +884,15 @@ async def test_websites_table_first_page(
     client: httpx.AsyncClient, _seed_120_sofia_websites: None
 ) -> None:
     """Page 1 shows the first 50 websites, the total and links to the other pages."""
-    response = await client.get("/country/BG")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     agencies = _agencies(response.text)
     assert agencies == [f"Agency {n:03d}" for n in range(1, 51)]
     assert "120 websites</caption>" in response.text
     assert _pager_links(response.text) == [
-        "/country/BG?page=2",
-        "/country/BG?page=3",
-        "/country/BG?page=2",
+        "/countries/bulgaria?page=2",
+        "/countries/bulgaria?page=3",
+        "/countries/bulgaria?page=2",
     ]
     assert '<li class="page-item active" aria-current="page"><span class="page-link">1</span>' in (
         response.text
@@ -876,13 +903,13 @@ async def test_websites_table_last_page(
     client: httpx.AsyncClient, _seed_120_sofia_websites: None
 ) -> None:
     """The last page shows the remaining websites; page 1 links to the page URL without page."""
-    response = await client.get("/country/BG?page=3")
+    response = await client.get("/countries/bulgaria?page=3")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(101, 121)]
     assert _pager_links(response.text) == [
-        "/country/BG?page=2",
-        "/country/BG",
-        "/country/BG?page=2",
+        "/countries/bulgaria?page=2",
+        "/countries/bulgaria",
+        "/countries/bulgaria?page=2",
     ]
 
 
@@ -890,14 +917,14 @@ async def test_websites_table_middle_page(
     client: httpx.AsyncClient, _seed_120_sofia_websites: None
 ) -> None:
     """A middle page links to the pages before and after it."""
-    response = await client.get("/country/BG?page=2")
+    response = await client.get("/countries/bulgaria?page=2")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(51, 101)]
     assert _pager_links(response.text) == [
-        "/country/BG",
-        "/country/BG",
-        "/country/BG?page=3",
-        "/country/BG?page=3",
+        "/countries/bulgaria",
+        "/countries/bulgaria",
+        "/countries/bulgaria?page=3",
+        "/countries/bulgaria?page=3",
     ]
 
 
@@ -905,19 +932,19 @@ async def test_city_websites_table_pages(
     client: httpx.AsyncClient, _seed_120_sofia_websites: None
 ) -> None:
     """The city page pages the table with the city's own URLs."""
-    response = await client.get("/country/BG/sofia?page=3")
+    response = await client.get("/countries/bulgaria/sofia?page=3")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(101, 121)]
-    assert _pager_links(response.text)[0] == "/country/BG/sofia?page=2"
+    assert _pager_links(response.text)[0] == "/countries/bulgaria/sofia?page=2"
 
 
 @pytest.mark.parametrize(
     ("path", "first", "page"),
     [
-        ("/country/BG?page=0", 1, 1),
-        ("/country/BG?page=-4", 1, 1),
-        ("/country/BG?page=4", 101, 3),
-        ("/country/BG/sofia?page=99", 101, 3),
+        ("/countries/bulgaria?page=0", 1, 1),
+        ("/countries/bulgaria?page=-4", 1, 1),
+        ("/countries/bulgaria?page=4", 101, 3),
+        ("/countries/bulgaria/sofia?page=99", 101, 3),
     ],
 )
 async def test_websites_table_page_out_of_range(
@@ -934,7 +961,7 @@ async def test_websites_table_one_page_has_no_pager(
     client: httpx.AsyncClient, _seed_bg_website: int
 ) -> None:
     """With one page of websites the pager is hidden."""
-    response = await client.get("/country/BG")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert "1 website</caption>" in response.text
     assert "pagination" not in response.text
@@ -1195,7 +1222,12 @@ async def test_country_list(_app_pool: asyncpg.Pool) -> None:
 
     # Every country, the inactive ones too, in discovery order.
     assert len(result) == 44
-    assert [r["iso"] for r in result[:4]] == ["ES", "BE", "BG", "DE"]
+    assert [(r["iso"], r["slug"]) for r in result[:4]] == [
+        ("ES", "spain"),
+        ("BE", "belgium"),
+        ("BG", "bulgaria"),
+        ("DE", "germany"),
+    ]
     assert {r["iso"] for r in result if r["active"]} == {"BE", "BG", "ES", "RS"}
 
     # BG has the 20 seeded cities, all above the threshold, none with a website yet.
@@ -1298,9 +1330,9 @@ async def test_country_detail(_app_pool: asyncpg.Pool, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(settings, "city_min_population", 50_000)
     base = await _baseline(_app_pool)
-    result = await _country_detail(_app_pool, "BG")
+    result = await _country_detail(_app_pool, "bulgaria")
     assert result is not None
-    assert result["country"]["iso"] == "BG"
+    assert result["country"] == {"iso": "BG", "label": "Bulgaria", "slug": "bulgaria"}
     assert "cities" in result
     # Vidin (48,071) and Kardzhali (43,880) are below the population threshold.
     assert len(result["cities"]) == base["total_cities"]
@@ -1316,7 +1348,7 @@ async def test_country_detail_lists_the_cities_above_the_threshold(
 
     monkeypatch.setattr(settings, "city_min_population", 300_000)
 
-    result = await _country_detail(_app_pool, "BG")
+    result = await _country_detail(_app_pool, "bulgaria")
 
     assert result is not None
     assert [c["slug"] for c in result["cities"]] == ["sofia", "plovdiv", "varna"]
@@ -1326,7 +1358,7 @@ async def test_country_detail_lists_the_cities_above_the_threshold(
 async def test_country_detail_none(_app_pool: asyncpg.Pool) -> None:
     from agency_audit.web.app import _country_detail
 
-    result = await _country_detail(_app_pool, "XX")
+    result = await _country_detail(_app_pool, "no-such-country")
     assert result is None
 
 

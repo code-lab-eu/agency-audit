@@ -205,7 +205,7 @@ async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict
                 WHERE ci.population >= $2 AND ($1::text IS NULL OR ci.country = $1)
                 GROUP BY ci.country
             )
-            SELECT c.iso, c.label, c.active, c.discovery_rank,
+            SELECT c.iso, c.label, c.slug, c.active, c.discovery_rank,
                    coalesce(cs.cities, 0) AS cities,
                    coalesce(cs.cities_covered, 0) AS cities_covered,
                    coalesce(ws.websites_total, 0) AS websites_total,
@@ -333,17 +333,18 @@ async def _country_websites(
     return WebsitesPage([dict(r) for r in rows], total, page, last_page)
 
 
-async def _city(pool: asyncpg.Pool, iso: str, city_slug: str) -> dict[str, Any] | None:
-    """The city with this slug in this country, with its country, or None."""
+async def _city(pool: asyncpg.Pool, country_slug: str, city_slug: str) -> dict[str, Any] | None:
+    """The city with this slug in the country with this slug, with its country, or None."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT ci.label, ci.slug, co.iso AS country_iso, co.label AS country_label
+            SELECT ci.label, ci.slug, co.iso AS country_iso, co.label AS country_label,
+                   co.slug AS country_slug
             FROM cities ci
             JOIN countries co ON co.iso = ci.country
-            WHERE ci.country = $1 AND ci.slug = $2
+            WHERE co.slug = $1 AND ci.slug = $2
             """,
-            iso.upper(),
+            country_slug,
             city_slug,
         )
     return dict(row) if row else None
@@ -393,10 +394,11 @@ async def _run_website_audit(website_id: int, url: str) -> None:
             )
 
 
-async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None:
+async def _country_detail(pool: asyncpg.Pool, country_slug: str) -> dict[str, Any] | None:
+    """The country with this slug, with its cities and refreshes, or None."""
     async with pool.acquire() as conn:
         country = await conn.fetchrow(
-            "SELECT iso, label FROM countries WHERE iso = $1", iso.upper()
+            "SELECT iso, label, slug FROM countries WHERE slug = $1", country_slug
         )
         if country is None:
             return None
@@ -415,7 +417,7 @@ async def _country_detail(pool: asyncpg.Pool, iso: str) -> dict[str, Any] | None
             GROUP BY ci.id, ci.label, ci.slug, ci.population
             ORDER BY ci.population DESC
             """,
-            iso.upper(),
+            country["iso"],
             settings.city_min_population,
         )
         refreshes = await _refreshes(conn, country["iso"])
@@ -586,10 +588,10 @@ async def countries(request: Request):
     )
 
 
-@app.get("/country/{iso}", response_class=HTMLResponse)
-async def country_detail(request: Request, iso: str, page: int = 1):
+@app.get("/countries/{country_slug}", response_class=HTMLResponse)
+async def country_detail(request: Request, country_slug: str, page: int = 1):
     pool = await get_pool()
-    data = await _country_detail(pool, iso)
+    data = await _country_detail(pool, country_slug)
     if data is None:
         return HTMLResponse("<h1>Country not found</h1>", status_code=404)
     iso = data["country"]["iso"]
@@ -600,15 +602,15 @@ async def country_detail(request: Request, iso: str, page: int = 1):
             "data": data,
             "page": "countries",
             "websites_page": await _country_websites(pool, iso, page=page),
-            "pager_url": f"/country/{iso}",
+            "pager_url": f"/countries/{country_slug}",
         },
     )
 
 
-@app.get("/country/{iso}/{city_slug}", response_class=HTMLResponse)
-async def city_detail(request: Request, iso: str, city_slug: str, page: int = 1):
+@app.get("/countries/{country_slug}/{city_slug}", response_class=HTMLResponse)
+async def city_detail(request: Request, country_slug: str, city_slug: str, page: int = 1):
     pool = await get_pool()
-    city = await _city(pool, iso, city_slug)
+    city = await _city(pool, country_slug, city_slug)
     if city is None:
         return HTMLResponse("<h1>City not found</h1>", status_code=404)
     iso = city["country_iso"]
@@ -620,7 +622,7 @@ async def city_detail(request: Request, iso: str, city_slug: str, page: int = 1)
             "iso": iso,
             "page": "countries",
             "websites_page": await _country_websites(pool, iso, city_slug, page),
-            "pager_url": f"/country/{iso}/{city_slug}",
+            "pager_url": f"/countries/{country_slug}/{city_slug}",
         },
     )
 
