@@ -38,7 +38,10 @@ class OverturePlace:
 
 @dataclass(frozen=True)
 class OvertureLocality:
-    """A locality of the Overture divisions theme: a square area around a point."""
+    """A division of the Overture divisions theme: a square area around a point.
+
+    A locality, or with ``subtype="country"`` the area of its country.
+    """
 
     id: str
     name: str
@@ -49,6 +52,7 @@ class OvertureLocality:
     population: int | None = None
     wikidata: str | None = None
     division_class: str | None = "city"
+    subtype: str = "locality"
 
 
 def write_localities_release(
@@ -68,7 +72,7 @@ def write_localities_release(
     con = connect_duckdb()
     try:
         con.execute(
-            "CREATE TABLE locality (id VARCHAR, name VARCHAR, country VARCHAR,"
+            "CREATE TABLE locality (id VARCHAR, name VARCHAR, country VARCHAR, subtype VARCHAR,"
             " population INTEGER, wikidata VARCHAR, class VARCHAR, wkt VARCHAR)"
         )
         rows = [
@@ -76,6 +80,7 @@ def write_localities_release(
                 loc.id,
                 loc.name,
                 loc.country,
+                loc.subtype,
                 loc.population,
                 loc.wikidata,
                 loc.division_class,
@@ -87,11 +92,11 @@ def write_localities_release(
             )
             for loc in localities
         ]
-        con.executemany("INSERT INTO locality VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        con.executemany("INSERT INTO locality VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         con.execute(
             f"""
             COPY (SELECT 'area-' || id AS id, id AS division_id, {{'primary': name}} AS names,
-                         country, 'locality' AS subtype, true AS is_land,
+                         country, subtype, true AS is_land,
                          ST_GeomFromText(wkt) AS geometry
                   FROM locality)
             TO '{divisions}/type=division_area/part-0.parquet'
@@ -99,7 +104,7 @@ def write_localities_release(
         )
         con.execute(
             f"""
-            COPY (SELECT id, {{'primary': name}} AS names, country, 'locality' AS subtype,
+            COPY (SELECT id, {{'primary': name}} AS names, country, subtype,
                          population, wikidata, class,
                          ST_GeomFromText('POINT(0 0)') AS geometry
                   FROM locality)

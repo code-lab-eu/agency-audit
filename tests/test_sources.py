@@ -430,9 +430,18 @@ def download_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-async def bulgaria(db_conn: asyncpg.Connection) -> None:
-    """The area of Bulgaria, as the import of its cities stores it: 1 degree around Sofia."""
+async def bulgaria(db_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The area of Bulgaria, as the import of its cities stores it: 1 degree around Sofia.
+
+    A refresh of a country with an area imports no cities: it never asks for
+    the latest Overture release.
+    """
     await set_country_geometry(db_conn, "BG", SOFIA[0], SOFIA[1], 0.5)
+
+    async def _latest() -> str:
+        raise AssertionError("the cities of a country with an area are imported")
+
+    monkeypatch.setattr(cities, "latest_release", _latest)
 
 
 def _osm_client(
@@ -572,15 +581,62 @@ async def test_osm_refresh_of_a_new_month_deletes_the_places_not_found(
     assert not await db_conn.fetchval("SELECT count(*) FROM websites WHERE url_key = '1-test.bg'")
 
 
-async def test_osm_refresh_of_a_country_without_an_area_downloads_nothing(
-    db_conn: asyncpg.Connection, tmp_path: Path, download_dir: Path
+async def test_osm_refresh_of_a_country_without_an_area_imports_it_first(
+    db_conn: asyncpg.Connection,
+    tmp_path: Path,
+    download_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Bulgaria has no area: its cities and area come from the latest Overture release.
+
+    This is the state after a migration that clears ``cities_release``, when
+    Bulgaria already has the latest Overture places.
+    """
+    monkeypatch.setattr(cities, "latest_release", lambda: _release(RELEASE))
+    releases = write_localities_release(
+        tmp_path / "overture",
+        RELEASE,
+        [
+            OvertureLocality("div-sofia", "Sofia", SOFIA[0], SOFIA[1], country="BG"),
+            OvertureLocality(
+                "div-bg", "Bulgaria", SOFIA[0], SOFIA[1], country="BG", half=0.5, subtype="country"
+            ),
+        ],
+    )
+    extract = write_extract(
+        tmp_path / "bg.osm.pbf",
+        [_sofia(1), agency(2, SOFIA[0] + 0.6, SOFIA[1], name="Across the border")],
+    )
+
+    async with _osm_client({"BG": extract}) as client:
+        refresh = await OsmSource(client, str(releases)).refresh(db_conn, "BG", MONTH)
+
+    country = await db_conn.fetchrow(
+        "SELECT cities_release, geometry IS NOT NULL AS has_area FROM countries WHERE iso = 'BG'"
+    )
+    assert tuple(country) == (RELEASE, True)
+    assert (refresh.found, refresh.places.outside) == (1, 1)
+    rows = await db_conn.fetch(
+        "SELECT p.source_id, c.slug FROM places p JOIN cities c ON c.id = p.city_id"
+        " WHERE p.source = 'osm'"
+    )
+    assert [tuple(r) for r in rows] == [("n1", "sofia")]
+
+
+async def test_osm_refresh_of_a_country_without_an_area_in_overture_downloads_nothing(
+    db_conn: asyncpg.Connection,
+    tmp_path: Path,
+    download_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    releases: str,
+) -> None:
+    monkeypatch.setattr(cities, "latest_release", lambda: _release(RELEASE))
     requests: list[str] = []
     extract = write_extract(tmp_path / "pt.osm.pbf", [agency(1, -9.14, 38.72)])
 
     async with _osm_client({"PT": extract}, requests) as client:
-        with pytest.raises(ValueError, match="PT has no area"):
-            await OsmSource(client).refresh(db_conn, "pt", MONTH)
+        with pytest.raises(ValueError, match=f"Overture release {RELEASE} has no area of PT"):
+            await OsmSource(client, releases).refresh(db_conn, "pt", MONTH)
 
     assert requests == []
     assert not await db_conn.fetchval("SELECT count(*) FROM place_refreshes")
