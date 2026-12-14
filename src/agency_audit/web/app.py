@@ -144,32 +144,83 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
     }
 
 
-async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+CITY_COVERAGE_TARGET = 20
+"""The percentage of a country's cities, of at least ``city_min_population``
+inhabitants, that should be covered: have an agency in Real Estate Radar. The
+Countries page marks this target; the team activates the next country when
+the current one reaches it. Today a website with a Phorge task counts: the
+task records the decision to include the agency."""
+
+
+def _country_row_context() -> dict[str, int]:
+    """The values the row of the Countries table shows next to its country's."""
+    return {
+        "coverage_target": CITY_COVERAGE_TARGET,
+        "min_population": settings.city_min_population,
+    }
+
+
+async def _country_list(pool: asyncpg.Pool, iso: str | None = None) -> list[dict[str, Any]]:
+    """Every country in ``discovery_rank`` order, or the country *iso* alone when given.
+
+    A row has the rank, whether the country is active (``active``), its cities
+    of at least ``city_min_population`` inhabitants (``cities``) with those that
+    have a website with a Phorge task (``cities_covered``) and their percentage
+    (``coverage``, None without cities), its websites (those with a place in the country, as
+    on its page) with the audited ones and their average score, and the
+    refresh state of its places.
+    """
     async with pool.acquire() as conn:
+        # A website linked to several cities of a country counts once in its
+        # counts and average: country_websites holds the distinct (country, website) pairs.
         rows = await conn.fetch(
             """
-            SELECT
-                c.iso,
-                c.label,
-                c.slug,
-                COUNT(DISTINCT CASE WHEN ci.population >= $1
-                    THEN ci.id END) AS city_count,
-                COUNT(DISTINCT w.id) AS websites_discovered,
-                COUNT(DISTINCT CASE WHEN w.audit_status = 'audited'
-                    THEN w.id END) AS websites_audited,
-                COALESCE(AVG(CASE WHEN w.audit_status = 'audited'
-                    THEN w.score END), 0)::numeric(10,2) AS avg_score
+            WITH country_websites AS (
+                SELECT DISTINCT coalesce(p.country, ci.country) AS country,
+                       w.id, w.audit_status, w.score
+                FROM places p
+                LEFT JOIN cities ci ON ci.id = p.city_id
+                JOIN websites w ON w.url_key = p.url_key
+                WHERE $1::text IS NULL OR coalesce(p.country, ci.country) = $1
+            ),
+            website_stats AS (
+                SELECT country,
+                       COUNT(*) AS websites_total,
+                       COUNT(*) FILTER (WHERE audit_status = 'audited') AS websites_audited,
+                       coalesce(AVG(score) FILTER (WHERE audit_status = 'audited'), 0)
+                           ::numeric(10,2) AS avg_score
+                FROM country_websites
+                GROUP BY country
+            ),
+            city_stats AS (
+                SELECT ci.country,
+                       COUNT(*) AS cities,
+                       COUNT(*) FILTER (WHERE EXISTS (
+                           SELECT 1
+                           FROM website_cities wc
+                           JOIN websites w ON w.id = wc.website_id
+                           WHERE wc.city_id = ci.id AND w.phorge_task_id IS NOT NULL
+                       )) AS cities_covered
+                FROM cities ci
+                WHERE ci.population >= $2 AND ($1::text IS NULL OR ci.country = $1)
+                GROUP BY ci.country
+            )
+            SELECT c.iso, c.label, c.slug, c.active, c.discovery_rank,
+                   coalesce(cs.cities, 0) AS cities,
+                   coalesce(cs.cities_covered, 0) AS cities_covered,
+                   coalesce(ws.websites_total, 0) AS websites_total,
+                   coalesce(ws.websites_audited, 0) AS websites_audited,
+                   coalesce(ws.avg_score, 0) AS avg_score
             FROM countries c
-            LEFT JOIN cities ci ON ci.country = c.iso
-            LEFT JOIN website_cities wc ON wc.city_id = ci.id
-            LEFT JOIN websites w ON w.id = wc.website_id
-            WHERE c.active = true
-            GROUP BY c.iso, c.label, c.slug
-            ORDER BY c.label
+            LEFT JOIN website_stats ws ON ws.country = c.iso
+            LEFT JOIN city_stats cs ON cs.country = c.iso
+            WHERE $1::text IS NULL OR c.iso = $1
+            ORDER BY c.discovery_rank
             """,
+            iso,
             settings.city_min_population,
         )
-        refreshes = await _refreshes(conn)
+        refreshes = await _refreshes(conn, iso)
     countries = []
     for row in rows:
         of_country = refreshes.get(row["iso"], [])
@@ -177,6 +228,8 @@ async def _country_list(pool: asyncpg.Pool) -> list[dict[str, Any]]:
         countries.append(
             {
                 **dict(row),
+                # Unrounded, so that a coverage just below the target never reaches it.
+                "coverage": 100 * row["cities_covered"] / row["cities"] if row["cities"] else None,
                 # The latest refresh by any source, and whether an attempt failed since.
                 "refreshed_at": max(refreshed, default=None),
                 "refresh_failed": any(r["failed_at"] is not None for r in of_country),
@@ -531,7 +584,7 @@ async def countries(request: Request):
     return templates.TemplateResponse(
         request,
         "countries.html",
-        {"countries": countries_data, "page": "countries"},
+        {"countries": countries_data, "page": "countries", **_country_row_context()},
     )
 
 
@@ -614,6 +667,27 @@ async def htmx_stats(request: Request):
         request,
         "_stats.html",
         {"stats": stats},
+    )
+
+
+@app.post("/htmx/country/{iso}/active", response_class=HTMLResponse)
+async def htmx_country_active(request: Request, iso: str, active: bool = Form(...)):
+    """Activate (*active* true) or deactivate the country, and return its row.
+
+    The daily run refreshes and audits the active countries only.  The value
+    is set, not flipped, so that a repeated request changes nothing.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        updated = await conn.fetchval(
+            "UPDATE countries SET active = $2 WHERE iso = $1 RETURNING iso", iso.upper(), active
+        )
+    if updated is None:
+        return HTMLResponse("Not found", status_code=404)
+    logger.info("Country %s %s on the dashboard", updated, "activated" if active else "deactivated")
+    (country,) = await _country_list(pool, updated)
+    return templates.TemplateResponse(
+        request, "_country_row.html", {"c": country, **_country_row_context()}
     )
 
 
@@ -823,14 +897,19 @@ async def health():
     service is ready and the database is reachable.  Returns 503 if the
     database cannot be reached, so orchestrators (Docker, K8s, load-balancers)
     can take the instance out of rotation.
+
+    The 503 response leaves out the database error: the reverse proxy exempts
+    ``/health`` from basic auth, so the error would show host names, ports and
+    user names to anyone on the network. The error goes to the log instead.
     """
     try:
         pool = await get_pool()
         async with pool.acquire() as conn:
             await conn.fetchval("SELECT 1")
-    except Exception as exc:
+    except Exception:
+        logger.exception("Health check failed: the database is unreachable")
         return JSONResponse(
-            {"status": "unhealthy", "db": "disconnected", "detail": str(exc)},
+            {"status": "unhealthy", "db": "disconnected"},
             status_code=503,
         )
     return JSONResponse({"status": "healthy", "db": "connected"})

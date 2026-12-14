@@ -3,13 +3,13 @@
 Tests cover: QC checks, re-audit scheduling, retry logic, progress tracking,
 and orchestrator integration.
 
-Each database-backed test runs against a private, pristine database provided
-by the ``fresh_db`` fixture (conftest.py): the canonical countries + 20 BG
-cities are present, mutable tables start empty, and the database is dropped on
-teardown.  ``fresh_db`` redirects ``get_pool()`` onto this private database so
-production functions that open their own pool (QC, reaudit, orchestrator) see
-only the data the test seeds — no manual cleanup, no prefix filtering, and
-exact-count assertions are safe.
+Each database-backed test runs in a transaction that the ``pool_conn`` fixture
+(conftest.py) rolls back at teardown: the canonical countries + 20 BG cities
+are present and the mutable tables start empty.  ``get_pool()`` returns a pool
+over the test's connection, so production functions that use it (QC, reaudit,
+orchestrator) see only the data the test seeds — no manual cleanup, no prefix
+filtering, and exact-count assertions are safe.  A test whose code needs
+several connections at once uses ``fresh_db``, a private database.
 """
 
 from __future__ import annotations
@@ -38,15 +38,19 @@ def _test_url(name: str) -> str:
 
 
 @pytest.fixture
-async def seed_test_country(fresh_db: asyncpg.Connection) -> None:
-    """Ensure the XB test country and its city exist in the private database."""
-    await fresh_db.execute(
+async def seed_test_country(pool_conn: asyncpg.Connection) -> None:
+    """Ensure the XB test country and its city exist."""
+    await _seed_test_country(pool_conn)
+
+
+async def _seed_test_country(conn: asyncpg.Connection) -> None:
+    await conn.execute(
         "INSERT INTO countries (iso, label, slug, active, discovery_rank) "
         "VALUES ($1, 'Testland', 'testland', false, 101) "
         "ON CONFLICT (iso) DO NOTHING",
         TEST_COUNTRY,
     )
-    await insert_city(fresh_db, "test-city", 1000, country=TEST_COUNTRY, label="Test City")
+    await insert_city(conn, "test-city", 1000, country=TEST_COUNTRY, label="Test City")
 
 
 async def _seed_website(
@@ -57,8 +61,8 @@ async def _seed_website(
 ) -> dict:
     """Insert a test website linked to the first city in *country* and return its row.
 
-    Writes directly on *conn* (the ``fresh_db`` connection) so the row is
-    committed and visible to production functions that use ``get_pool()``.
+    Writes directly on *conn*, the connection that ``get_pool()`` gives the
+    production functions.
     """
     url = _test_url(url_suffix)
     defaults: dict = {
@@ -192,16 +196,16 @@ class TestRetry:
         assert elapsed >= 0.10  # at least two delays
 
     async def test_mark_failed_website_updates_status(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """mark_failed_website should update website status to 'failed' in real DB."""
         from agency_audit.loop.retry import mark_failed_website
 
-        ws = await _seed_website(fresh_db, "mark-fail", audit_attempts=1, audit_last_error=None)
+        ws = await _seed_website(pool_conn, "mark-fail", audit_attempts=1, audit_last_error=None)
 
         await mark_failed_website(ws["id"], "test error message")
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_last_error, audit_attempts FROM websites WHERE id = $1",
             ws["id"],
         )
@@ -211,17 +215,17 @@ class TestRetry:
         assert row["audit_attempts"] == 2
 
     async def test_mark_failed_website_audit_log_joins_cities(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """audit_log INSERT must resolve country via cities JOIN, not website_cities."""
         from agency_audit.loop.retry import mark_failed_website
 
-        ws = await _seed_website(fresh_db, "audit-log-join")
+        ws = await _seed_website(pool_conn, "audit-log-join")
 
         await mark_failed_website(ws["id"], "test network timeout")
 
         # The audit_log row should have country resolved via JOIN through cities
-        log_row = await fresh_db.fetchrow(
+        log_row = await pool_conn.fetchrow(
             "SELECT country, run_type, error FROM audit_log "
             "WHERE error = $1 ORDER BY id DESC LIMIT 1",
             "test network timeout",
@@ -243,7 +247,7 @@ class TestQC:
     """Tests for quality control checks."""
 
     async def test_flag_suspicious_scores_empty(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """flag_suspicious_scores should find nothing on a pristine database."""
         from agency_audit.loop.qc import flag_suspicious_scores
@@ -253,14 +257,14 @@ class TestQC:
         assert findings == [], f"Should not flag any websites, got: {findings}"
 
     async def test_flag_suspicious_scores_found(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """flag_suspicious_scores should detect scores of 0 and 100."""
         from agency_audit.loop.qc import flag_suspicious_scores
 
         # Seed two websites with suspicious scores
-        ws_zero = await _seed_website(fresh_db, "zero", score=0, audit_status="audited")
-        ws_hundred = await _seed_website(fresh_db, "hundred", score=100, audit_status="audited")
+        ws_zero = await _seed_website(pool_conn, "zero", score=0, audit_status="audited")
+        ws_hundred = await _seed_website(pool_conn, "hundred", score=100, audit_status="audited")
 
         findings = await flag_suspicious_scores(country=TEST_COUNTRY)
 
@@ -270,14 +274,14 @@ class TestQC:
         assert ws_hundred["id"] in finding_ids
 
         # Verify DB was updated
-        zero_row = await fresh_db.fetchrow(
+        zero_row = await pool_conn.fetchrow(
             "SELECT needs_review, review_reason, qc_checks FROM websites WHERE id = $1",
             ws_zero["id"],
         )
         assert zero_row["needs_review"] is True
         assert "score 0" in zero_row["review_reason"].lower()
 
-        hundred_row = await fresh_db.fetchrow(
+        hundred_row = await pool_conn.fetchrow(
             "SELECT needs_review, review_reason, qc_checks FROM websites WHERE id = $1",
             ws_hundred["id"],
         )
@@ -285,7 +289,7 @@ class TestQC:
         assert "score 100" in hundred_row["review_reason"].lower()
 
     async def test_genuine_multi_signal_100_not_flagged(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """A score 100 backed by many positive signals should NOT be flagged.
 
@@ -298,8 +302,8 @@ class TestQC:
         rich_signals = MIN_POSITIVE_SIGNALS + 3
         rich_breakdown = {f"signal_{i}": 20 for i in range(rich_signals)}
 
-        ws = await _seed_website(fresh_db, "rich-100", score=100, audit_status="audited")
-        await fresh_db.execute(
+        ws = await _seed_website(pool_conn, "rich-100", score=100, audit_status="audited")
+        await pool_conn.execute(
             "UPDATE websites SET audit_data = $1::jsonb WHERE id = $2",
             json.dumps({"score_breakdown": rich_breakdown}),
             ws["id"],
@@ -312,7 +316,7 @@ class TestQC:
         )
 
     async def test_hollow_100_still_flagged(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """A score 100 with too few positive signals SHOULD be flagged."""
         from agency_audit.loop.qc import flag_suspicious_scores
@@ -320,8 +324,8 @@ class TestQC:
         # Sparse breakdown — below the threshold.
         sparse_breakdown = {"robots_allows": 20, "ssl_valid": 5}
 
-        ws = await _seed_website(fresh_db, "sparse-100", score=100, audit_status="audited")
-        await fresh_db.execute(
+        ws = await _seed_website(pool_conn, "sparse-100", score=100, audit_status="audited")
+        await pool_conn.execute(
             "UPDATE websites SET audit_data = $1::jsonb WHERE id = $2",
             json.dumps({"score_breakdown": sparse_breakdown}),
             ws["id"],
@@ -334,15 +338,15 @@ class TestQC:
         )
 
     async def test_score_100_empty_breakdown_still_flagged(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """A score 100 with an empty score_breakdown SHOULD be flagged."""
         from agency_audit.loop.qc import flag_suspicious_scores
 
-        ws = await _seed_website(fresh_db, "empty-bd-100", score=100, audit_status="audited")
+        ws = await _seed_website(pool_conn, "empty-bd-100", score=100, audit_status="audited")
         # audit_data defaults to '{}'::jsonb, which means score_breakdown is absent.
         # But let's be explicit.
-        await fresh_db.execute(
+        await pool_conn.execute(
             "UPDATE websites SET audit_data = '{\"score_breakdown\": {}}'::jsonb WHERE id = $1",
             ws["id"],
         )
@@ -352,7 +356,7 @@ class TestQC:
         assert ws["id"] in finding_ids, "100 with empty score_breakdown should be flagged"
 
     async def test_detect_duplicates_empty(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """detect_duplicates should find nothing on a pristine database."""
         from agency_audit.loop.qc import detect_duplicates
@@ -362,17 +366,17 @@ class TestQC:
         assert findings == []
 
     async def test_detect_duplicates_found(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """detect_duplicates should flag a domain appearing in multiple cities."""
         from agency_audit.loop.qc import detect_duplicates
 
         # Insert second test city
         city2_id = await insert_city(
-            fresh_db, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2"
+            pool_conn, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2"
         )
         url = _test_url("duplicate-agency")
-        wid = await fresh_db.fetchval(
+        wid = await pool_conn.fetchval(
             """INSERT INTO websites (url, url_key, label, audit_status)
                VALUES ($1, $2, 'Dup Agency', 'audited')
                ON CONFLICT (url_key) DO UPDATE SET audit_status = 'audited'
@@ -381,13 +385,13 @@ class TestQC:
             website_key(url, rules=NO_OVERRIDES),
         )
         # Get the first test city ID
-        city1_id = await fresh_db.fetchval(
+        city1_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = $1 AND slug = 'test-city'",
             TEST_COUNTRY,
         )
         # Link to both test cities
-        await link_city(fresh_db, wid, city1_id)
-        await link_city(fresh_db, wid, city2_id)
+        await link_city(pool_conn, wid, city1_id)
+        await link_city(pool_conn, wid, city2_id)
 
         findings = await detect_duplicates(country=TEST_COUNTRY)
 
@@ -397,19 +401,19 @@ class TestQC:
         assert findings[0].reason.startswith("Same website in 2 cities: ")
 
         # Verify DB was updated with needs_review
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT needs_review, review_reason FROM websites WHERE id = $1", wid
         )
         assert row["needs_review"] is True
 
     async def test_detect_duplicates_skips_single_city(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """A website in only one city should NOT be flagged as duplicate."""
         from agency_audit.loop.qc import detect_duplicates
 
         # Single-city website (linked to just one city in the test country)
-        await _seed_website(fresh_db, "single-city", audit_status="audited")
+        await _seed_website(pool_conn, "single-city", audit_status="audited")
 
         findings = await detect_duplicates(country=TEST_COUNTRY)
 
@@ -426,7 +430,7 @@ class TestReaudit:
     """Tests for re-audit scheduling."""
 
     async def test_get_reaudit_queue_empty(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """get_reaudit_queue should return empty list on a pristine database."""
         from agency_audit.loop.reaudit import get_reaudit_queue
@@ -436,7 +440,7 @@ class TestReaudit:
         assert queue == []
 
     async def test_schedule_reaudits_empty(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """schedule_reaudits should find nothing to queue on a pristine database."""
         from agency_audit.loop.reaudit import schedule_reaudits
@@ -448,7 +452,7 @@ class TestReaudit:
         assert result["oldest_age_days"] is None
 
     async def test_schedule_reaudits_queues_overdue(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """schedule_reaudits should queue a website audited long ago."""
         from datetime import UTC, datetime, timedelta
@@ -458,7 +462,7 @@ class TestReaudit:
         # Seed a test-owned website audited 45 days ago
         old_date = datetime.now(UTC) - timedelta(days=45)
         ws = await _seed_website(
-            fresh_db,
+            pool_conn,
             "overdue",
             audit_status="audited",
             score=75,
@@ -471,7 +475,7 @@ class TestReaudit:
         assert result["queued"] == 1, f"Expected exactly 1 website queued, got: {result['queued']}"
 
         # Verify the website was reset to pending with audit_attempts=0
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_attempts, last_audited_at FROM websites WHERE id = $1",
             ws["id"],
         )
@@ -480,7 +484,7 @@ class TestReaudit:
         assert row["last_audited_at"] is None
 
     async def test_reaudit_scheduling_resets_attempts_to_zero(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """Re-audit scheduling should reset audit_attempts to 0, not increment."""
         from datetime import UTC, datetime, timedelta
@@ -490,7 +494,7 @@ class TestReaudit:
         # Website with some prior failed attempts, audited 45 days ago
         old_date = datetime.now(UTC) - timedelta(days=45)
         ws = await _seed_website(
-            fresh_db,
+            pool_conn,
             "reset-attempts",
             audit_status="audited",
             score=75,
@@ -503,7 +507,7 @@ class TestReaudit:
         # Pristine database — exactly one test website.
         assert result["queued"] == 1, f"Expected exactly 1 website queued, got: {result['queued']}"
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_attempts FROM websites WHERE id = $1",
             ws["id"],
         )
@@ -512,7 +516,7 @@ class TestReaudit:
         assert row["audit_attempts"] == 0, "re-audit scheduling should reset audit_attempts to 0"
 
     async def test_schedule_reaudits_deduplicates_multi_city_website(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """A website linked to two cities in the same country should be queued once."""
         from datetime import UTC, datetime, timedelta
@@ -520,10 +524,10 @@ class TestReaudit:
         from agency_audit.loop.reaudit import schedule_reaudits
 
         # Insert second test city
-        await insert_city(fresh_db, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2")
+        await insert_city(pool_conn, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2")
         old_date = datetime.now(UTC) - timedelta(days=45)
         url = _test_url("multi-city-agency")
-        wid = await fresh_db.fetchval(
+        wid = await pool_conn.fetchval(
             """INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
                VALUES ($1, $3, 'Multi-City Agency', 80, 'audited', $2)
                ON CONFLICT (url_key) DO UPDATE
@@ -533,17 +537,17 @@ class TestReaudit:
             old_date,
             website_key(url, rules=NO_OVERRIDES),
         )
-        city1_id = await fresh_db.fetchval(
+        city1_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = $1 AND slug = 'test-city'",
             TEST_COUNTRY,
         )
-        city2_id = await fresh_db.fetchval(
+        city2_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = $1 AND slug = 'test-city-2'",
             TEST_COUNTRY,
         )
         # Link to both cities
-        await link_city(fresh_db, wid, city1_id)
-        await link_city(fresh_db, wid, city2_id)
+        await link_city(pool_conn, wid, city1_id)
+        await link_city(pool_conn, wid, city2_id)
 
         result = await schedule_reaudits(interval_days=30, limit=10, country=TEST_COUNTRY)
 
@@ -553,7 +557,7 @@ class TestReaudit:
         )
 
         # Verify the website was reset to pending
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_attempts FROM websites WHERE id = $1", wid
         )
         assert row is not None
@@ -586,7 +590,7 @@ class TestTracking:
         assert entry.summary == {}
 
     async def test_get_progress_empty_db(
-        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+        self, pool_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
     ):
         """get_progress should return reference counts on a pristine database.
 
@@ -614,7 +618,7 @@ class TestTracking:
         assert overview["websites_failed"] == 0
 
     async def test_log_discovery_run_inserts_row(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """log_discovery_run should insert an audit_log row with correct values."""
         from agency_audit.loop.tracking import log_discovery_run
@@ -626,7 +630,7 @@ class TestTracking:
             duration_seconds=3.5,
         )
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT country, run_type, items_processed, items_succeeded, "
             "duration_seconds, summary FROM audit_log WHERE id = $1",
             log_id,
@@ -694,12 +698,11 @@ class TestOrchestrator:
         assert "8 qc" in s
         assert "12 reaudits" in s
 
-    async def test_audits_only_websites_it_claimed(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
-    ):
+    async def test_audits_only_websites_it_claimed(self, fresh_db: asyncpg.Connection):
         """A website another worker holds locked is neither audited nor claimed."""
         from agency_audit.loop.orchestrator import _audit_country_websites
 
+        await _seed_test_country(fresh_db)
         free = await _seed_website(fresh_db, "free")
         locked = await _seed_website(fresh_db, "locked")
 
@@ -728,7 +731,7 @@ class TestOrchestrator:
         )
 
     async def test_discovery_refreshes_the_places_of_the_country(
-        self, fresh_db: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+        self, pool_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
     ):
         """Discovery is the refresh of the country by the sources, logged per run."""
         from agency_audit import sources
@@ -770,18 +773,18 @@ class TestOrchestrator:
         assert discovery["websites_created"] == 2
         error = "broken refresh of BG from 2026-12-01.0 failed: unreadable"
         assert result["errors"] == [f"discovery: {error}"]
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT items_processed, items_succeeded, items_failed, summary"
             " FROM audit_log WHERE run_type = 'discovery' AND country = 'BG'"
         )
         assert (row["items_processed"], row["items_succeeded"], row["items_failed"]) == (2, 1, 1)
         assert json.loads(row["summary"])["places_found"] == 4
-        full_loop = await fresh_db.fetchrow(
+        full_loop = await pool_conn.fetchrow(
             "SELECT items_processed, items_succeeded, items_failed"
             " FROM audit_log WHERE run_type = 'full_loop' AND country = 'BG'"
         )
         assert tuple(full_loop) == (2, 1, 1)
-        assert await fresh_db.fetchval(
+        assert await pool_conn.fetchval(
             "SELECT release FROM place_refreshes WHERE source = 'fake' AND country = 'BG'"
         )
 
@@ -795,14 +798,14 @@ class TestAuditAttemptsCounter:
     """
 
     async def test_successful_audit_resets_attempts_to_zero(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """On audit success, the UPDATE must set audit_attempts = 0."""
         from agency_audit.loop.orchestrator import _audit_country_websites
 
         # Seed a pending website with prior attempts in the test country
         ws = await _seed_website(
-            fresh_db, "success-reset", audit_status="pending", audit_attempts=2
+            pool_conn, "success-reset", audit_status="pending", audit_attempts=2
         )
 
         # Mock retry to return a fake successful audit result
@@ -823,7 +826,7 @@ class TestAuditAttemptsCounter:
             f"Expected exactly 1 website to succeed, got succeeded={result['succeeded']}"
         )
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_attempts, score FROM websites WHERE id = $1",
             ws["id"],
         )
@@ -833,13 +836,13 @@ class TestAuditAttemptsCounter:
         assert row["score"] == 85
 
     async def test_failed_audit_increments_attempts(
-        self, fresh_db: asyncpg.Connection, seed_test_country: None
+        self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
         """On audit failure, the UPDATE must increment audit_attempts."""
         from agency_audit.loop.orchestrator import _audit_country_websites
 
         ws = await _seed_website(
-            fresh_db, "fail-increment", audit_status="pending", audit_attempts=1
+            pool_conn, "fail-increment", audit_status="pending", audit_attempts=1
         )
 
         with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
@@ -852,7 +855,7 @@ class TestAuditAttemptsCounter:
             f"Expected exactly 1 website to fail, got failed={result['failed']}"
         )
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_attempts, audit_last_error FROM websites WHERE id = $1",
             ws["id"],
         )

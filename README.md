@@ -62,7 +62,8 @@ agency-audit application serving the dashboard.
    ```
 
    `import-cities` reads the [cities](#cities) and the areas of the active
-   countries from Overture Maps; run it again after a country is unlocked.
+   countries from Overture Maps; the daily run imports them for a country that
+   is activated later.
 
 4. Verify everything is running:
 
@@ -301,16 +302,17 @@ amount of work:
    `website`, `contact:website`, `url` and `brand:website` (Luxembourg, 48 MB:
    152 places, 40 with a website, read in 1 s; Comunidad de Madrid, 86 MB: 603
    places in 1.8 s). An extract reaches past the border, so a place outside the
-   area of the country is left out (Germany: 20,000 places tested in 13 s); a
-   country without an area, which the import of its [cities](#cities) stores, is
-   not read. San Marino has no extract of its own. The places found are upserted
-   and get the city that contains them, or the nearest city within 20 km when
-   none does (an agency on a pier lies outside the area of its city); the places
-   of the source and country that the refresh did not find are deleted, with the
-   websites left without places and their audits. A website with a Phorge task
-   is never deleted and stays in the lists of its cities and countries: its last
-   place in a city, or in the country when the place has no city, is kept, and
-   the website page shows it as no longer found. It stays queued for audits. The
+   area of the country is left out (Germany: 20,000 places tested in 13 s). The
+   import of its [cities](#cities) stores that area; for a country without one,
+   the refresh imports its cities from the latest Overture release first. San
+   Marino has no extract of its own. The places found are upserted and get the
+   city that contains them, or the nearest city within 20 km when none does (an
+   agency on a pier lies outside the area of its city); the places of the source
+   and country that the refresh did not find are deleted, with the websites left
+   without places and their audits. A website with a Phorge task is never
+   deleted and stays in the lists of its cities and countries: its last place in
+   a city, or in the country when the place has no city, is kept, and the
+   website page shows it as no longer found. It stays queued for audits. The
    release and the refresh time are stored per country and source
    (`place_refreshes`). A failed refresh changes nothing; it is stored with its
    error (`place_refresh_failures`), and the country is tried again after 7
@@ -346,6 +348,15 @@ agency-audit serve
 # Custom host, port, and auto-reload
 agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
+
+The page `/countries` lists every country in `discovery_rank` order: whether it
+is active (`countries.active`), a bar of its cities of at least
+`AGENCY_AUDIT_CITY_MIN_POPULATION` inhabitants that are covered, with a line at
+the target of 20%, and its websites audited of all. A city is covered when it
+has an agency in Real Estate Radar; today, a website with a Phorge task
+(`websites.phorge_task_id`). The next country is activated when the current one
+reaches the target. Its switch sets `active`, after a confirmation: the
+[daily run](#daily-run) refreshes and audits the active countries only.
 
 ### MCP server
 

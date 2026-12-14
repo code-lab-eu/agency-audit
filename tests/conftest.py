@@ -16,13 +16,25 @@ Architecture
 - ``db_conn`` (function, async) — creates a fresh asyncpg connection for
   each test function, bound to the test's own event loop with migrations
   already applied.  Rollback-only isolation; the default for most tests.
+- ``pool_conn`` (function, async) — for tests of production code that opens
+  its connections through ``get_pool()`` (web app, MCP server, loop), which
+  the rollback of ``db_conn`` does not reach.  ``get_pool()`` returns a
+  ``OneConnectionPool`` over the test's connection, in a transaction on a
+  schema-only session database (``_pool_db``) that is rolled back at
+  teardown; the overridable ``seed_reference`` / ``seed_scenario`` fixtures
+  seed it.  A second ``acquire()`` while the connection is in use raises
+  ``SecondAcquireError``.  A web app test sends its requests with
+  ``httpx.AsyncClient`` on an ``ASGITransport``, on the test's event loop.
 - ``_db_template`` (session, sync) + ``fresh_db`` (function, async) — for
-  tests that exercise production code opening its own pool via
-  ``get_pool()`` (web app, MCP server, loop), where rollback
-  isolation does not reach.  ``fresh_db`` clones a schema-only session
-  template into a private, uniquely named database, redirects
-  ``get_pool()`` onto it, applies the overridable ``seed_reference`` /
-  ``seed_scenario`` fixtures, and drops the database on teardown.
+  tests whose code needs what one connection in one transaction cannot give:
+  several connections at once (concurrent workers, ``FOR UPDATE SKIP
+  LOCKED`` against a lock of another transaction), a connection of its own
+  past ``get_pool()`` (the CLI commands, which run on an event loop of their
+  own), or a ``now()`` that moves between two of its queries.  ``fresh_db``
+  clones a schema-only session template into a private, uniquely named
+  database, redirects ``get_pool()`` onto it, applies the same seed
+  fixtures, and drops the database on teardown, at a cost of about 0.15 s
+  per test.
 - ``cd_tmp_path`` (function, sync) — runs the test from an empty temporary
   directory, so ``Settings`` does not read the developer's ``.env``.
 - ``no_wikidata`` (function, sync, autouse) — answers every Wikidata query of
@@ -44,12 +56,13 @@ test session, many test functions).
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlparse, urlunparse
 
 import asyncpg
@@ -166,8 +179,9 @@ async def _reset_pool() -> None:
     """Drop the process-wide asyncpg pool so the next ``get_pool()`` rebuilds it.
 
     ``close_pool()`` closes gracefully when the pool lives on the current
-    event loop.  For a pool created on ``TestClient``'s anyio loop (already
-    closed by the time we tear down) ``close_pool()`` raises — we then just
+    event loop.  For a pool created on another loop, such as the
+    ``asyncio.run`` of a CLI command (already closed by the time we tear
+    down), ``close_pool()`` raises — we then just
     drop the module-level references; ``DROP DATABASE ... WITH (FORCE)``
     terminates any server-side backends the orphaned pool still holds.
     """
@@ -281,9 +295,11 @@ def _ensure_seed_data(_ensure_migrations: None, postgres_dsn: str) -> None:
 # Rollback isolation (``db_conn``) is the default and covers most tests.  It
 # cannot help tests that exercise production code which opens its *own* pool
 # via ``get_pool()`` (the web app, the MCP server, the loop): those
-# connections never join the test's transaction.  For those, ``fresh_db``
-# hands each test a private database cloned from a session template, with the
-# process-wide pool redirected onto it, and drops it on teardown.
+# connections never join the test's transaction.  ``pool_conn`` (below) puts
+# them in the test's transaction; for code that needs several connections at
+# once, ``fresh_db`` hands each test a private database cloned from a session
+# template, with the process-wide pool redirected onto it, and drops it on
+# teardown.
 # ---------------------------------------------------------------------------
 
 
@@ -414,6 +430,148 @@ async def fresh_db(
             await maint.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
         finally:
             await maint.close()
+
+
+# ---------------------------------------------------------------------------
+# One connection in a rolled-back transaction behind ``get_pool()`` (the
+# ``pool_conn`` fixture)
+#
+# ``fresh_db`` costs a ``CREATE DATABASE`` and a ``DROP DATABASE`` per test.
+# Most code that opens its connections through ``get_pool()`` uses one
+# connection at a time, so ``pool_conn`` hands ``get_pool()`` a pool over the
+# test's own connection instead: the code's queries join the test's
+# transaction, and the rollback at teardown undoes them.
+# ---------------------------------------------------------------------------
+
+
+class SecondAcquireError(RuntimeError):
+    """The code under test acquired a second connection of the one-connection pool."""
+
+
+class OneConnectionPool:
+    """A pool over one connection, which ``get_pool()`` returns in ``pool_conn``.
+
+    ``acquire()`` yields the connection, so a ``conn.transaction()`` of the
+    code becomes a savepoint of the test's transaction. A second ``acquire()``
+    while the connection is in use raises ``SecondAcquireError``: the code
+    needs several connections at once, and its test uses ``fresh_db``.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+        self._in_use = False
+
+    @contextlib.asynccontextmanager
+    async def acquire(self) -> AsyncIterator[asyncpg.Connection]:
+        """Yield the connection, or raise when it is already in use."""
+        if self._in_use:
+            raise SecondAcquireError(
+                "The pool of pool_conn has one connection, and the code under test"
+                " acquired a second one while the first is in use: it needs several"
+                " connections at once, so its test uses fresh_db."
+            )
+        self._in_use = True
+        try:
+            yield self._conn
+        finally:
+            self._in_use = False
+
+    async def execute(self, query: str, *args: Any) -> str:
+        async with self.acquire() as conn:
+            result: str = await conn.execute(query, *args)
+            return result
+
+    async def executemany(self, command: str, args: Any) -> None:
+        async with self.acquire() as conn:
+            await conn.executemany(command, args)
+
+    async def fetch(self, query: str, *args: Any) -> list[asyncpg.Record]:
+        async with self.acquire() as conn:
+            return await conn.fetch(query, *args)
+
+    async def fetchrow(self, query: str, *args: Any) -> asyncpg.Record | None:
+        async with self.acquire() as conn:
+            return await conn.fetchrow(query, *args)
+
+    async def fetchval(self, query: str, *args: Any) -> Any:
+        async with self.acquire() as conn:
+            return await conn.fetchval(query, *args)
+
+    async def close(self) -> None:
+        """Leave the connection open: ``pool_conn`` closes it at teardown."""
+
+
+@pytest.fixture(scope="session")
+def _pool_db(_db_template: str, postgres_dsn: str) -> Generator[str]:
+    """A schema-only database cloned from the template once per session.
+
+    ``pool_conn`` seeds it inside each test's transaction, so it stays empty
+    between tests, as a database of ``fresh_db`` starts.
+    """
+    db_name = f"aa_test_{uuid.uuid4().hex[:12]}"
+
+    async def _run(query: str) -> None:
+        maint = await asyncpg.connect(dsn=postgres_dsn)
+        try:
+            await maint.execute(query)
+        finally:
+            await maint.close()
+
+    asyncio.run(_run(f'CREATE DATABASE "{db_name}" TEMPLATE "{_db_template}"'))
+    yield _dsn_with_db(postgres_dsn, db_name)
+    asyncio.run(_run(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+
+
+def _refuse_create_pool(*args: Any, **kwargs: Any) -> NoReturn:
+    raise RuntimeError(
+        "get_pool() made a new pool in a test on pool_conn: the code under test"
+        " closed the pool of pool_conn. Its test uses fresh_db."
+    )
+
+
+@pytest.fixture
+async def pool_conn(
+    _pool_db: str,
+    seed_reference: SeedFn,
+    seed_scenario: SeedFn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncGenerator[asyncpg.Connection]:
+    """A connection in a transaction rolled back at teardown, behind ``get_pool()``.
+
+    ``get_pool()`` returns a ``OneConnectionPool`` over the connection, so the
+    queries of the code under test and of the test share the transaction, and
+    each test starts from the same data: the overridable seed fixtures, as in
+    ``fresh_db``. The transaction is REPEATABLE READ, the isolation level that
+    the websites table of the web app asks for (asyncpg refuses a savepoint
+    whose isolation level differs from the transaction's), and ``now()`` keeps
+    one value for the whole test.
+
+    The connection belongs to the test's event loop: a web app test sends its
+    requests with ``httpx.AsyncClient`` on an ``ASGITransport``, never with
+    ``TestClient``, which runs the app on a loop of its own.
+    """
+    conn = await asyncpg.connect(dsn=_pool_db)
+    transaction = conn.transaction(isolation="repeatable_read")
+    await transaction.start()
+    try:
+        monkeypatch.setattr(_db, "_pool", OneConnectionPool(conn))
+        monkeypatch.setattr(_db, "_pool_closed", False)
+        monkeypatch.setattr(_db.asyncpg, "create_pool", _refuse_create_pool)
+        # Code that connects past get_pool() would commit outside the
+        # transaction: it finds no database, and its test uses fresh_db.
+        monkeypatch.setattr(settings, "pg_database", "pool_conn_has_no_database")
+        await seed_reference(conn)
+        await seed_scenario(conn)
+        yield conn
+    finally:
+        try:
+            await transaction.rollback()
+        except BaseException:
+            # A query of the test still runs, so the rollback fails: end the
+            # session, or its open transaction blocks the seed of the next test.
+            conn.terminate()
+            raise
+        await conn.close()
 
 
 @pytest.fixture

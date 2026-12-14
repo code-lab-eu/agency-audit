@@ -3,10 +3,10 @@
 Covers: QC (mark_for_manual_review, run_qc_checks, get_websites_needing_review),
 reaudit (non-empty results), retry (mark_failed_*), tracking (log_* functions).
 
-Each test that hits the database runs against a private, pristine database
-provided by the ``fresh_db`` fixture (conftest.py): the canonical countries +
-20 BG cities seed is present, the mutable tables start empty, and the database
-is dropped on teardown.  Tests seed their own websites / discovery_log rows
+Each test that hits the database runs in a transaction that the ``pool_conn``
+fixture (conftest.py) rolls back at teardown, and ``get_pool()`` returns a pool
+over the test's connection: the canonical countries + 20 BG cities seed is
+present and the mutable tables start empty.  Tests seed their own websites / discovery_log rows
 and query actual city IDs instead of hard-coding primary keys; no manual
 cleanup is needed and exact-count assertions are safe.
 
@@ -30,10 +30,10 @@ from tests.db_helpers import insert_city, link_city
 
 
 class TestQCMarkForReview:
-    async def test_mark_for_manual_review_warning(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_mark_for_manual_review_warning(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.qc import mark_for_manual_review
 
-        website_id = await fresh_db.fetchval(
+        website_id = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label) "
             "VALUES ('https://test-mr1.example.com', 'test-mr1.example.com', "
             "'Test MR1') RETURNING id"
@@ -41,7 +41,7 @@ class TestQCMarkForReview:
         assert website_id is not None
         await mark_for_manual_review(website_id, "test reason", severity="warning")
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT needs_review, review_reason, qc_checks FROM websites WHERE id = $1",
             website_id,
         )
@@ -52,11 +52,11 @@ class TestQCMarkForReview:
         assert any(e.get("check") == "manual_review" for e in qc)
 
     async def test_mark_for_manual_review_error_severity(
-        self, fresh_db: asyncpg.Connection
+        self, pool_conn: asyncpg.Connection
     ) -> None:
         from agency_audit.loop.qc import mark_for_manual_review
 
-        website_id = await fresh_db.fetchval(
+        website_id = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label) "
             "VALUES ('https://test-mr2.example.com', 'test-mr2.example.com', "
             "'Test MR2') RETURNING id"
@@ -64,7 +64,7 @@ class TestQCMarkForReview:
         assert website_id is not None
         await mark_for_manual_review(website_id, "critical issue", severity="error")
 
-        row = await fresh_db.fetchrow("SELECT qc_checks FROM websites WHERE id = $1", website_id)
+        row = await pool_conn.fetchrow("SELECT qc_checks FROM websites WHERE id = $1", website_id)
         assert row is not None
         qc = json.loads(row["qc_checks"])
         assert any(e.get("check") == "manual_review" and e.get("severity") == "error" for e in qc)
@@ -118,25 +118,25 @@ class TestQCRunChecks:
 
 
 class TestQCGetWebsitesNeedingReview:
-    async def test_empty_when_no_flagged_sites(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_empty_when_no_flagged_sites(self, pool_conn: asyncpg.Connection) -> None:
         """Pristine database: no websites → empty review list."""
         from agency_audit.loop.qc import get_websites_needing_review
 
         result = await get_websites_needing_review()
         assert result == []
 
-    async def test_with_reviews(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_with_reviews(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.qc import get_websites_needing_review
 
         # Insert one website flagged for review, one not.
-        await fresh_db.execute(
+        await pool_conn.execute(
             "INSERT INTO websites (url, url_key, label, "
             "score, needs_review, review_reason, qc_checks) "
             "VALUES ('https://test-review.example.com', 'test-review.example.com', "
             "'Test Review', 0, true, "
             "'Suspicious score 0', '[{\"check\":\"suspicious_score\"}]'::jsonb)"
         )
-        await fresh_db.execute(
+        await pool_conn.execute(
             "INSERT INTO websites (url, url_key, label, score, needs_review) "
             "VALUES ('https://test-ok.example.com', 'test-ok.example.com', 'Test OK', 85, false)"
         )
@@ -157,17 +157,17 @@ class TestQCGetWebsitesNeedingReview:
 
 
 class TestReauditWithResults:
-    async def test_get_reaudit_queue_with_results(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_get_reaudit_queue_with_results(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.reaudit import get_reaudit_queue
 
         # Resolve Sofia's actual ID from the reference seed.
-        sofia_id = await fresh_db.fetchval(
+        sofia_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
         )
         assert sofia_id is not None
 
         # Insert an audited website with an old last_audited_at date.
-        website_id = await fresh_db.fetchval(
+        website_id = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label, score, audit_status, "
             "needs_review, last_audited_at, audit_attempts) "
             "VALUES ('https://test-old.example.com', 'test-old.example.com', "
@@ -175,7 +175,7 @@ class TestReauditWithResults:
             "false, now() - INTERVAL '45 days', 0) RETURNING id"
         )
         assert website_id is not None
-        await link_city(fresh_db, website_id, sofia_id)
+        await link_city(pool_conn, website_id, sofia_id)
 
         queue = await get_reaudit_queue(interval_days=30)
         # Pristine database: our website is the only one in the queue.
@@ -183,14 +183,14 @@ class TestReauditWithResults:
         assert queue[0]["id"] == website_id
         assert queue[0]["age_days"] == 45
 
-    async def test_schedule_reaudits_with_results(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_schedule_reaudits_with_results(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.reaudit import schedule_reaudits
 
         # Resolve seeded BG city IDs.
-        sofia_id = await fresh_db.fetchval(
+        sofia_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
         )
-        plovdiv_id = await fresh_db.fetchval(
+        plovdiv_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = 'BG' AND slug = 'plovdiv'"
         )
         assert sofia_id is not None
@@ -198,29 +198,29 @@ class TestReauditWithResults:
 
         # Insert an ES city for a non-BG control — country 'ES' exists in the
         # reference seed (44 countries), but has no cities yet.
-        madrid_id = await insert_city(fresh_db, "madrid", 3200000, country="ES")
+        madrid_id = await insert_city(pool_conn, "madrid", 3200000, country="ES")
         assert madrid_id is not None
 
         # Two BG websites — overdue, linked to seeded BG cities.
-        w1 = await fresh_db.fetchval(
+        w1 = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label, score, audit_status, "
             "needs_review, last_audited_at, audit_attempts) "
             "VALUES ('https://test-a.example.com', 'test-a.example.com', 'A', 60, 'audited', "
             "false, now() - INTERVAL '40 days', 0) RETURNING id"
         )
         assert w1 is not None
-        await link_city(fresh_db, w1, sofia_id)
-        w2 = await fresh_db.fetchval(
+        await link_city(pool_conn, w1, sofia_id)
+        w2 = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label, score, audit_status, "
             "needs_review, last_audited_at, audit_attempts) "
             "VALUES ('https://test-b.example.com', 'test-b.example.com', 'B', 70, 'audited', "
             "false, now() - INTERVAL '50 days', 0) RETURNING id"
         )
         assert w2 is not None
-        await link_city(fresh_db, w2, plovdiv_id)
+        await link_city(pool_conn, w2, plovdiv_id)
 
         # Non-BG control — overdue, linked to the ES city.
-        w3 = await fresh_db.fetchval(
+        w3 = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label, score, audit_status, "
             "needs_review, last_audited_at, audit_attempts) "
             "VALUES ('https://test-es.example.com', 'test-es.example.com', "
@@ -228,7 +228,7 @@ class TestReauditWithResults:
             "false, now() - INTERVAL '60 days', 0) RETURNING id"
         )
         assert w3 is not None
-        await link_city(fresh_db, w3, madrid_id)
+        await link_city(pool_conn, w3, madrid_id)
 
         result = await schedule_reaudits(interval_days=30, country="BG")
         assert result["queued"] == 2  # only BG, not ES
@@ -236,7 +236,7 @@ class TestReauditWithResults:
 
         # Verify BG websites were updated to 'pending' with reset attempts.
         for wid in (w1, w2):
-            row = await fresh_db.fetchrow(
+            row = await pool_conn.fetchrow(
                 "SELECT audit_status, audit_attempts FROM websites WHERE id = $1", wid
             )
             assert row is not None
@@ -244,7 +244,7 @@ class TestReauditWithResults:
             assert row["audit_attempts"] == 0
 
         # ES website must NOT have been touched.
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_attempts FROM websites WHERE id = $1", w3
         )
         assert row is not None
@@ -253,7 +253,7 @@ class TestReauditWithResults:
 
         # Verify an audit_log entry was created — scoped to the country + run_type
         # this test created (pristine database: exactly one such row).
-        log_row = await fresh_db.fetchrow(
+        log_row = await pool_conn.fetchrow(
             "SELECT id, run_type, items_processed, summary FROM audit_log "
             "WHERE run_type = 'reaudit' AND country = 'BG'"
         )
@@ -268,27 +268,27 @@ class TestReauditWithResults:
 
 
 class TestRetryMarkFailed:
-    async def test_mark_failed_website(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_mark_failed_website(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.retry import mark_failed_website
 
         # Resolve Sofia's actual ID from the reference seed.
-        sofia_id = await fresh_db.fetchval(
+        sofia_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
         )
         assert sofia_id is not None
 
-        website_id = await fresh_db.fetchval(
+        website_id = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label, audit_status, audit_attempts) "
             "VALUES ('https://test-fail.example.com', 'test-fail.example.com', "
             "'Fail', 'audited', 1) RETURNING id"
         )
         assert website_id is not None
-        await link_city(fresh_db, website_id, sofia_id)
+        await link_city(pool_conn, website_id, sofia_id)
 
         await mark_failed_website(website_id, "test error")
 
         # Check website state.
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT audit_status, audit_last_error, audit_attempts FROM websites WHERE id = $1",
             website_id,
         )
@@ -299,7 +299,7 @@ class TestRetryMarkFailed:
 
         # Check audit_log entry — pristine database: exactly one 'audit' row with
         # this error.
-        log_row = await fresh_db.fetchrow(
+        log_row = await pool_conn.fetchrow(
             "SELECT run_type, country, items_failed, error FROM audit_log "
             "WHERE error = 'test error'"
         )
@@ -328,14 +328,14 @@ class TestRetryMarkFailed:
 
 
 class TestTrackingLogFunctions:
-    async def test_log_discovery_run(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_log_discovery_run(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_discovery_run
 
         log_id = await log_discovery_run("BG", 2, 12, 2.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT country, run_type, duration_seconds, items_processed, "
             "items_succeeded, items_failed, summary FROM audit_log WHERE id = $1",
             log_id,
@@ -351,14 +351,14 @@ class TestTrackingLogFunctions:
         assert summary["sources_refreshed"] == 2
         assert summary["places_found"] == 12
 
-    async def test_log_discovery_run_with_errors(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_log_discovery_run_with_errors(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_discovery_run
 
         log_id = await log_discovery_run("BG", 1, 5, 1.0, errors=["err1", "err2"])
         assert isinstance(log_id, int)
         assert log_id > 0
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT items_failed, summary FROM audit_log WHERE id = $1",
             log_id,
         )
@@ -366,32 +366,32 @@ class TestTrackingLogFunctions:
         assert row["items_failed"] == 2
         summary = json.loads(row["summary"])
         assert summary["errors"] == ["err1", "err2"]
-        processed = await fresh_db.fetchval(
+        processed = await pool_conn.fetchval(
             "SELECT items_processed FROM audit_log WHERE id = $1", log_id
         )
         assert processed == 3
 
-    async def test_log_audit_run(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_log_audit_run(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_audit_run
 
-        sofia_id = await fresh_db.fetchval(
+        sofia_id = await pool_conn.fetchval(
             "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
         )
         assert sofia_id is not None
 
-        website_id = await fresh_db.fetchval(
+        website_id = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label) "
             "VALUES ('https://test-audit.example.com', 'test-audit.example.com', "
             "'Test Audit') RETURNING id"
         )
         assert website_id is not None
-        await link_city(fresh_db, website_id, sofia_id)
+        await link_city(pool_conn, website_id, sofia_id)
 
         log_id = await log_audit_run(website_id, 75, 1.5, success=True)
         assert isinstance(log_id, int)
         assert log_id > 0
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT country, run_type, items_succeeded, items_failed, summary "
             "FROM audit_log WHERE id = $1",
             log_id,
@@ -405,10 +405,10 @@ class TestTrackingLogFunctions:
         assert summary["website_id"] == website_id
         assert summary["score"] == 75
 
-    async def test_log_audit_run_with_country(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_log_audit_run_with_country(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_audit_run
 
-        website_id = await fresh_db.fetchval(
+        website_id = await pool_conn.fetchval(
             "INSERT INTO websites (url, url_key, label) "
             "VALUES ('https://test-audit2.example.com', 'test-audit2.example.com', "
             "'Test Audit 2') RETURNING id"
@@ -421,7 +421,7 @@ class TestTrackingLogFunctions:
         assert isinstance(log_id, int)
         assert log_id > 0
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT country, items_succeeded, items_failed, summary, error "
             "FROM audit_log WHERE id = $1",
             log_id,
@@ -434,14 +434,14 @@ class TestTrackingLogFunctions:
         summary = json.loads(row["summary"])
         assert summary["score"] == 80
 
-    async def test_log_full_loop_run(self, fresh_db: asyncpg.Connection) -> None:
+    async def test_log_full_loop_run(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_full_loop_run
 
         log_id = await log_full_loop_run("BG", 1, 25, 20, 18, 2, 3, 5, 30.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT country, run_type, duration_seconds, items_processed, "
             "items_succeeded, items_failed, summary FROM audit_log WHERE id = $1",
             log_id,
@@ -460,7 +460,7 @@ class TestTrackingLogFunctions:
         assert summary["reaudit_queued"] == 5
 
     async def test_log_full_loop_run_counts_failed_sources(
-        self, fresh_db: asyncpg.Connection
+        self, pool_conn: asyncpg.Connection
     ) -> None:
         """A failed source is an item processed and failed, as in the discovery log."""
         from agency_audit.loop.tracking import log_full_loop_run
@@ -469,7 +469,7 @@ class TestTrackingLogFunctions:
             "BG", 1, 25, 20, 18, 2, 3, 5, 30.5, ["discovery: osm failed"], sources_failed=1
         )
 
-        row = await fresh_db.fetchrow(
+        row = await pool_conn.fetchrow(
             "SELECT items_processed, items_succeeded, items_failed FROM audit_log WHERE id = $1",
             log_id,
         )

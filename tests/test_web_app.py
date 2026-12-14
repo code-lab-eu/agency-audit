@@ -1,28 +1,30 @@
 """Tests for the FastAPI + HTMX web dashboard (web/app.py).
 
 Tests all routes, HTMX partials, API endpoint, template helpers, and query helpers.
-Uses FastAPI TestClient against the real database (no DB-layer mocks).
+Sends the requests with ``httpx.AsyncClient`` on an ``ASGITransport`` against the
+real database (no DB-layer mocks).
 
-Each test runs against a private, pristine database provided by the
-``fresh_db`` fixture (conftest.py): the canonical countries + 20 BG cities
-seed is present, the mutable tables start empty, and the database is dropped
-on teardown.  Tests seed their own websites / discovery_log rows and query
-actual city IDs instead of hard-coding primary keys; no manual cleanup is
-needed and exact-count assertions are safe.
+Each test runs in a transaction that the ``pool_conn`` fixture (conftest.py)
+rolls back at teardown: the canonical countries + 20 BG cities seed is present
+and the mutable tables start empty.  ``get_pool()`` returns a pool over the
+test's connection, and the app runs on the test's event loop, so the app sees
+the rows that the test writes.  Tests seed their own websites / discovery_log
+rows and query actual city IDs instead of hard-coding primary keys; no manual
+cleanup is needed and exact-count assertions are safe.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
+import logging
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
@@ -36,31 +38,32 @@ from tests.db_helpers import insert_city, link_city
 # ──────────────────────────────────────────────────────────────────────
 
 
+def _app_client() -> httpx.AsyncClient:
+    """A client that runs the app on the test's event loop."""
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+
+
 @pytest.fixture
-def client(fresh_db: asyncpg.Connection) -> TestClient:
-    """TestClient wired to the per-test database.
+async def client(pool_conn: asyncpg.Connection) -> AsyncIterator[httpx.AsyncClient]:
+    """A client of the app, whose ``get_pool()`` returns the pool of ``pool_conn``.
 
-    Depending on ``fresh_db`` redirects ``get_pool()`` onto this test's
-    private database and drops it (with its pool) afterwards, so the app
-    reads and writes an isolated, pristine dataset.
-
-    A test that sends more than one request sends them inside ``with client:``:
-    outside it, each request runs on a new event loop, and the app's pool stays
-    bound to the loop of the first request.
+    ``TestClient`` would run the app on an event loop of its own, which cannot
+    use the test's connection.
     """
-    return TestClient(app)
+    async with _app_client() as client:
+        yield client
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Seeding helpers — write on fresh_db's connection (committed, autocommit)
-# so the web app's own pool sees the rows.
+# Seeding helpers — write on pool_conn, the connection that the app's
+# get_pool() uses too, so the app sees the rows.
 # ──────────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture
-async def sofia_city_id(fresh_db: asyncpg.Connection) -> int:
+async def sofia_city_id(pool_conn: asyncpg.Connection) -> int:
     """Sofia's primary key in this test's database."""
-    sid: int | None = await fresh_db.fetchval(
+    sid: int | None = await pool_conn.fetchval(
         "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
     )
     assert sid is not None, "Sofia must exist in the seeded database"
@@ -68,9 +71,9 @@ async def sofia_city_id(fresh_db: asyncpg.Connection) -> int:
 
 
 @pytest.fixture
-async def _test_website(fresh_db: asyncpg.Connection) -> int:
+async def _test_website(pool_conn: asyncpg.Connection) -> int:
     """Insert a test website and return its id."""
-    row = await fresh_db.fetchrow(
+    row = await pool_conn.fetchrow(
         """\
         INSERT INTO websites (url, url_key, label, score, audit_data, audit_status)
         VALUES ('https://test-website.example.com', 'test-website.example.com', 'Test Agency', 75,
@@ -84,7 +87,7 @@ async def _test_website(fresh_db: asyncpg.Connection) -> int:
 
 @pytest.fixture
 async def _test_website_with_listing_fields(
-    fresh_db: asyncpg.Connection, sofia_city_id: int
+    pool_conn: asyncpg.Connection, sofia_city_id: int
 ) -> int:
     """Insert a test website with listings_have_prices and listings_have_locations
     set to true in audit_data, and link it to Sofia."""
@@ -94,7 +97,7 @@ async def _test_website_with_listing_fields(
         "listings_have_locations": True,
         "listings_have_images": False,
     }
-    row = await fresh_db.fetchrow(
+    row = await pool_conn.fetchrow(
         """\
         INSERT INTO websites (url, url_key, label, score, audit_data, audit_status)
         VALUES ($1, $2, $3, $4, $5, 'audited')
@@ -107,7 +110,7 @@ async def _test_website_with_listing_fields(
         json.dumps(audit_data),
     )
     website_id: int = row["id"]
-    await link_city(fresh_db, website_id, sofia_city_id)
+    await link_city(pool_conn, website_id, sofia_city_id)
     return website_id
 
 
@@ -120,13 +123,13 @@ async def _bg_city_id(conn: asyncpg.Connection, slug: str) -> int:
 
 
 @pytest.fixture
-async def _seed_bg_website(fresh_db: asyncpg.Connection) -> int:
+async def _seed_bg_website(pool_conn: asyncpg.Connection) -> int:
     """Insert a test website linked to Sofia and return its id."""
-    city_id = await fresh_db.fetchval(
+    city_id = await pool_conn.fetchval(
         "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
     )
     assert city_id is not None, "Sofia must exist in the seeded database"
-    row = await fresh_db.fetchrow(
+    row = await pool_conn.fetchrow(
         """\
         INSERT INTO websites (url, url_key, label, score, audit_status)
         VALUES ('https://test-bg.example.com', 'test-bg.example.com',
@@ -135,15 +138,15 @@ async def _seed_bg_website(fresh_db: asyncpg.Connection) -> int:
         """
     )
     website_id: int = row["id"]
-    await link_city(fresh_db, website_id, city_id)
+    await link_city(pool_conn, website_id, city_id)
     return website_id
 
 
 @pytest.fixture
-async def _test_brussels_city(fresh_db: asyncpg.Connection) -> int:
+async def _test_brussels_city(pool_conn: asyncpg.Connection) -> int:
     """Insert a test Brussels (BE) city and return its id."""
     return await insert_city(
-        fresh_db, "test-brussels", 1000000, country="BE", label="Brussels (test)"
+        pool_conn, "test-brussels", 1000000, country="BE", label="Brussels (test)"
     )
 
 
@@ -219,9 +222,9 @@ def test_status_badge_unknown() -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_overview_route_templates_exist(client: TestClient) -> None:
+async def test_overview_route_templates_exist(client: httpx.AsyncClient) -> None:
     """Sanity check: the overview page renders with real (seeded) data."""
-    response = client.get("/")
+    response = await client.get("/")
     assert response.status_code == 200
     assert "<html" in response.text.lower() or "DOCTYPE" in response.text
 
@@ -231,27 +234,26 @@ def test_overview_route_templates_exist(client: TestClient) -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_countries_route(client: TestClient) -> None:
+async def test_countries_route(client: httpx.AsyncClient) -> None:
     """Countries page renders with seeded active countries."""
-    response = client.get("/countries")
+    response = await client.get("/countries")
     assert response.status_code == 200
 
 
 async def test_countries_show_the_refresh_of_each_source(
-    client: TestClient, fresh_db: asyncpg.Connection
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
     """A country shows its last refresh, and the attempt that failed since."""
     no_cities = "RS has no cities: import them first with agency-audit import-cities"
     long_error = "IO Error: " + "x" * 200
-    await store_refresh(fresh_db, "overture", "ES", "2026-11-18.0", 50115)
-    await store_refresh(fresh_db, "overture", "BG", "2026-10-21.0", 900)
-    await store_failure(fresh_db, "overture", "BG", "2026-11-18.0", long_error)
-    await store_failure(fresh_db, "overture", "RS", "2026-11-18.0", no_cities)
+    await store_refresh(pool_conn, "overture", "ES", "2026-11-18.0", 50115)
+    await store_refresh(pool_conn, "overture", "BG", "2026-10-21.0", 900)
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", long_error)
+    await store_failure(pool_conn, "overture", "RS", "2026-11-18.0", no_cities)
 
-    with client:
-        countries = client.get("/countries").text
-        bg = client.get("/countries/bulgaria").text
-        be = client.get("/countries/belgium").text
+    countries = (await client.get("/countries")).text
+    bg = (await client.get("/countries/bulgaria")).text
+    be = (await client.get("/countries/belgium")).text
 
     date = r"\d{4}-\d{2}-\d{2}"
     cells = {
@@ -280,18 +282,198 @@ async def test_countries_show_the_refresh_of_each_source(
     assert "failed" not in be
 
 
-def test_countries_rows_link_to_country(client: TestClient) -> None:
+async def test_countries_rows_link_to_country(client: httpx.AsyncClient) -> None:
     """Each country row has a real link to its page by its slug, not a script handler."""
-    response = client.get("/countries")
+    response = await client.get("/countries")
     links = re.findall(r'<a href="(/countries/[^"]*)"', response.text)
-    assert links == [
-        "/countries/belgium",
-        "/countries/bulgaria",
-        "/countries/serbia",
-        "/countries/spain",
-    ]
-    assert "/country/" not in response.text
+    assert len(links) == 44
+    assert "/countries/bulgaria" in links
+    assert "/countries/bosnia-and-herzegovina" in links
+    assert 'href="/country/' not in response.text
     assert "onclick" not in response.text
+
+
+def _country_rows(html: str) -> dict[str, str]:
+    """The text of each country row of the Countries table, by ISO code, in table order."""
+    return {
+        iso: " ".join(re.sub(r"<[^>]+>", " ", row).split())
+        for iso, row in re.findall(r'<tr[^>]*id="country-(\w+)"[^>]*>(.*?)</tr>', html, re.DOTALL)
+    }
+
+
+async def test_countries_list_every_country_by_discovery_rank(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The inactive countries are listed too, in discovery_rank order, not by name."""
+    # Albania, first by name, swaps rank 38 with Spain.
+    await pool_conn.execute("UPDATE countries SET discovery_rank = 0 WHERE iso = 'AL'")
+    await pool_conn.execute("UPDATE countries SET discovery_rank = 38 WHERE iso = 'ES'")
+    await pool_conn.execute("UPDATE countries SET discovery_rank = 1 WHERE iso = 'AL'")
+    ranked = [
+        row["iso"]
+        for row in await pool_conn.fetch("SELECT iso FROM countries ORDER BY discovery_rank")
+    ]
+
+    html = (await client.get("/countries")).text
+    rows = _country_rows(html)
+
+    assert list(rows) == ranked
+    assert len(rows) == 44
+    assert rows["AL"].startswith("1 Albania (AL)")
+    assert rows["ES"].startswith("38 Spain (ES)")
+    assert _active_switch(html, "AL") == (False, "Activate Albania")
+    assert _active_switch(html, "ES") == (True, "Deactivate Spain")
+
+
+def _active_switch(html: str, iso: str) -> tuple[bool, str]:
+    """Whether the Active switch in the row of *iso* is on, and its title (the action)."""
+    row = re.search(rf'id="country-{iso}".*?</tr>', html, re.DOTALL)
+    assert row is not None
+    switch = re.search(r'<input class="form-check-input"[^>]*>', row.group())
+    assert switch is not None
+    title = re.search(r'title="([^"]*)"', switch.group())
+    assert title is not None
+    return " checked" in switch.group(), title.group(1)
+
+
+def _coverage_bar(html: str, iso: str) -> tuple[str, str]:
+    """The colour class and the width of the city coverage bar in the row of *iso*."""
+    row = re.search(rf'id="country-{iso}".*?</tr>', html, re.DOTALL)
+    assert row is not None
+    bar = re.search(r'class="progress-bar (bg-\w+)" style="width: ([\d.]+%)"', row.group())
+    assert bar is not None
+    return bar.group(1), bar.group(2)
+
+
+async def test_countries_show_city_coverage_and_websites_audited(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """Of the cities of at least city_min_population, those with a website that has a
+    Phorge task, against the target; the websites with a place in the country, audited
+    of all."""
+    cities = [
+        await insert_city(pool_conn, f"be-city-{n}", 100_000 - n, country="BE") for n in range(5)
+    ]
+    town = await insert_city(pool_conn, "be-town", settings.city_min_population - 1, country="BE")
+    no_population = await insert_city(pool_conn, "be-village", None, country="BE")
+    websites = []
+    for n, status in enumerate(["audited", "pending", "audited", "failed"]):
+        websites.append(
+            await pool_conn.fetchval(
+                "INSERT INTO websites (url, url_key, label, score, audit_status) "
+                "VALUES ($1, $2, 'Agency', $3, $4) RETURNING id",
+                f"https://be-{n}.example.com",
+                f"be-{n}.example.com",
+                40 + n,
+                status,
+            )
+        )
+    # Websites 0 and 2 have a Phorge task.
+    await pool_conn.execute(
+        "UPDATE websites SET phorge_task_id = 1000 + id WHERE id = ANY($1::int[])",
+        [websites[0], websites[2]],
+    )
+    # A website with a task in the largest city, one without a task in the second,
+    # one with a task in a town below the threshold and one in a city without a
+    # population: 1 of the 5 cities has a website with a task, the target.
+    await link_city(pool_conn, websites[0], cities[0])
+    await link_city(pool_conn, websites[1], cities[1])
+    await link_city(pool_conn, websites[2], town)
+    await link_city(pool_conn, websites[3], no_population)
+    # A website in two Belgian cities counts once, in the total and in the average.
+    await link_city(pool_conn, websites[2], no_population)
+    # A website in Belgium and in Bulgaria counts in both.
+    await link_city(pool_conn, websites[0], sofia_city_id)
+    # A website whose place is in Belgium but in no city counts in the websites,
+    # not in the cities.
+    await pool_conn.execute(
+        "INSERT INTO websites (url, url_key, label, audit_status) "
+        "VALUES ($1, $2, 'Agency', 'pending')",
+        "https://be-cityless.example.com",
+        "be-cityless.example.com",
+    )
+    await pool_conn.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, country) "
+        "VALUES ('osm', 'be-cityless', $1, $2, 'Agency', 'BE')",
+        "https://be-cityless.example.com",
+        "be-cityless.example.com",
+    )
+
+    html = (await client.get("/countries")).text
+    rows = _country_rows(html)
+
+    # Rank, country, cities covered, websites audited, average score, refresh.
+    assert rows["BE"] == "2 Belgium (BE) 1 / 5 2 / 5 41.00 —"
+    # Sofia is 1 of the 20 seeded Bulgarian cities.
+    assert rows["BG"] == "3 Bulgaria (BG) 1 / 20 1 / 1 40.00 —"
+    # A country without cities and websites.
+    assert rows["DE"] == "4 Germany (DE) — 0 / 0 — —"
+    # The bar is green from the target of 20% on.
+    assert _coverage_bar(html, "BE") == ("bg-success", "20.0%")
+    assert _coverage_bar(html, "BG") == ("bg-warning", "5.0%")
+    assert 'class="coverage-target" style="left: 20%"' in html
+
+
+async def test_countries_bar_below_the_target_by_less_than_a_tenth(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """80 of 401 cities, 19.95%, shows as 20.0% but stays below the target of 20%."""
+    website = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, phorge_task_id) "
+        "VALUES ('https://rs.example.com', 'rs.example.com', 'Agency', 1000) RETURNING id"
+    )
+    for n in range(401):
+        city = await insert_city(pool_conn, f"rs-city-{n}", 100_000 - n, country="RS")
+        if n < 80:
+            await link_city(pool_conn, website, city)
+
+    html = (await client.get("/countries")).text
+
+    assert "80 / 401" in _country_rows(html)["RS"]
+    assert _coverage_bar(html, "RS") == ("bg-warning", "20.0%")
+
+
+async def test_country_active_switch_activates_and_deactivates_the_country(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The switch sets countries.active and returns the updated row; repeating it changes
+    nothing."""
+    activated = await client.post("/htmx/country/de/active", data={"active": "true"})
+    active_after_activation = await pool_conn.fetchval(
+        "SELECT active FROM countries WHERE iso = 'DE'"
+    )
+    again = await client.post("/htmx/country/DE/active", data={"active": "true"})
+    deactivated = await client.post("/htmx/country/DE/active", data={"active": "false"})
+
+    assert activated.status_code == 200
+    assert active_after_activation is True
+    assert re.fullmatch(
+        r'\s*<tr class="position-relative" id="country-DE">.*</tr>\s*', activated.text, re.DOTALL
+    )
+    assert _country_rows(activated.text)["DE"] == "4 Germany (DE) — 0 / 0 — —"
+    assert _active_switch(activated.text, "DE") == (True, "Deactivate Germany")
+    assert 'if (!confirm("Deactivate Germany? The daily run' in activated.text
+    assert 'hx-vals=\'{"active": "false"}\'' in activated.text
+    assert again.text == activated.text
+
+    assert deactivated.status_code == 200
+    assert _active_switch(deactivated.text, "DE") == (False, "Activate Germany")
+    assert 'if (!confirm("Activate Germany? The daily run' in deactivated.text
+    assert 'hx-vals=\'{"active": "true"}\'' in deactivated.text
+    assert 'hx-post="/htmx/country/DE/active"' in deactivated.text
+    assert await pool_conn.fetchval("SELECT active FROM countries WHERE iso = 'DE'") is False
+    # The other countries keep their state.
+    assert await pool_conn.fetchval("SELECT count(*) FROM countries WHERE active") == 4
+
+
+async def test_country_active_toggle_of_unknown_country_404(client: httpx.AsyncClient) -> None:
+    response = await client.post("/htmx/country/XX/active", data={"active": "true"})
+    assert response.status_code == 404
+
+
+async def test_country_active_toggle_needs_a_boolean(client: httpx.AsyncClient) -> None:
+    response = await client.post("/htmx/country/DE/active", data={"active": "maybe"})
+    assert response.status_code == 422
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -299,9 +481,9 @@ def test_countries_rows_link_to_country(client: TestClient) -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_country_detail_route_found(client: TestClient) -> None:
+async def test_country_detail_route_found(client: httpx.AsyncClient) -> None:
     """Country detail page for a seeded country (BG)."""
-    response = client.get("/countries/bulgaria")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert '<h2 class="mb-0">🌍 Bulgaria' in response.text
     assert "0 websites</caption>" in response.text
@@ -310,27 +492,26 @@ def test_country_detail_route_found(client: TestClient) -> None:
 @pytest.mark.parametrize(
     "path", ["/countries/no-such-country", "/countries/BG", "/countries/Bulgaria", "/country/BG"]
 )
-def test_country_detail_route_not_found(client: TestClient, path: str) -> None:
+async def test_country_detail_route_not_found(client: httpx.AsyncClient, path: str) -> None:
     """An unknown slug is 404, and so are the ISO code and the old /country/{iso} URL."""
-    response = client.get(path)
+    response = await client.get(path)
     assert response.status_code == 404
 
 
-def test_country_detail_cities_link_to_city_page(client: TestClient) -> None:
+async def test_country_detail_cities_link_to_city_page(client: httpx.AsyncClient) -> None:
     """The city name in the Cities table links to the city page, under the country slug."""
-    response = client.get("/countries/bulgaria")
+    response = await client.get("/countries/bulgaria")
     assert '<a href="/countries/bulgaria/sofia"' in response.text
     assert 'href="/country/' not in response.text
 
 
 async def test_country_of_several_words_links_to_its_city_page(
-    client: TestClient, fresh_db: asyncpg.Connection
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
     """A country whose label has several words has a slug with dashes in its URLs."""
-    await insert_city(fresh_db, "sarajevo", 275000, country="BA", label="Sarajevo")
-    with client:
-        country = client.get("/countries/bosnia-and-herzegovina")
-        city = client.get("/countries/bosnia-and-herzegovina/sarajevo")
+    await insert_city(pool_conn, "sarajevo", 275000, country="BA", label="Sarajevo")
+    country = await client.get("/countries/bosnia-and-herzegovina")
+    city = await client.get("/countries/bosnia-and-herzegovina/sarajevo")
     assert country.status_code == 200
     assert '<a href="/countries/bosnia-and-herzegovina/sarajevo"' in country.text
     assert city.status_code == 200
@@ -343,9 +524,9 @@ async def test_country_of_several_words_links_to_its_city_page(
 
 
 @pytest.fixture
-async def _seed_plovdiv_website(fresh_db: asyncpg.Connection) -> int:
+async def _seed_plovdiv_website(pool_conn: asyncpg.Connection) -> int:
     """Insert a test website linked to Plovdiv and return its id."""
-    website_id: int = await fresh_db.fetchval(
+    website_id: int = await pool_conn.fetchval(
         """\
         INSERT INTO websites (url, url_key, label, score, audit_status)
         VALUES ('https://test-plovdiv.example.com', 'test-plovdiv.example.com',
@@ -353,15 +534,15 @@ async def _seed_plovdiv_website(fresh_db: asyncpg.Connection) -> int:
         RETURNING id\
         """
     )
-    await link_city(fresh_db, website_id, await _bg_city_id(fresh_db, "plovdiv"))
+    await link_city(pool_conn, website_id, await _bg_city_id(pool_conn, "plovdiv"))
     return website_id
 
 
-def test_city_page_lists_only_its_websites(
-    client: TestClient, _seed_bg_website: int, _seed_plovdiv_website: int
+async def test_city_page_lists_only_its_websites(
+    client: httpx.AsyncClient, _seed_bg_website: int, _seed_plovdiv_website: int
 ) -> None:
     """The city page shows the city's websites, not those of other cities of the country."""
-    response = client.get("/countries/bulgaria/sofia")
+    response = await client.get("/countries/bulgaria/sofia")
     assert response.status_code == 200
     assert "Sofia" in response.text
     assert 'href="/countries/bulgaria"' in response.text
@@ -371,16 +552,14 @@ def test_city_page_lists_only_its_websites(
 
 
 async def test_city_page_shows_website_of_several_cities_on_each(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """A website linked to two cities shows on the page of each."""
-    await link_city(fresh_db, _seed_bg_website, await _bg_city_id(fresh_db, "plovdiv"))
-    # One event loop for both requests: the app's pool is bound to the loop it was created on.
-    with client:
-        for slug in ("sofia", "plovdiv"):
-            response = client.get(f"/countries/bulgaria/{slug}")
-            assert response.status_code == 200
-            assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
+    await link_city(pool_conn, _seed_bg_website, await _bg_city_id(pool_conn, "plovdiv"))
+    for slug in ("sofia", "plovdiv"):
+        response = await client.get(f"/countries/bulgaria/{slug}")
+        assert response.status_code == 200
+        assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
 
 
 @pytest.mark.parametrize(
@@ -393,12 +572,12 @@ async def test_city_page_shows_website_of_several_cities_on_each(
         "/countries/bulgaria/test-brussels",
     ],
 )
-def test_city_page_unknown_city_404(
-    client: TestClient, _test_brussels_city: int, path: str
+async def test_city_page_unknown_city_404(
+    client: httpx.AsyncClient, _test_brussels_city: int, path: str
 ) -> None:
     """An unknown country slug, an unknown city slug, the ISO code instead of the
     country slug, the old /country/{iso} URL or the slug of another country's city is 404."""
-    assert client.get(path).status_code == 404
+    assert (await client.get(path)).status_code == 404
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -406,9 +585,9 @@ def test_city_page_unknown_city_404(
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_website_detail_route_found(client: TestClient, _test_website: int) -> None:
+async def test_website_detail_route_found(client: httpx.AsyncClient, _test_website: int) -> None:
     """Website detail page for an existing website."""
-    response = client.get(f"/website/{_test_website}")
+    response = await client.get(f"/website/{_test_website}")
     assert response.status_code == 200
 
 
@@ -428,13 +607,13 @@ async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
 
 
 async def test_website_page_shows_name_and_phone_of_most_confident_place(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """The name, phone and address come from the place with the highest confidence, OSM
     records last; every place of the website is listed."""
-    await _add_places_to_bg_website(fresh_db)
+    await _add_places_to_bg_website(pool_conn)
 
-    html = client.get(f"/website/{_seed_bg_website}").text
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
 
     assert '<h2 class="mb-0">🌐 Agencia Retiro</h2>' in html
     assert "<td>+34 91 000</td>" in html
@@ -446,24 +625,29 @@ async def test_website_page_shows_name_and_phone_of_most_confident_place(
 
 
 async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
-    client: TestClient, fresh_db: asyncpg.Connection
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
     """A website with a Phorge task stays when its places are gone."""
-    website_id = await fresh_db.fetchval(
+    website_id = await pool_conn.fetchval(
         "INSERT INTO websites (url, url_key, label, phorge_task_id)"
         " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone', 12)"
         " RETURNING id"
     )
 
-    html = client.get(f"/website/{website_id}").text
+    html = (await client.get(f"/website/{website_id}")).text
 
     assert "No longer found by any source" in html
 
 
 async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_finds_it(
-    client: TestClient, fresh_db: asyncpg.Connection
+    fresh_db: asyncpg.Connection,
 ) -> None:
-    """The refresh keeps the place that lists the website; its page says it was not found."""
+    """The refresh keeps the place that lists the website; its page says it was not found.
+
+    The page compares the time of the second refresh with the time the place was
+    last seen, in the first: in the one transaction of ``pool_conn``, ``now()``
+    has the same value in both.
+    """
 
     async def refresh(*ids: str) -> None:
         places = [
@@ -490,11 +674,11 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
 
     await refresh("other")
 
-    with client:
-        country = client.get("/countries/bulgaria").text
-        city = client.get("/countries/bulgaria/sofia").text
-        linked_page = client.get(f"/website/{linked}").text
-        other_page = client.get(f"/website/{other}").text
+    async with _app_client() as client:
+        country = (await client.get("/countries/bulgaria")).text
+        city = (await client.get("/countries/bulgaria/sofia")).text
+        linked_page = (await client.get(f"/website/{linked}")).text
+        other_page = (await client.get(f"/website/{other}")).text
 
     assert f'href="/website/{linked}"' in country
     assert f'href="/website/{linked}"' in city
@@ -506,67 +690,66 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
 
 
 async def test_country_websites_list_a_website_whose_place_has_no_city(
-    client: TestClient, fresh_db: asyncpg.Connection
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
     """A place outside every city is a place of its country."""
-    website_id = await fresh_db.fetchval(
+    website_id = await pool_conn.fetchval(
         "INSERT INTO websites (url, url_key, label)"
         " VALUES ('https://rural-test.example.com/', 'rural-test.example.com', 'Rural')"
         " RETURNING id"
     )
-    await fresh_db.execute(
+    await pool_conn.execute(
         "INSERT INTO places (source, source_id, url, url_key, name, country)"
         " VALUES ('overture', 'ov-rural', 'https://rural-test.example.com/',"
         " 'rural-test.example.com', 'Rural Agency', 'BG')"
     )
 
-    with client:
-        bg = client.get("/countries/bulgaria").text
-        be = client.get("/countries/belgium").text
+    bg = (await client.get("/countries/bulgaria")).text
+    be = (await client.get("/countries/belgium")).text
 
     assert f'href="/website/{website_id}"' in bg
     assert f'href="/website/{website_id}"' not in be
 
 
 async def test_websites_table_shows_name_of_most_confident_place(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
-    await _add_places_to_bg_website(fresh_db)
+    await _add_places_to_bg_website(pool_conn)
 
-    html = client.get("/countries/bulgaria").text
+    html = (await client.get("/countries/bulgaria")).text
 
     assert ">Agencia Retiro</a>" in html
     assert "Example BG Agency" not in html
 
 
 async def test_website_page_lists_cities_with_sources(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """A city is listed once, with the sources of the active places of the website there."""
-    await fresh_db.execute(
+    await pool_conn.execute(
         "INSERT INTO places (source, source_id, url_key, city_id) "
         "VALUES ('overture', 'ovt-7', 'test-bg.example.com', $1)",
-        await _bg_city_id(fresh_db, "sofia"),
+        await _bg_city_id(pool_conn, "sofia"),
     )
 
-    html = client.get(f"/website/{_seed_bg_website}").text
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
 
     assert html.count("<strong>Sofia</strong>") == 1
     assert "<small>osm, overture</small>" in html
 
 
-def test_website_detail_route_not_found(client: TestClient) -> None:
+async def test_website_detail_route_not_found(client: httpx.AsyncClient) -> None:
     """Non-existent website returns 404."""
-    response = client.get("/website/99999")
+    response = await client.get("/website/99999")
     assert response.status_code == 404
 
 
-def test_website_detail_listings_price_location_yes(
-    client: TestClient, _test_website_with_listing_fields: int
+async def test_website_detail_listings_price_location_yes(
+    client: httpx.AsyncClient, _test_website_with_listing_fields: int
 ) -> None:
     """The detail page renders '✓ Yes' for Price and Location when
     listings_have_prices and listings_have_locations are true in audit_data."""
-    response = client.get(f"/website/{_test_website_with_listing_fields}")
+    response = await client.get(f"/website/{_test_website_with_listing_fields}")
     assert response.status_code == 200
     html = response.text
     assert "Listings Have Price" in html
@@ -591,19 +774,23 @@ def test_website_detail_listings_price_location_yes(
         "/htmx/country/BG/sofia/websites",
     ],
 )
-def test_discovery_queue_and_websites_table_refresh_are_gone(client: TestClient, path: str) -> None:
+async def test_discovery_queue_and_websites_table_refresh_are_gone(
+    client: httpx.AsyncClient, path: str
+) -> None:
     """Discovery refreshes a whole country: no city is queued, claimed or watched."""
-    assert client.get(path).status_code == 404
+    assert (await client.get(path)).status_code == 404
 
 
-def test_sidebar_has_no_discovery_queue(client: TestClient) -> None:
-    assert 'href="/discovery"' not in client.get("/").text
+async def test_sidebar_has_no_discovery_queue(client: httpx.AsyncClient) -> None:
+    assert 'href="/discovery"' not in (await client.get("/")).text
 
 
-def test_city_row_has_no_discovery_status(client: TestClient) -> None:
+async def test_city_row_has_no_discovery_status(client: httpx.AsyncClient) -> None:
     """The Cities table of a country has no status column and no polling row."""
     cities = (
-        client.get("/countries/bulgaria").text.split('id="cities-table"')[1].split("</table>")[0]
+        (await client.get("/countries/bulgaria"))
+        .text.split('id="cities-table"')[1]
+        .split("</table>")[0]
     )
     assert "<th>Status</th>" not in cities
     assert "hx-get" not in cities
@@ -614,16 +801,17 @@ def test_city_row_has_no_discovery_status(client: TestClient) -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_htmx_stats(client: TestClient) -> None:
-    response = client.get("/htmx/stats")
+async def test_htmx_stats(client: httpx.AsyncClient) -> None:
+    response = await client.get("/htmx/stats")
     assert response.status_code == 200
 
 
-def test_htmx_discover_city_is_gone(client: TestClient, _test_brussels_city: int) -> None:
+async def test_htmx_discover_city_is_gone(
+    client: httpx.AsyncClient, _test_brussels_city: int
+) -> None:
     """The dashboard starts no Google discovery: a city row has no button for it."""
-    with client:
-        response = client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
-        country = client.get("/countries/belgium").text
+    response = await client.post(f"/htmx/country/BE/cities/{_test_brussels_city}/discover")
+    country = (await client.get("/countries/belgium")).text
 
     assert response.status_code in (404, 405)
     assert '/discover"' not in country
@@ -635,8 +823,8 @@ def test_htmx_discover_city_is_gone(client: TestClient, _test_brussels_city: int
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_country_websites_table(client: TestClient, _seed_bg_website: int) -> None:
-    response = client.get("/countries/bulgaria")
+async def test_country_websites_table(client: httpx.AsyncClient, _seed_bg_website: int) -> None:
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert "Example BG Agency" in response.text
     assert "Actions</th>" in response.text
@@ -646,11 +834,11 @@ def test_country_websites_table(client: TestClient, _seed_bg_website: int) -> No
 
 
 async def test_country_websites_lists_multi_city_website_once(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """A website linked to two cities of one country is one row, not one per city."""
-    await link_city(fresh_db, _seed_bg_website, await _bg_city_id(fresh_db, "plovdiv"))
-    response = client.get("/countries/bulgaria")
+    await link_city(pool_conn, _seed_bg_website, await _bg_city_id(pool_conn, "plovdiv"))
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert response.text.count(f'href="/website/{_seed_bg_website}"') == 1
 
@@ -661,10 +849,10 @@ async def test_country_websites_lists_multi_city_website_once(
 
 
 @pytest.fixture
-async def _seed_120_sofia_websites(fresh_db: asyncpg.Connection) -> None:
+async def _seed_120_sofia_websites(pool_conn: asyncpg.Connection) -> None:
     """Insert 120 websites linked to Sofia, labelled Agency 001 to Agency 120, all with
     score 50, so the table orders them by label: three pages of 50, 50 and 20."""
-    await fresh_db.execute(
+    await pool_conn.execute(
         """\
         WITH new AS (
             INSERT INTO websites (url, url_key, label, score, audit_status)
@@ -692,9 +880,11 @@ def _pager_links(html: str) -> list[str]:
     return re.findall(r'<a class="page-link" href="([^"]*)"', nav.group(0))
 
 
-def test_websites_table_first_page(client: TestClient, _seed_120_sofia_websites: None) -> None:
+async def test_websites_table_first_page(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None
+) -> None:
     """Page 1 shows the first 50 websites, the total and links to the other pages."""
-    response = client.get("/countries/bulgaria")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     agencies = _agencies(response.text)
     assert agencies == [f"Agency {n:03d}" for n in range(1, 51)]
@@ -709,9 +899,11 @@ def test_websites_table_first_page(client: TestClient, _seed_120_sofia_websites:
     )
 
 
-def test_websites_table_last_page(client: TestClient, _seed_120_sofia_websites: None) -> None:
+async def test_websites_table_last_page(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None
+) -> None:
     """The last page shows the remaining websites; page 1 links to the page URL without page."""
-    response = client.get("/countries/bulgaria?page=3")
+    response = await client.get("/countries/bulgaria?page=3")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(101, 121)]
     assert _pager_links(response.text) == [
@@ -721,9 +913,11 @@ def test_websites_table_last_page(client: TestClient, _seed_120_sofia_websites: 
     ]
 
 
-def test_websites_table_middle_page(client: TestClient, _seed_120_sofia_websites: None) -> None:
+async def test_websites_table_middle_page(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None
+) -> None:
     """A middle page links to the pages before and after it."""
-    response = client.get("/countries/bulgaria?page=2")
+    response = await client.get("/countries/bulgaria?page=2")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(51, 101)]
     assert _pager_links(response.text) == [
@@ -734,9 +928,11 @@ def test_websites_table_middle_page(client: TestClient, _seed_120_sofia_websites
     ]
 
 
-def test_city_websites_table_pages(client: TestClient, _seed_120_sofia_websites: None) -> None:
+async def test_city_websites_table_pages(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None
+) -> None:
     """The city page pages the table with the city's own URLs."""
-    response = client.get("/countries/bulgaria/sofia?page=3")
+    response = await client.get("/countries/bulgaria/sofia?page=3")
     assert response.status_code == 200
     assert _agencies(response.text) == [f"Agency {n:03d}" for n in range(101, 121)]
     assert _pager_links(response.text)[0] == "/countries/bulgaria/sofia?page=2"
@@ -751,19 +947,21 @@ def test_city_websites_table_pages(client: TestClient, _seed_120_sofia_websites:
         ("/countries/bulgaria/sofia?page=99", 101, 3),
     ],
 )
-def test_websites_table_page_out_of_range(
-    client: TestClient, _seed_120_sofia_websites: None, path: str, first: int, page: int
+async def test_websites_table_page_out_of_range(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None, path: str, first: int, page: int
 ) -> None:
     """A page below 1 shows the first page, a page past the last shows the last page."""
-    response = client.get(path)
+    response = await client.get(path)
     assert response.status_code == 200
     assert _agencies(response.text)[0] == f"Agency {first:03d}"
     assert f'aria-current="page"><span class="page-link">{page}</span>' in response.text
 
 
-def test_websites_table_one_page_has_no_pager(client: TestClient, _seed_bg_website: int) -> None:
+async def test_websites_table_one_page_has_no_pager(
+    client: httpx.AsyncClient, _seed_bg_website: int
+) -> None:
     """With one page of websites the pager is hidden."""
-    response = client.get("/countries/bulgaria")
+    response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert "1 website</caption>" in response.text
     assert "pagination" not in response.text
@@ -798,77 +996,68 @@ def _fake_audit_result(score: int) -> MagicMock:
     return result
 
 
-async def _fetch_website(website_id: int) -> asyncpg.Record:
-    """Read a website row on a fresh connection (sync tests run their own loop)."""
-    conn = await asyncpg.connect(dsn=settings.dsn)
-    try:
-        row = await conn.fetchrow("SELECT * FROM websites WHERE id = $1", website_id)
-    finally:
-        await conn.close()
+async def _fetch_website(conn: asyncpg.Connection, website_id: int) -> asyncpg.Record:
+    row = await conn.fetchrow("SELECT * FROM websites WHERE id = $1", website_id)
     assert row is not None
     return row
 
 
-async def _set_audit_status(website_id: int, status: str) -> None:
-    conn = await asyncpg.connect(dsn=settings.dsn)
-    try:
-        await conn.execute(
-            "UPDATE websites SET audit_status = $1 WHERE id = $2", status, website_id
-        )
-    finally:
-        await conn.close()
+async def _set_audit_status(conn: asyncpg.Connection, website_id: int, status: str) -> None:
+    await conn.execute("UPDATE websites SET audit_status = $1 WHERE id = $2", status, website_id)
 
 
-def test_htmx_audit_website_success(client: TestClient, _seed_bg_website: int) -> None:
+async def test_htmx_audit_website_success(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
     """Clicking the button returns an 'auditing' row; the audit then stores the score."""
-    # One event loop for both requests: the app's pool is bound to the loop it was created on.
-    with client:
-        with patch(
-            "agency_audit.loop.orchestrator.retry",
-            new_callable=AsyncMock,
-            return_value=_fake_audit_result(77),
-        ) as mock_retry:
-            response = client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+    with patch(
+        "agency_audit.loop.orchestrator.retry",
+        new_callable=AsyncMock,
+        return_value=_fake_audit_result(77),
+    ) as mock_retry:
+        response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
 
-        assert response.status_code == 200
-        assert "Auditing" in response.text
-        assert 'hx-trigger="every 3s"' in response.text
-        mock_retry.assert_awaited_once()
-        assert mock_retry.await_args is not None
-        assert mock_retry.await_args.args[1] == "https://test-bg.example.com"
+    assert response.status_code == 200
+    assert "Auditing" in response.text
+    assert 'hx-trigger="every 3s"' in response.text
+    mock_retry.assert_awaited_once()
+    assert mock_retry.await_args is not None
+    assert mock_retry.await_args.args[1] == "https://test-bg.example.com"
 
-        # Polling the row after the audit shows the new score and stops polling.
-        row_response = client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
-        assert row_response.status_code == 200
-        assert ">77<" in row_response.text
-        assert "every 3s" not in row_response.text
-        assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in row_response.text
+    # Polling the row after the audit shows the new score and stops polling.
+    row_response = await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
+    assert row_response.status_code == 200
+    assert ">77<" in row_response.text
+    assert "every 3s" not in row_response.text
+    assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in row_response.text
 
-    row = asyncio.run(_fetch_website(_seed_bg_website))
+    row = await _fetch_website(pool_conn, _seed_bg_website)
     assert row["audit_status"] == "audited"
     assert row["score"] == 77
     assert row["last_audited_at"] is not None
 
 
-def test_htmx_audit_website_failure_marks_failed(client: TestClient, _seed_bg_website: int) -> None:
+async def test_htmx_audit_website_failure_marks_failed(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
     """An audit that fails after retries marks the row 'failed' with the error."""
     with patch(
         "agency_audit.loop.orchestrator.retry",
         new_callable=AsyncMock,
         side_effect=RuntimeError("Server disconnected"),
     ):
-        response = client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
     assert response.status_code == 200
 
-    row = asyncio.run(_fetch_website(_seed_bg_website))
+    row = await _fetch_website(pool_conn, _seed_bg_website)
     assert row["audit_status"] == "failed"
     assert row["audit_last_error"] == "Server disconnected"
     assert row["audit_attempts"] == 1
     assert row["score"] == 42  # previous score is kept
 
 
-def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
-    client: TestClient, _seed_bg_website: int
+async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     """If storing the result itself blows up, the row is still marked 'failed'."""
     with patch(
@@ -876,40 +1065,43 @@ def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
         new_callable=AsyncMock,
         side_effect=RuntimeError("db gone"),
     ):
-        client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
 
-    row = asyncio.run(_fetch_website(_seed_bg_website))
+    row = await _fetch_website(pool_conn, _seed_bg_website)
     assert row["audit_status"] == "failed"
     assert row["audit_last_error"] == "db gone"
 
 
-def test_htmx_audit_website_already_auditing_does_not_start_second_audit(
-    client: TestClient, _seed_bg_website: int
+async def test_htmx_audit_website_already_auditing_does_not_start_second_audit(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
-    asyncio.run(_set_audit_status(_seed_bg_website, "auditing"))
+    await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
     with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
-        response = client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
     assert response.status_code == 200
     assert "Auditing" in response.text
     mock_retry.assert_not_awaited()
 
 
-def test_htmx_audit_website_wrong_country_or_missing_is_404(
-    client: TestClient, _seed_bg_website: int
+async def test_htmx_audit_website_wrong_country_or_missing_is_404(
+    client: httpx.AsyncClient, _seed_bg_website: int
 ) -> None:
-    with (
-        client,
-        patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry,
-    ):
-        assert client.post(f"/htmx/country/BE/websites/{_seed_bg_website}/audit").status_code == 404
-        assert client.post("/htmx/country/BG/websites/999999/audit").status_code == 404
-        assert client.get(f"/htmx/country/BE/websites/{_seed_bg_website}/row").status_code == 404
+    with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
+        assert (
+            await client.post(f"/htmx/country/BE/websites/{_seed_bg_website}/audit")
+        ).status_code == 404
+        assert (await client.post("/htmx/country/BG/websites/999999/audit")).status_code == 404
+        assert (
+            await client.get(f"/htmx/country/BE/websites/{_seed_bg_website}/row")
+        ).status_code == 404
     mock_retry.assert_not_awaited()
 
 
-def test_htmx_website_row_polls_while_auditing(client: TestClient, _seed_bg_website: int) -> None:
-    asyncio.run(_set_audit_status(_seed_bg_website, "auditing"))
-    response = client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
+async def test_htmx_website_row_polls_while_auditing(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
+    response = await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
     assert response.status_code == 200
     assert 'hx-trigger="every 3s"' in response.text
     assert "spinner-border" in response.text
@@ -921,9 +1113,9 @@ def test_htmx_website_row_polls_while_auditing(client: TestClient, _seed_bg_webs
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_htmx_recent_activity(client: TestClient) -> None:
+async def test_htmx_recent_activity(client: httpx.AsyncClient) -> None:
     """Recent activity renders (empty) with seeded data."""
-    response = client.get("/htmx/recent-activity")
+    response = await client.get("/htmx/recent-activity")
     assert response.status_code == 200
 
 
@@ -932,9 +1124,9 @@ def test_htmx_recent_activity(client: TestClient) -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_api_stats(client: TestClient) -> None:
+async def test_api_stats(client: httpx.AsyncClient) -> None:
     """JSON stats endpoint returns expected keys with real (seeded) data."""
-    response = client.get("/api/stats")
+    response = await client.get("/api/stats")
     assert response.status_code == 200
     data = response.json()
     assert "countries" in data
@@ -949,11 +1141,13 @@ def test_api_stats(client: TestClient) -> None:
 
 
 @pytest.fixture
-async def _app_pool(fresh_db: asyncpg.Connection) -> asyncpg.Pool:
-    """Pool for the web app's query helpers, bound to the per-test database.
+async def _app_pool(pool_conn: asyncpg.Connection) -> asyncpg.Pool:
+    """The pool that ``get_pool()`` hands the web app's query helpers.
 
-    ``fresh_db`` has already redirected ``get_pool()`` onto this test's
-    private database, so the pool the app builds here is isolated.
+    It is the ``OneConnectionPool`` over ``pool_conn``, not a new pool: the
+    queries of the helpers run in the test's transaction, which teardown rolls
+    back. The annotation is ``get_pool()``'s ``asyncpg.Pool``, the type that
+    the helpers take.
     """
     from agency_audit.db import get_pool
 
@@ -1024,22 +1218,29 @@ async def test_overview_stats(_app_pool: asyncpg.Pool) -> None:
 async def test_country_list(_app_pool: asyncpg.Pool) -> None:
     from agency_audit.web.app import _country_list
 
-    base = await _baseline(_app_pool)
     result = await _country_list(_app_pool)
 
-    # Should have exactly the seeded active countries.
-    assert len(result) == base["active_countries"]
-    assert {r["iso"]: r["slug"] for r in result} == {
-        "BE": "belgium",
-        "BG": "bulgaria",
-        "ES": "spain",
-        "RS": "serbia",
-    }
+    # Every country, the inactive ones too, in discovery order.
+    assert len(result) == 44
+    assert [(r["iso"], r["slug"]) for r in result[:4]] == [
+        ("ES", "spain"),
+        ("BE", "belgium"),
+        ("BG", "bulgaria"),
+        ("DE", "germany"),
+    ]
+    assert {r["iso"] for r in result if r["active"]} == {"BE", "BG", "ES", "RS"}
 
-    # BG has the 20 seeded cities, 18 of them at or above the threshold.
+    # BG has the 20 seeded cities, all above the threshold, none with a website yet.
     bg = [r for r in result if r["iso"] == "BG"][0]
-    assert bg["city_count"] == base["total_cities"]
-    assert bg["websites_discovered"] == 0  # no websites yet
+    assert bg["discovery_rank"] == 3
+    assert bg["cities"] == 20
+    assert bg["cities_covered"] == 0
+    assert bg["coverage"] == 0.0
+    # A country without cities has no coverage.
+    assert [r for r in result if r["iso"] == "DE"][0]["coverage"] is None
+    assert bg["websites_total"] == 0  # no websites yet
+
+    assert await _country_list(_app_pool, "BG") == [bg]
 
 
 @pytest.mark.asyncio
@@ -1065,11 +1266,62 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
         website_id = row["id"]
         await link_city(conn, website_id, sofia_id)
 
+    # A website without a Phorge task does not cover its city.
     result = await _country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
-    assert bg["websites_discovered"] == 1
+    assert bg["cities_covered"] == 0
+
+    async with _app_pool.acquire() as conn:
+        await conn.execute("UPDATE websites SET phorge_task_id = 1426 WHERE id = $1", website_id)
+    result = await _country_list(_app_pool)
+    bg = [r for r in result if r["iso"] == "BG"][0]
+    assert bg["cities_covered"] == 1
+    assert bg["coverage"] == 5.0
+    assert bg["websites_total"] == 1
     assert bg["websites_audited"] == 1
     assert float(bg["avg_score"]) == 60.0
+
+
+@pytest.mark.asyncio
+async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool) -> None:
+    """A website linked to two cities of a country counts once in its average score."""
+    from agency_audit.loop.tracking import get_progress
+    from agency_audit.web.app import _country_list
+
+    async with _app_pool.acquire() as conn:
+        sofia_id = await conn.fetchval(
+            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
+        )
+        plovdiv_id = await conn.fetchval(
+            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'plovdiv'"
+        )
+        a_id = await conn.fetchval(
+            """\
+            INSERT INTO websites (url, url_key, label, score, audit_status)
+            VALUES ('https://a.example.com', 'a.example.com', 'A', 80, 'audited')
+            RETURNING id\
+            """
+        )
+        b_id = await conn.fetchval(
+            """\
+            INSERT INTO websites (url, url_key, label, score, audit_status)
+            VALUES ('https://b.example.com', 'b.example.com', 'B', 20, 'audited')
+            RETURNING id\
+            """
+        )
+        await link_city(conn, a_id, sofia_id)
+        await link_city(conn, a_id, plovdiv_id)
+        await link_city(conn, b_id, sofia_id)
+
+    # (80 + 20) / 2, not (80 + 80 + 20) / 3.
+    bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
+    assert bg["websites_audited"] == 2
+    assert float(bg["avg_score"]) == 50.0
+
+    progress = await get_progress()
+    bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
+    assert bg_progress["websites_audited"] == 2
+    assert bg_progress["avg_score"] == 50.0
 
 
 @pytest.mark.asyncio
@@ -1170,8 +1422,8 @@ async def test_city_counts_leave_out_cities_below_threshold(
     stats = await _overview_stats(_app_pool)
     assert stats["cities_total"] == base["total_cities"]
 
-    bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
-    assert bg["city_count"] == base["total_cities"]
+    bg = await _country_list(_app_pool, "BG")
+    assert bg[0]["cities"] == base["total_cities"]
 
     progress = await get_progress()
     assert progress["overview"]["cities_total"] == base["total_cities"]
@@ -1234,26 +1486,37 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_health_healthy(client: TestClient) -> None:
+async def test_health_healthy(client: httpx.AsyncClient) -> None:
     """Health endpoint returns 200 when database is reachable."""
-    response = client.get("/health")
+    response = await client.get("/health")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
     assert data["db"] == "connected"
 
 
-def test_health_unhealthy() -> None:
-    """Health endpoint returns 503 when database is unreachable."""
-    with patch("agency_audit.web.app.get_pool") as mock_get_pool:  # db-mock-check: ignore
+async def test_health_unhealthy(caplog: pytest.LogCaptureFixture) -> None:
+    """Health endpoint returns 503 when database is unreachable.
+
+    The response leaves out the database error, which goes to the log.
+    """
+    with (
+        patch("agency_audit.web.app.get_pool") as mock_get_pool,  # db-mock-check: ignore
+        caplog.at_level(logging.ERROR, logger="agency_audit.web.app"),
+    ):
         mock_get_pool.side_effect = RuntimeError("connection refused")
 
-        response = TestClient(app).get("/health")
+        async with _app_client() as client:
+            response = await client.get("/health")
     assert response.status_code == 503
     data = response.json()
-    assert data["status"] == "unhealthy"
-    assert data["db"] == "disconnected"
-    assert "connection refused" in data["detail"]
+    assert data == {"status": "unhealthy", "db": "disconnected"}
+    assert "detail" not in data
+    assert "connection refused" not in response.text
+    [record] = [r for r in caplog.records if r.name == "agency_audit.web.app"]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+    assert str(record.exc_info[1]) == "connection refused"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1276,8 +1539,8 @@ def conduit() -> MagicMock:
         yield client
 
 
-async def _phorge_task(fresh_db: asyncpg.Connection, website_id: int) -> tuple[Any, Any]:
-    row = await fresh_db.fetchrow(
+async def _phorge_task(pool_conn: asyncpg.Connection, website_id: int) -> tuple[Any, Any]:
+    row = await pool_conn.fetchrow(
         "SELECT phorge_task_id, phorge_task_phid FROM websites WHERE id = $1", website_id
     )
     return row["phorge_task_id"], row["phorge_task_phid"]
@@ -1287,90 +1550,96 @@ def _hit(task_id: int, name: str) -> dict[str, Any]:
     return {"id": task_id, "phid": f"PHID-TASK-{task_id}", "fields": {"name": name}}
 
 
-def test_website_page_shows_phorge_button(
-    client: TestClient, _seed_bg_website: int, phorge_token: None
+async def test_website_page_shows_phorge_button(
+    client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
 ) -> None:
-    html = client.get(f"/website/{_seed_bg_website}").text
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert f'hx-post="/htmx/website/{_seed_bg_website}/phorge-task"' in html
     assert "Create Phorge ticket" in html
 
 
 async def test_website_page_shows_phorge_link(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int, phorge_token: None
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
 ) -> None:
-    await fresh_db.execute(
+    await pool_conn.execute(
         "UPDATE websites SET phorge_task_id = 1426, phorge_task_phid = 'PHID-TASK-x' WHERE id = $1",
         _seed_bg_website,
     )
-    html = client.get(f"/website/{_seed_bg_website}").text
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert f'href="{settings.phorge_url}/T1426"' in html
     assert "Create Phorge ticket" not in html
 
 
 async def test_website_page_hides_phorge_when_not_audited(
-    client: TestClient, fresh_db: asyncpg.Connection, _seed_bg_website: int, phorge_token: None
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
 ) -> None:
-    await fresh_db.execute(
+    await pool_conn.execute(
         "UPDATE websites SET audit_status = 'pending' WHERE id = $1", _seed_bg_website
     )
-    html = client.get(f"/website/{_seed_bg_website}").text
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert "Phorge" not in html
 
 
-def test_website_page_hides_phorge_without_token(
-    client: TestClient, _seed_bg_website: int, monkeypatch: pytest.MonkeyPatch
+async def test_website_page_hides_phorge_without_token(
+    client: httpx.AsyncClient, _seed_bg_website: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "phorge_api_token", "")
-    html = client.get(f"/website/{_seed_bg_website}").text
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert "Phorge" not in html
 
 
 async def test_phorge_task_one_match_is_stored(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
     conduit.maniphest_search.return_value = [_hit(1426, "Scrape https://test-bg.example.com")]
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1426"' in response.text
     conduit.maniphest_search.assert_awaited_once_with(
         {"projects": [settings.phorge_project_phid], "query": "test-bg.example.com"}
     )
     conduit.maniphest_edit.assert_not_awaited()
-    assert await _phorge_task(fresh_db, _seed_bg_website) == (1426, "PHID-TASK-1426")
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (1426, "PHID-TASK-1426")
 
 
 async def test_phorge_task_on_a_branch_subdomain_finds_the_domain_task(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
-    await fresh_db.execute(
+    await pool_conn.execute(
         "UPDATE websites SET url = 'https://madrid68.tecnocasa.es/', url_key = 'tecnocasa.es' "
         "WHERE id = $1",
         _seed_bg_website,
     )
     conduit.maniphest_search.return_value = [_hit(1426, "Scrape tecnocasa.es")]
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1426"' in response.text
     conduit.maniphest_search.assert_awaited_once_with(
         {"projects": [settings.phorge_project_phid], "query": "tecnocasa.es"}
     )
     conduit.maniphest_edit.assert_not_awaited()
-    assert await _phorge_task(fresh_db, _seed_bg_website) == (1426, "PHID-TASK-1426")
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (1426, "PHID-TASK-1426")
 
 
 async def test_phorge_task_several_matches_store_and_create_nothing(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
@@ -1380,24 +1649,24 @@ async def test_phorge_task_several_matches_store_and_create_nothing(
         _hit(1427, "Scrape https://www.test-bg.example.com/en"),
     ]
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1426"' in response.text
     assert f'href="{settings.phorge_url}/T1427"' in response.text
     conduit.maniphest_edit.assert_not_awaited()
-    assert await _phorge_task(fresh_db, _seed_bg_website) == (None, None)
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
 
 
 async def test_phorge_task_no_match_creates_task(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
     conduit.maniphest_search.return_value = [_hit(1426, "Scrape other.example.com")]
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1500"' in response.text
     conduit.maniphest_edit.assert_awaited_once()
@@ -1412,22 +1681,22 @@ async def test_phorge_task_no_match_creates_task(
     assert f"/website/{_seed_bg_website}" in transactions[1]["value"]
     assert transactions[2]["value"] == [settings.phorge_project_phid]
     assert transactions[3]["value"] == settings.phorge_repository
-    assert await _phorge_task(fresh_db, _seed_bg_website) == (1500, "PHID-TASK-new")
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (1500, "PHID-TASK-new")
 
 
 async def test_phorge_task_already_linked_makes_no_conduit_call(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
-    await fresh_db.execute(
+    await pool_conn.execute(
         "UPDATE websites SET phorge_task_id = 1426, phorge_task_phid = 'PHID-TASK-x' WHERE id = $1",
         _seed_bg_website,
     )
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1426"' in response.text
     conduit.maniphest_search.assert_not_awaited()
@@ -1442,8 +1711,8 @@ async def test_phorge_task_already_linked_makes_no_conduit_call(
     ],
 )
 async def test_phorge_task_conduit_error_stores_nothing(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
@@ -1451,32 +1720,28 @@ async def test_phorge_task_conduit_error_stores_nothing(
 ) -> None:
     conduit.maniphest_edit.side_effect = error
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert response.status_code == 200
     assert "text-danger" in response.text
     assert "Create Phorge ticket" not in response.text
-    assert await _phorge_task(fresh_db, _seed_bg_website) == (None, None)
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
 
 
 async def test_phorge_task_of_a_website_rebuilt_meanwhile_is_not_reported_as_linked(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
     async def create_while_a_rebuild_deletes_the_website(*args: Any) -> PhorgeTask:
-        conn = await asyncpg.connect(dsn=settings.dsn)
-        try:
-            await conn.execute("DELETE FROM websites WHERE id = $1", _seed_bg_website)
-        finally:
-            await conn.close()
+        await pool_conn.execute("DELETE FROM websites WHERE id = $1", _seed_bg_website)
         return PhorgeTask(1500, "PHID-TASK-new")
 
     conduit.maniphest_edit.side_effect = create_while_a_rebuild_deletes_the_website
 
-    response = client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert response.status_code == 200
     assert "T1500 is in Phorge, but the website was rebuilt meanwhile" in response.text
@@ -1488,8 +1753,8 @@ async def test_phorge_task_of_a_website_rebuilt_meanwhile_is_not_reported_as_lin
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_identity_page_lists_the_overrides(client: TestClient) -> None:
-    response = client.get("/identity")
+async def test_identity_page_lists_the_overrides(client: httpx.AsyncClient) -> None:
+    response = await client.get("/identity")
 
     assert response.status_code == 200
     assert 'href="/identity"' in response.text
@@ -1500,16 +1765,16 @@ def test_identity_page_lists_the_overrides(client: TestClient) -> None:
 
 
 async def test_adding_a_split_by_country_domain_on_the_dashboard_splits_its_websites(
-    client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
 ) -> None:
-    madrid = await insert_city(fresh_db, "madrid", 3000000, country="ES", label="Madrid")
+    madrid = await insert_city(pool_conn, "madrid", 3000000, country="ES", label="Madrid")
     for source_id, city_id in [("s-bg", sofia_city_id), ("s-es", madrid)]:
         await record_place(
-            fresh_db,
+            pool_conn,
             Place("overture", source_id, "https://www.sothebysrealty.com/", city_id=city_id),
         )
 
-    response = client.post(
+    response = await client.post(
         "/htmx/identity/add", data={"rule": "split_by_country", "domain": "sothebysrealty.com"}
     )
 
@@ -1517,14 +1782,14 @@ async def test_adding_a_split_by_country_domain_on_the_dashboard_splits_its_webs
     assert "Added sothebysrealty.com to split_by_country" in response.text
     assert "2 created" in response.text
     assert "<span>sothebysrealty.com</span>" in response.text
-    keys = await fresh_db.fetch("SELECT url_key FROM websites ORDER BY url_key")
+    keys = await pool_conn.fetch("SELECT url_key FROM websites ORDER BY url_key")
     assert [k["url_key"] for k in keys] == ["sothebysrealty.com|BG", "sothebysrealty.com|ES"]
 
 
 async def test_removing_an_override_on_the_dashboard(
-    client: TestClient, fresh_db: asyncpg.Connection
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
-    response = client.post(
+    response = await client.post(
         "/htmx/identity/remove", data={"rule": "excluded_domains", "domain": "linktr.ee"}
     )
 
@@ -1532,13 +1797,13 @@ async def test_removing_an_override_on_the_dashboard(
     assert "Removed linktr.ee from excluded_domains" in response.text
     assert "Its places return with the next discovery." in response.text
     assert "<span>linktr.ee</span>" not in response.text
-    assert not await fresh_db.fetchval(
+    assert not await pool_conn.fetchval(
         "SELECT EXISTS (SELECT 1 FROM website_identity_overrides WHERE domain = 'linktr.ee')"
     )
 
 
-def test_adding_a_domain_listed_in_another_rule_is_refused(client: TestClient) -> None:
-    response = client.post(
+async def test_adding_a_domain_listed_in_another_rule_is_refused(client: httpx.AsyncClient) -> None:
+    response = await client.post(
         "/htmx/identity/add", data={"rule": "split_by_country", "domain": "webnode.es"}
     )
 
@@ -1547,8 +1812,8 @@ def test_adding_a_domain_listed_in_another_rule_is_refused(client: TestClient) -
     assert "webnode.es is already listed in split_by_subdomain" in response.text
 
 
-def test_the_forms_ask_for_confirmation(client: TestClient) -> None:
-    response = client.get("/identity")
+async def test_the_forms_ask_for_confirmation(client: httpx.AsyncClient) -> None:
+    response = await client.get("/identity")
 
     assert 'hx-confirm="Add this domain? The websites are rebuilt;' in response.text
     assert (
@@ -1561,11 +1826,11 @@ def test_the_forms_ask_for_confirmation(client: TestClient) -> None:
 
 
 async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
-    client: TestClient, fresh_db: asyncpg.Connection, sofia_city_id: int
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
 ) -> None:
     """The exclusion would delete the places that keep the website in its lists."""
     await record_place(
-        fresh_db,
+        pool_conn,
         Place(
             "overture",
             "portal",
@@ -1574,15 +1839,15 @@ async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
             city_id=sofia_city_id,
         ),
     )
-    await fresh_db.execute("UPDATE websites SET phorge_task_id = 7")
+    await pool_conn.execute("UPDATE websites SET phorge_task_id = 7")
 
-    response = client.post(
+    response = await client.post(
         "/htmx/identity/add", data={"rule": "excluded_domains", "domain": "portal-test.es"}
     )
 
     assert response.status_code == 200
     text = " ".join(response.text.split())
-    website_id = await fresh_db.fetchval("SELECT id FROM websites")
+    website_id = await pool_conn.fetchval("SELECT id FROM websites")
     assert (
         "portal-test.es cannot be excluded: a scraper exists or is planned for its website"
         f' <a href="/website/{website_id}" class="alert-link">Portal Test</a>.'
@@ -1590,8 +1855,8 @@ async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
     ) in text
     assert "Added portal-test.es" not in text
     assert "<span>portal-test.es</span>" not in text
-    assert await fresh_db.fetchval("SELECT count(*) FROM places") == 1
-    assert await fresh_db.fetchval("SELECT phorge_task_id FROM websites") == 7
+    assert await pool_conn.fetchval("SELECT count(*) FROM places") == 1
+    assert await pool_conn.fetchval("SELECT phorge_task_id FROM websites") == 7
 
 
 @pytest.mark.parametrize(
@@ -1610,20 +1875,20 @@ async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
     ],
 )
 async def test_an_override_change_that_changes_nothing_says_so(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     path: str,
     data: dict[str, str],
     notice: str,
 ) -> None:
-    before = await fresh_db.fetch("SELECT rule, domain FROM website_identity_overrides")
+    before = await pool_conn.fetch("SELECT rule, domain FROM website_identity_overrides")
 
-    response = client.post(path, data=data)
+    response = await client.post(path, data=data)
 
     assert response.status_code == 200
     assert notice in response.text
     assert "alert-success" not in response.text
-    assert await fresh_db.fetch("SELECT rule, domain FROM website_identity_overrides") == before
+    assert await pool_conn.fetch("SELECT rule, domain FROM website_identity_overrides") == before
 
 
 @pytest.mark.parametrize(
@@ -1640,17 +1905,17 @@ async def test_an_override_change_that_changes_nothing_says_so(
     ],
 )
 async def test_an_invalid_override_change_shows_an_error(
-    client: TestClient,
-    fresh_db: asyncpg.Connection,
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
     path: str,
     data: dict[str, str],
     error: str,
 ) -> None:
-    before = await fresh_db.fetchval("SELECT count(*) FROM website_identity_overrides")
+    before = await pool_conn.fetchval("SELECT count(*) FROM website_identity_overrides")
 
-    response = client.post(path, data=data)
+    response = await client.post(path, data=data)
 
     assert response.status_code == 200
     assert "alert-danger" in response.text
     assert error in response.text
-    assert await fresh_db.fetchval("SELECT count(*) FROM website_identity_overrides") == before
+    assert await pool_conn.fetchval("SELECT count(*) FROM website_identity_overrides") == before

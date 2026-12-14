@@ -13,7 +13,7 @@ current and grows the audits at a steady pace:
    stored, and the country is tried again after ``RETRY_AFTER``, once the
    countries whose refresh did not fail are refreshed.
 3. Audit up to ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT`` pending websites of the
-   active (unlocked) countries, in ``discovery_rank`` order.
+   active countries, in ``discovery_rank`` order.
 4. Log a one-line summary and write it to ``audit_log``.
 """
 

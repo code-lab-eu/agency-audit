@@ -29,8 +29,9 @@ of a country, reads its real-estate agencies with pyosmium
 (:mod:`agency_audit.osm`) and deletes the file.  Its release is the month, e.g.
 ``2026-12``: an active country is refreshed once a month.  An extract reaches
 past the border of its country, so the refresh keeps the places inside the
-area of the country, which the Overture refresh imports with its cities; a
-country without one is not read.
+area of the country, which the import of its cities stores.  A country without
+an area has its cities imported from the latest Overture release first, as the
+Overture refresh does, so neither source waits for the other.
 """
 
 from __future__ import annotations
@@ -392,12 +393,17 @@ class OsmSource:
     Args:
         client: The HTTP client of the Geofabrik index and download; one of its
             own by default.
+        releases: The directory of the Overture releases that the area of a
+            country is imported from; :data:`OVERTURE_RELEASES` by default.
     """
 
     name = "osm"
 
-    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient | None = None, releases: str | None = None
+    ) -> None:
         self.client = client
+        self.releases = releases
 
     async def latest_release(self) -> str:
         """The current month in UTC, e.g. ``2026-12``: a country is refreshed once a month."""
@@ -420,16 +426,17 @@ class OsmSource:
         reaches past the border, e.g. that of Ireland holds Northern Ireland,
         so :func:`agency_audit.places.refresh_places` leaves out a place
         outside the area of the country (``countries.geometry``), or without
-        coordinates.
+        coordinates.  A country without an area has its cities and its area
+        imported from the latest Overture release first
+        (:func:`agency_audit.cities.ensure_cities`); the import is not undone
+        when the refresh fails after it.
 
         Raises:
-            ValueError: *country* has no area, which the Overture refresh
-                imports with its cities, or Geofabrik has no extract of it.
+            ValueError: The latest Overture release has no area of *country*,
+                or Geofabrik has no extract of it.
         """
         country = country.upper()
-        area = await conn.fetchval("SELECT geometry FROM countries WHERE iso = $1", country)
-        if area is None:
-            raise ValueError(f"{country} has no area; its Overture refresh imports it")
+        area = await self._area(conn, country)
         rules = await load_identity_rules(conn)
         async with self._client() as client:
             url = await extract_url(client, country)
@@ -445,6 +452,23 @@ class OsmSource:
             found = len(read) - refreshed.outside
             await store_refresh(conn, self.name, country, release, found)
         return SourceRefresh(self.name, country, release, found, refreshed)
+
+    async def _area(self, conn: asyncpg.Connection, country: str) -> bytes:
+        """The area of *country*; imported with its cities from the latest Overture release if none.
+
+        Raises:
+            ValueError: The latest Overture release has no area of *country*.
+        """
+        query = "SELECT geometry FROM countries WHERE iso = $1"
+        area: bytes | None = await conn.fetchval(query, country)
+        if area is not None:
+            return area
+        release = await cities.latest_release()
+        await ensure_cities(conn, country, release, self.releases)
+        area = await conn.fetchval(query, country)
+        if area is None:
+            raise ValueError(f"Overture release {release} has no area of {country}")
+        return area
 
 
 SOURCES: dict[str, Callable[[], PlaceSource]] = {

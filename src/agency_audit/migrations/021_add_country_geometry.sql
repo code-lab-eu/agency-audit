@@ -6,9 +6,9 @@
 -- that area as WKB, in longitude and latitude: the Overture divisions of
 -- subtype country, land and territorial waters, imported with the cities from
 -- the same release (agency_audit.cities.import_cities).  The release of the
--- cities is cleared, so that the next Overture refresh of each country, or
--- `agency-audit import-cities`, imports its cities again and its area with
--- them; until then the OpenStreetMap refresh of the country fails.
+-- cities is cleared, so that the next refresh of each country, by either
+-- source, or `agency-audit import-cities` imports its cities again and its
+-- area with them.
 
 ALTER TABLE countries ADD COLUMN geometry BYTEA;
 
