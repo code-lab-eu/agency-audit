@@ -334,9 +334,9 @@ amount of work:
    websites flagged for review are left out. A re-audit claims the website
    without setting it to `pending`: it keeps its score and the date of its last
    audit until the new audit overwrites them. A failed re-audit keeps them too
-   and records its error; the third failure in a row marks the website
-   `failed`, so it leaves the scored websites, and it is no longer re-audited
-   until an audit from the dashboard succeeds.
+   and records its error; the third failure in a row marks the website `failed`,
+   so it leaves the scored websites, and it is no longer re-audited until an
+   audit from the dashboard succeeds.
 5. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 The cities of a country give the places their city and the refresh its bounding
@@ -370,12 +370,12 @@ has an agency in Real Estate Radar; today, a website with a Phorge task
 reaches the target. Its switch sets `active`, after a confirmation: the
 [daily run](#daily-run) refreshes and audits the active countries only.
 
-The ↻ button of a website on the page of a country or city audits it again
-with the rules of the daily run: a failed audit of a website audited before
-keeps its score and status, until the third failure in a row marks it `failed`.
-A ⚠ next to the status of a website, and the line "Last Audit Error" on its
-page, show the error of its last audit when that audit failed; a successful
-audit removes them.
+The ↻ button of a website on the page of a country or city audits it again with
+the rules of the daily run: a failed audit of a website audited before keeps its
+score and status, until the third failure in a row marks it `failed`. A ⚠ next
+to the status of a website, and the line "Last Audit Error" on its page, show
+the error of its last audit when that audit failed; a successful audit removes
+them.
 
 ### MCP server
 
