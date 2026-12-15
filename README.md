@@ -370,6 +370,13 @@ has an agency in Real Estate Radar; today, a website with a Phorge task
 reaches the target. Its switch sets `active`, after a confirmation: the
 [daily run](#daily-run) refreshes and audits the active countries only.
 
+The ↻ button of a website on the page of a country or city audits it again
+with the rules of the daily run: a failed audit of a website audited before
+keeps its score and status, until the third failure in a row marks it `failed`.
+A ⚠ next to the status of a website, and the line "Last Audit Error" on its
+page, show the error of its last audit when that audit failed; a successful
+audit removes them.
+
 ### MCP server
 
 `agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 4

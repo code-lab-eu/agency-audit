@@ -1056,6 +1056,44 @@ async def test_htmx_audit_website_failure_marks_failed(
     assert row["score"] == 42  # previous score is kept
 
 
+async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    """A failed audit that keeps the previous score marks the row and the detail page."""
+    await pool_conn.execute(
+        "UPDATE websites SET last_audited_at = now() - interval '1 day' WHERE id = $1",
+        _seed_bg_website,
+    )
+    with patch(
+        "agency_audit.loop.audits.retry",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("Server <disconnected>"),
+    ):
+        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+
+    row = await _fetch_website(pool_conn, _seed_bg_website)
+    assert (row["audit_status"], row["score"]) == ("audited", 42)
+
+    row_html = (await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")).text
+    assert 'title="Last audit failed: Server &lt;disconnected&gt;"' in row_html
+    detail_html = (await client.get(f"/website/{_seed_bg_website}")).text
+    assert "Last Audit Error" in detail_html
+    assert "Server &lt;disconnected&gt;" in detail_html
+
+    # A successful audit clears the error, and the mark with it.
+    with patch(
+        "agency_audit.loop.audits.retry",
+        new_callable=AsyncMock,
+        return_value=_fake_audit_result(77),
+    ):
+        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+
+    row_html = (await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")).text
+    assert ">77<" in row_html
+    assert "Last audit failed" not in row_html
+    assert "Last Audit Error" not in (await client.get(f"/website/{_seed_bg_website}")).text
+
+
 async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:

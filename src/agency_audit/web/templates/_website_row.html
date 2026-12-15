@@ -6,7 +6,14 @@
     <td class="text-end">
         <span class="{{ w.score | score_color }}">{{ w.score }}</span>
     </td>
-    <td>{{ w.audit_status | status_badge }}</td>
+    <td>
+        {{ w.audit_status | status_badge }}
+        {% if w.audit_last_error and w.audit_status != 'auditing' %}
+        <span class="text-warning position-relative z-2" role="img"
+              title="Last audit failed: {{ w.audit_last_error }}"
+              aria-label="Last audit failed: {{ w.audit_last_error }}">⚠</span>
+        {% endif %}
+    </td>
     <td class="text-end position-relative z-2">
         {% if w.audit_status == 'auditing' %}
         <span class="spinner-border spinner-border-sm text-info" role="status" aria-label="Auditing"></span>
