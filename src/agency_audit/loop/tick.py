@@ -33,7 +33,7 @@ import asyncpg
 from agency_audit.claims import claim_websites, release_stale_claims
 from agency_audit.config import settings
 from agency_audit.db import get_pool
-from agency_audit.loop.orchestrator import audit_claimed_websites
+from agency_audit.loop.audits import audit_claimed_websites
 from agency_audit.loop.reaudit import reaudit_websites
 from agency_audit.loop.tracking import log_tick_run
 from agency_audit.sources import (

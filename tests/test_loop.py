@@ -443,7 +443,7 @@ class TestReaudit:
             return None
 
         with patch(
-            "agency_audit.loop.orchestrator.audit_and_store_website",
+            "agency_audit.loop.audits.audit_and_store_website",
             AsyncMock(side_effect=_audited),
         ) as mock:
             yield mock
@@ -500,7 +500,7 @@ class TestReaudit:
             )
             return None
 
-        with patch("agency_audit.loop.orchestrator.audit_and_store_website", _audit):
+        with patch("agency_audit.loop.audits.audit_and_store_website", _audit):
             result = await run_reaudits(
                 limit=10, country=TEST_COUNTRY, interval_days=30, concurrency=1
             )
@@ -761,7 +761,7 @@ class TestOrchestrator:
             def to_dict():
                 return {"score": 50}
 
-        with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
+        with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
             mock_retry.return_value = FakeAuditResult()
             async with fresh_db.transaction():
                 await fresh_db.execute(
@@ -864,7 +864,7 @@ class TestAuditAttemptsCounter:
             def to_dict():
                 return {"score": 85}
 
-        with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
+        with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
             mock_retry.return_value = FakeAuditResult()
 
             result = await _audit_country_websites(TEST_COUNTRY, concurrency=1)
@@ -893,7 +893,7 @@ class TestAuditAttemptsCounter:
             pool_conn, "fail-increment", audit_status="pending", audit_attempts=1
         )
 
-        with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
+        with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
             mock_retry.side_effect = RuntimeError("audit failed after retries")
 
             result = await _audit_country_websites(TEST_COUNTRY, concurrency=1)

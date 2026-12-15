@@ -55,7 +55,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def audit() -> Iterator[AsyncMock]:
     with patch(
-        "agency_audit.loop.orchestrator.audit_and_store_website", AsyncMock(side_effect=_audited)
+        "agency_audit.loop.audits.audit_and_store_website", AsyncMock(side_effect=_audited)
     ) as mock:
         yield mock
 
@@ -197,7 +197,7 @@ class TestAudit:
                 return "boom"
             return await _audited(pool, website_id, url)
 
-        with patch("agency_audit.loop.orchestrator.audit_and_store_website", _audit):
+        with patch("agency_audit.loop.audits.audit_and_store_website", _audit):
             result = await run_tick()
 
         assert (result.audited, result.failed) == (1, 1)
@@ -346,7 +346,7 @@ class TestReaudit:
             seen.append(tuple(row))
             return await _audited(pool, website_id, url)
 
-        with patch("agency_audit.loop.orchestrator.audit_and_store_website", _audit):
+        with patch("agency_audit.loop.audits.audit_and_store_website", _audit):
             result = await run_tick()
 
         assert result.reaudited == 1
@@ -365,9 +365,7 @@ class TestReaudit:
             "SELECT score, audit_data, last_audited_at FROM websites WHERE id = $1", stale
         )
 
-        with patch(
-            "agency_audit.loop.orchestrator.retry", AsyncMock(side_effect=RuntimeError("down"))
-        ):
+        with patch("agency_audit.loop.audits.retry", AsyncMock(side_effect=RuntimeError("down"))):
             result = await run_tick()
 
         assert (result.reaudited, result.reaudits_failed) == (0, 1)
@@ -383,9 +381,7 @@ class TestReaudit:
     async def test_failed_new_audit_is_still_failed(self, pool_conn: asyncpg.Connection) -> None:
         new = await _add_website(pool_conn, "new")
 
-        with patch(
-            "agency_audit.loop.orchestrator.retry", AsyncMock(side_effect=RuntimeError("down"))
-        ):
+        with patch("agency_audit.loop.audits.retry", AsyncMock(side_effect=RuntimeError("down"))):
             result = await run_tick()
 
         assert (result.audited, result.failed) == (0, 1)

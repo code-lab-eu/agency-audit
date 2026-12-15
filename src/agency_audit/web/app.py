@@ -18,6 +18,7 @@ from markupsafe import Markup
 from agency_audit import phorge
 from agency_audit.config import settings
 from agency_audit.db import get_pool
+from agency_audit.loop.audits import audit_and_store_website
 from agency_audit.places import (
     RebuildResult,
     ScraperPlannedError,
@@ -378,8 +379,6 @@ async def _run_website_audit(website_id: int, url: str) -> None:
     that bookkeeping raises (e.g. the database dropped), mark the row ``failed``
     so its polling row stops spinning instead of staying ``auditing`` forever.
     """
-    from agency_audit.loop.orchestrator import audit_and_store_website
-
     pool = await get_pool()
     try:
         await audit_and_store_website(pool, website_id, url)

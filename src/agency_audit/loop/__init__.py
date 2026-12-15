@@ -1,6 +1,7 @@
 """Operational loop — ties discovery and audit together for continuous processing.
 
 Modules:
+    audits:       The audit of one claimed website, shared by every audit path
     orchestrator:  Country-by-country discovery scheduler, end-to-end loop execution
     qc:           Quality control checks (suspicious scores, duplicates, manual review)
     reaudit:      Re-audits of websites audited more than AGENCY_AUDIT_REAUDIT_DAYS ago

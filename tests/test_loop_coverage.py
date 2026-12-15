@@ -237,7 +237,7 @@ class TestReauditWithResults:
                 raise RuntimeError("down")
             return SimpleNamespace(score=65, to_dict=lambda: {"score": 65})
 
-        with patch("agency_audit.loop.orchestrator.retry", _audit):
+        with patch("agency_audit.loop.audits.retry", _audit):
             result = await run_reaudits(limit=10, country="BG", interval_days=30, concurrency=1)
         assert result == {"succeeded": 1, "failed": 1}  # only BG, not ES
 

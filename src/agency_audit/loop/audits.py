@@ -1,0 +1,104 @@
+"""The audit of one claimed website and the workers that audit the claims.
+
+:func:`audit_and_store_website` audits a website and stores the outcome;
+:func:`audit_claimed_websites` runs workers that claim websites one at a time
+and audit them. The country loop, the daily run, the re-audits and the
+dashboard's per-website audit button all audit through them, so all behave
+identically.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+
+import asyncpg
+
+from agency_audit.audit.auditor import audit_website
+from agency_audit.db import get_pool
+from agency_audit.loop.retry import retry
+
+logger = logging.getLogger(__name__)
+
+
+async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
+    """Audit one website (retrying up to 3 times) and store the outcome.
+
+    On success the score and audit data are saved and the row is marked
+    ``audited``; on failure the error is recorded and the ``audit_attempts``
+    counter is incremented, and the row is marked ``failed``, unless it has a
+    previous result (``last_audited_at`` set): a failed re-audit keeps the
+    previous score and stays ``audited``.
+
+    Returns:
+        ``None`` on success, otherwise the error message.
+    """
+    try:
+        audit_result = await retry(
+            audit_website,
+            url,
+            max_attempts=3,
+            base_delay=2.0,
+        )
+
+        async with pool.acquire() as c:
+            await c.execute(
+                """UPDATE websites
+                   SET audit_data = $1::jsonb,
+                       score = $2,
+                       audit_status = 'audited',
+                       last_audited_at = now(),
+                       audit_attempts = 0,
+                       audit_last_error = NULL
+                   WHERE id = $3""",
+                json.dumps(audit_result.to_dict()),
+                audit_result.score,
+                website_id,
+            )
+        logger.info("Audit succeeded: %s (score=%d)", url, audit_result.score)
+        return None
+
+    except Exception as exc:
+        logger.error("Audit failed for %s: %s", url, exc)
+        async with pool.acquire() as c:
+            await c.execute(
+                """UPDATE websites
+                   SET audit_status = CASE WHEN last_audited_at IS NULL
+                                           THEN 'failed' ELSE 'audited' END,
+                       audit_last_error = $1,
+                       audit_attempts = audit_attempts + 1
+                   WHERE id = $2""",
+                str(exc)[:500],
+                website_id,
+            )
+        return str(exc)
+
+
+async def audit_claimed_websites(
+    claim: Callable[[], Awaitable[asyncpg.Record | None]], concurrency: int
+) -> tuple[int, int]:
+    """Audit websites with *concurrency* workers until *claim* returns None.
+
+    Each worker claims one website at a time with *claim* and audits it with
+    :func:`audit_and_store_website`, so each claim lasts as long as its audit.
+
+    Returns:
+        The number of audits that succeeded and the number that failed.
+    """
+    pool = await get_pool()
+    succeeded = 0
+    failed = 0
+
+    async def _worker() -> None:
+        nonlocal succeeded, failed
+        while website := await claim():
+            error = await audit_and_store_website(pool, website["id"], website["url"])
+            if error is None:
+                succeeded += 1
+            else:
+                failed += 1
+
+    await asyncio.gather(*(_worker() for _ in range(concurrency)))
+    return succeeded, failed

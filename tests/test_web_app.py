@@ -1011,7 +1011,7 @@ async def test_htmx_audit_website_success(
 ) -> None:
     """Clicking the button returns an 'auditing' row; the audit then stores the score."""
     with patch(
-        "agency_audit.loop.orchestrator.retry",
+        "agency_audit.loop.audits.retry",
         new_callable=AsyncMock,
         return_value=_fake_audit_result(77),
     ) as mock_retry:
@@ -1042,7 +1042,7 @@ async def test_htmx_audit_website_failure_marks_failed(
 ) -> None:
     """An audit that fails after retries marks the row 'failed' with the error."""
     with patch(
-        "agency_audit.loop.orchestrator.retry",
+        "agency_audit.loop.audits.retry",
         new_callable=AsyncMock,
         side_effect=RuntimeError("Server disconnected"),
     ):
@@ -1061,7 +1061,7 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
 ) -> None:
     """If storing the result itself blows up, the row is still marked 'failed'."""
     with patch(
-        "agency_audit.loop.orchestrator.audit_and_store_website",
+        "agency_audit.web.app.audit_and_store_website",
         new_callable=AsyncMock,
         side_effect=RuntimeError("db gone"),
     ):
@@ -1076,7 +1076,7 @@ async def test_htmx_audit_website_already_auditing_does_not_start_second_audit(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
-    with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
+    with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
         response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
     assert response.status_code == 200
     assert "Auditing" in response.text
@@ -1086,7 +1086,7 @@ async def test_htmx_audit_website_already_auditing_does_not_start_second_audit(
 async def test_htmx_audit_website_wrong_country_or_missing_is_404(
     client: httpx.AsyncClient, _seed_bg_website: int
 ) -> None:
-    with patch("agency_audit.loop.orchestrator.retry", new_callable=AsyncMock) as mock_retry:
+    with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
         assert (
             await client.post(f"/htmx/country/BE/websites/{_seed_bg_website}/audit")
         ).status_code == 404

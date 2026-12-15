@@ -543,7 +543,7 @@ class TestOrchestratorSkipPaths:
 
         try:
             with patch(
-                "agency_audit.loop.orchestrator.audit_website",
+                "agency_audit.loop.audits.audit_website",
                 new_callable=AsyncMock,
                 return_value=mock_audit_data,
             ) as mock_audit:

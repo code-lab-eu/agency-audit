@@ -26,6 +26,7 @@ import asyncpg
 from agency_audit.claims import REAUDIT_DUE, claim_reaudits
 from agency_audit.config import settings
 from agency_audit.db import get_pool
+from agency_audit.loop.audits import audit_claimed_websites
 
 logger = logging.getLogger(__name__)
 
@@ -124,9 +125,6 @@ async def reaudit_websites(
     Returns:
         The number of re-audits that succeeded and the number that failed.
     """
-    # The orchestrator imports this module for its re-audit phase.
-    from agency_audit.loop.orchestrator import audit_claimed_websites
-
     budget = limit
     # A failed re-audit stays due: the run does not claim a website twice.
     claimed_ids: set[int] = set()
