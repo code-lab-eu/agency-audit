@@ -2,7 +2,7 @@
 {% if task_id %}
 <a href="{{ phorge_task_url(task_id) }}" target="_blank">T{{ task_id }} ↗</a>
 {% elif matches %}
-<span class="text-warning">Several Phorge tasks match:</span>
+<span class="text-warning">Several tasks match:</span>
 {% for m in matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}
 {% elif error %}
 <span class="text-danger">{{ error }}</span>
@@ -12,7 +12,7 @@
         hx-target="#phorge-task"
         hx-swap="outerHTML"
         hx-disabled-elt="this">
-    Create Phorge ticket
+    Include in Real Estate Radar
     <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
 </button>
 {% endif %}

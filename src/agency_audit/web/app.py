@@ -557,7 +557,7 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
     return (
         f"Websites rebuilt: {rebuilt.places_rekeyed} places re-keyed, "
         f"{rebuilt.places_deleted} places on excluded domains deleted, "
-        f"{rebuilt.websites_moved} websites with a Phorge task moved, "
+        f"{rebuilt.websites_moved} websites of agencies in Real Estate Radar moved, "
         f"{rebuilt.websites_deleted} websites deleted, {rebuilt.websites_created} created."
     )
 
@@ -793,7 +793,7 @@ async def htmx_phorge_task(request: Request, website_id: int):
         linked = await link_phorge_task(conn, website_id, task.id, task.phid)
     if not linked:
         return render(
-            error=f"T{task.id} is in Phorge, but the website was rebuilt meanwhile:"
+            error=f"T{task.id} exists, but the website was rebuilt meanwhile:"
             " link the task from its new website."
         )
     return render(task_id=task.id)
