@@ -17,6 +17,7 @@ routing) remain intact.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import asyncpg
@@ -183,8 +184,8 @@ class TestReauditWithResults:
         assert queue[0]["id"] == website_id
         assert queue[0]["age_days"] == 45
 
-    async def test_schedule_reaudits_with_results(self, pool_conn: asyncpg.Connection) -> None:
-        from agency_audit.loop.reaudit import schedule_reaudits
+    async def test_run_reaudits_with_results(self, pool_conn: asyncpg.Connection) -> None:
+        from agency_audit.loop.reaudit import run_reaudits
 
         # Resolve seeded BG city IDs.
         sofia_id = await pool_conn.fetchval(
@@ -230,18 +231,25 @@ class TestReauditWithResults:
         assert w3 is not None
         await link_city(pool_conn, w3, madrid_id)
 
-        result = await schedule_reaudits(interval_days=30, country="BG")
-        assert result["queued"] == 2  # only BG, not ES
-        assert result["oldest_age_days"] == 50
+        # The audit of B fails: it keeps its previous score and stays audited.
+        async def _audit(audit: object, url: str, **kwargs: object) -> SimpleNamespace:
+            if "test-b" in url:
+                raise RuntimeError("down")
+            return SimpleNamespace(score=65, to_dict=lambda: {"score": 65})
 
-        # Verify BG websites were updated to 'pending' with reset attempts.
-        for wid in (w1, w2):
-            row = await pool_conn.fetchrow(
-                "SELECT audit_status, audit_attempts FROM websites WHERE id = $1", wid
+        with patch("agency_audit.loop.orchestrator.retry", _audit):
+            result = await run_reaudits(limit=10, country="BG", interval_days=30, concurrency=1)
+        assert result == {"succeeded": 1, "failed": 1}  # only BG, not ES
+
+        rows = {
+            row["id"]: tuple(row)[1:]
+            for row in await pool_conn.fetch(
+                "SELECT id, audit_status, score, audit_attempts, audit_last_error"
+                " FROM websites WHERE id = ANY($1)",
+                [w1, w2],
             )
-            assert row is not None
-            assert row["audit_status"] == "pending"
-            assert row["audit_attempts"] == 0
+        }
+        assert rows == {w1: ("audited", 65, 0, None), w2: ("audited", 70, 1, "down")}
 
         # ES website must NOT have been touched.
         row = await pool_conn.fetchrow(
@@ -260,6 +268,7 @@ class TestReauditWithResults:
         assert log_row is not None
         assert log_row["run_type"] == "reaudit"
         assert log_row["items_processed"] == 2
+        assert json.loads(log_row["summary"])["failed"] == 1
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -437,7 +446,7 @@ class TestTrackingLogFunctions:
     async def test_log_full_loop_run(self, pool_conn: asyncpg.Connection) -> None:
         from agency_audit.loop.tracking import log_full_loop_run
 
-        log_id = await log_full_loop_run("BG", 1, 25, 20, 18, 2, 3, 5, 30.5)
+        log_id = await log_full_loop_run("BG", 1, 25, 20, 18, 2, 3, 5, 1, 30.5)
         assert isinstance(log_id, int)
         assert log_id > 0
 
@@ -450,14 +459,14 @@ class TestTrackingLogFunctions:
         assert row["country"] == "BG"
         assert row["run_type"] == "full_loop"
         assert float(row["duration_seconds"]) == 30.5
-        assert row["items_processed"] == 21  # source refreshes + websites
-        assert row["items_succeeded"] == 19  # source refreshes + succeeded audits
-        assert row["items_failed"] == 2
+        assert row["items_processed"] == 27  # source refreshes + audits + re-audits
+        assert row["items_succeeded"] == 24  # source refreshes + succeeded (re-)audits
+        assert row["items_failed"] == 3
         summary = json.loads(row["summary"])
         assert summary["sources_refreshed"] == 1
         assert summary["places_found"] == 25
         assert summary["qc_findings"] == 3
-        assert summary["reaudit_queued"] == 5
+        assert (summary["reaudits_succeeded"], summary["reaudits_failed"]) == (5, 1)
 
     async def test_log_full_loop_run_counts_failed_sources(
         self, pool_conn: asyncpg.Connection
@@ -466,7 +475,7 @@ class TestTrackingLogFunctions:
         from agency_audit.loop.tracking import log_full_loop_run
 
         log_id = await log_full_loop_run(
-            "BG", 1, 25, 20, 18, 2, 3, 5, 30.5, ["discovery: osm failed"], sources_failed=1
+            "BG", 1, 25, 20, 18, 2, 3, 0, 0, 30.5, ["discovery: osm failed"], sources_failed=1
         )
 
         row = await pool_conn.fetchrow(
@@ -510,10 +519,6 @@ class TestReauditHelpers:
         assert '"key": "value"' in result
 
     def test_default_reaudit_constants(self) -> None:
-        from agency_audit.loop.reaudit import (
-            DEFAULT_REAUDIT_INTERVAL_DAYS,
-            MAX_REAUDIT_BATCH,
-        )
+        from agency_audit.loop.reaudit import MAX_REAUDIT_BATCH
 
-        assert DEFAULT_REAUDIT_INTERVAL_DAYS == 30
         assert MAX_REAUDIT_BATCH == 500

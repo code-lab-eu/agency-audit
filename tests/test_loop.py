@@ -1,6 +1,6 @@
 """Tests for the operational loop module.
 
-Tests cover: QC checks, re-audit scheduling, retry logic, progress tracking,
+Tests cover: QC checks, re-audits, retry logic, progress tracking,
 and orchestrator integration.
 
 Each database-backed test runs in a transaction that the ``pool_conn`` fixture
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
@@ -427,7 +428,25 @@ class TestQC:
 
 
 class TestReaudit:
-    """Tests for re-audit scheduling."""
+    """Tests for the re-audits (``agency_audit.loop.reaudit``)."""
+
+    @pytest.fixture
+    def audit(self) -> Iterator[AsyncMock]:
+        """Replace the audit: mark the website audited now."""
+
+        async def _audited(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
+            await pool.execute(
+                "UPDATE websites SET audit_status = 'audited', score = 90,"
+                " last_audited_at = now() WHERE id = $1",
+                website_id,
+            )
+            return None
+
+        with patch(
+            "agency_audit.loop.orchestrator.audit_and_store_website",
+            AsyncMock(side_effect=_audited),
+        ) as mock:
+            yield mock
 
     async def test_get_reaudit_queue_empty(
         self, pool_conn: asyncpg.Connection, seed_test_country: None
@@ -439,89 +458,134 @@ class TestReaudit:
         # Pristine per-test database — no audited websites exist.
         assert queue == []
 
-    async def test_schedule_reaudits_empty(
+    async def test_run_reaudits_empty(
+        self, pool_conn: asyncpg.Connection, seed_test_country: None, audit: AsyncMock
+    ):
+        """run_reaudits finds nothing to re-audit on a pristine database, and logs the run."""
+        from agency_audit.loop.reaudit import run_reaudits
+
+        result = await run_reaudits(limit=10, country=TEST_COUNTRY, concurrency=1)
+
+        assert result == {"succeeded": 0, "failed": 0}
+        audit.assert_not_awaited()
+        row = await pool_conn.fetchrow(
+            "SELECT country, items_processed FROM audit_log WHERE run_type = 'reaudit'"
+        )
+        assert tuple(row) == (TEST_COUNTRY, 0)
+
+    async def test_run_reaudits_reaudits_overdue_without_making_it_pending(
         self, pool_conn: asyncpg.Connection, seed_test_country: None
     ):
-        """schedule_reaudits should find nothing to queue on a pristine database."""
-        from agency_audit.loop.reaudit import schedule_reaudits
-
-        result = await schedule_reaudits(country=TEST_COUNTRY)
-
-        # Pristine database — no websites to re-audit.
-        assert result["queued"] == 0
-        assert result["oldest_age_days"] is None
-
-    async def test_schedule_reaudits_queues_overdue(
-        self, pool_conn: asyncpg.Connection, seed_test_country: None
-    ):
-        """schedule_reaudits should queue a website audited long ago."""
+        """run_reaudits claims a website audited long ago and audits it again."""
         from datetime import UTC, datetime, timedelta
 
-        from agency_audit.loop.reaudit import schedule_reaudits
+        from agency_audit.loop.reaudit import run_reaudits
 
-        # Seed a test-owned website audited 45 days ago
         old_date = datetime.now(UTC) - timedelta(days=45)
         ws = await _seed_website(
-            pool_conn,
-            "overdue",
-            audit_status="audited",
-            score=75,
-            last_audited_at=old_date,
+            pool_conn, "overdue", audit_status="audited", score=75, last_audited_at=old_date
         )
+        seen: list[tuple[str, int, datetime]] = []
 
-        result = await schedule_reaudits(interval_days=30, limit=10, country=TEST_COUNTRY)
+        async def _audit(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
+            row = await pool.fetchrow(
+                "SELECT audit_status, score, last_audited_at FROM websites WHERE id = $1",
+                website_id,
+            )
+            seen.append(tuple(row))
+            await pool.execute(
+                "UPDATE websites SET audit_status = 'audited', last_audited_at = now()"
+                " WHERE id = $1",
+                website_id,
+            )
+            return None
 
-        # Pristine database — exactly one test website.
-        assert result["queued"] == 1, f"Expected exactly 1 website queued, got: {result['queued']}"
+        with patch("agency_audit.loop.orchestrator.audit_and_store_website", _audit):
+            result = await run_reaudits(
+                limit=10, country=TEST_COUNTRY, interval_days=30, concurrency=1
+            )
 
-        # Verify the website was reset to pending with audit_attempts=0
+        assert result == {"succeeded": 1, "failed": 0}
+        # The claim keeps the previous result until the audit overwrites it.
+        assert seen == [("auditing", 75, old_date)]
         row = await pool_conn.fetchrow(
-            "SELECT audit_status, audit_attempts, last_audited_at FROM websites WHERE id = $1",
+            "SELECT audit_status, last_audited_at > $2 AS newer FROM websites WHERE id = $1",
             ws["id"],
+            old_date,
         )
-        assert row["audit_status"] == "pending"
-        assert row["audit_attempts"] == 0
-        assert row["last_audited_at"] is None
+        assert tuple(row) == ("audited", True)
+        log = await pool_conn.fetchrow(
+            "SELECT items_processed, items_succeeded, items_failed, summary"
+            " FROM audit_log WHERE run_type = 'reaudit'"
+        )
+        assert (log["items_processed"], log["items_succeeded"], log["items_failed"]) == (1, 1, 0)
+        assert json.loads(log["summary"])["interval_days"] == 30
 
-    async def test_reaudit_scheduling_resets_attempts_to_zero(
-        self, pool_conn: asyncpg.Connection, seed_test_country: None
+    async def test_interval_defaults_to_the_setting(
+        self,
+        pool_conn: asyncpg.Connection,
+        seed_test_country: None,
+        audit: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
     ):
-        """Re-audit scheduling should reset audit_attempts to 0, not increment."""
+        """Without an interval, a website is due after AGENCY_AUDIT_REAUDIT_DAYS."""
         from datetime import UTC, datetime, timedelta
 
-        from agency_audit.loop.reaudit import schedule_reaudits
+        from agency_audit.loop.reaudit import get_reaudit_queue, run_reaudits
 
-        # Website with some prior failed attempts, audited 45 days ago
-        old_date = datetime.now(UTC) - timedelta(days=45)
-        ws = await _seed_website(
+        monkeypatch.setattr(settings, "reaudit_days", 180)
+        await _seed_website(
             pool_conn,
-            "reset-attempts",
+            "recent",
             audit_status="audited",
-            score=75,
-            audit_attempts=2,
-            last_audited_at=old_date,
+            last_audited_at=datetime.now(UTC) - timedelta(days=45),
+        )
+        due = await _seed_website(
+            pool_conn,
+            "due",
+            audit_status="audited",
+            last_audited_at=datetime.now(UTC) - timedelta(days=200),
         )
 
-        result = await schedule_reaudits(interval_days=30, limit=10, country=TEST_COUNTRY)
+        assert [w["id"] for w in await get_reaudit_queue(country=TEST_COUNTRY)] == [due["id"]]
+        result = await run_reaudits(limit=10, country=TEST_COUNTRY, concurrency=1)
 
-        # Pristine database — exactly one test website.
-        assert result["queued"] == 1, f"Expected exactly 1 website queued, got: {result['queued']}"
+        assert result == {"succeeded": 1, "failed": 0}
+        assert [call.args[1] for call in audit.await_args_list] == [due["id"]]
 
-        row = await pool_conn.fetchrow(
-            "SELECT audit_status, audit_attempts FROM websites WHERE id = $1",
-            ws["id"],
-        )
-        assert row is not None
-        assert row["audit_status"] == "pending"
-        assert row["audit_attempts"] == 0, "re-audit scheduling should reset audit_attempts to 0"
-
-    async def test_schedule_reaudits_deduplicates_multi_city_website(
-        self, pool_conn: asyncpg.Connection, seed_test_country: None
+    async def test_run_reaudits_respects_the_limit(
+        self, pool_conn: asyncpg.Connection, seed_test_country: None, audit: AsyncMock
     ):
-        """A website linked to two cities in the same country should be queued once."""
+        """run_reaudits re-audits at most *limit* websites, the oldest audit first."""
         from datetime import UTC, datetime, timedelta
 
-        from agency_audit.loop.reaudit import schedule_reaudits
+        from agency_audit.loop.reaudit import run_reaudits
+
+        now = datetime.now(UTC)
+        ids = [
+            (
+                await _seed_website(
+                    pool_conn,
+                    f"site{days}",
+                    audit_status="audited",
+                    last_audited_at=now - timedelta(days=days),
+                )
+            )["id"]
+            for days in (200, 400, 300)
+        ]
+
+        result = await run_reaudits(limit=2, country=TEST_COUNTRY, interval_days=30, concurrency=1)
+
+        assert result == {"succeeded": 2, "failed": 0}
+        assert [call.args[1] for call in audit.await_args_list] == [ids[1], ids[2]]
+
+    async def test_run_reaudits_deduplicates_multi_city_website(
+        self, pool_conn: asyncpg.Connection, seed_test_country: None, audit: AsyncMock
+    ):
+        """A website linked to two cities in the same country is re-audited once."""
+        from datetime import UTC, datetime, timedelta
+
+        from agency_audit.loop.reaudit import run_reaudits
 
         # Insert second test city
         await insert_city(pool_conn, "test-city-2", 2000, country=TEST_COUNTRY, label="Test City 2")
@@ -530,38 +594,21 @@ class TestReaudit:
         wid = await pool_conn.fetchval(
             """INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
                VALUES ($1, $3, 'Multi-City Agency', 80, 'audited', $2)
-               ON CONFLICT (url_key) DO UPDATE
-               SET score = 80, audit_status = 'audited', last_audited_at = $2
                RETURNING id""",
             url,
             old_date,
             website_key(url, rules=NO_OVERRIDES),
         )
-        city1_id = await pool_conn.fetchval(
-            "SELECT id FROM cities WHERE country = $1 AND slug = 'test-city'",
-            TEST_COUNTRY,
-        )
-        city2_id = await pool_conn.fetchval(
-            "SELECT id FROM cities WHERE country = $1 AND slug = 'test-city-2'",
-            TEST_COUNTRY,
-        )
-        # Link to both cities
-        await link_city(pool_conn, wid, city1_id)
-        await link_city(pool_conn, wid, city2_id)
+        for slug in ("test-city", "test-city-2"):
+            city_id = await pool_conn.fetchval(
+                "SELECT id FROM cities WHERE country = $1 AND slug = $2", TEST_COUNTRY, slug
+            )
+            await link_city(pool_conn, wid, city_id)
 
-        result = await schedule_reaudits(interval_days=30, limit=10, country=TEST_COUNTRY)
+        result = await run_reaudits(limit=10, country=TEST_COUNTRY, interval_days=30, concurrency=1)
 
-        # The website is in two cities but should only be queued once
-        assert result["queued"] == 1, (
-            f"Expected 1 website queued (deduplicated), got: {result['queued']}"
-        )
-
-        # Verify the website was reset to pending
-        row = await pool_conn.fetchrow(
-            "SELECT audit_status, audit_attempts FROM websites WHERE id = $1", wid
-        )
-        assert row is not None
-        assert row["audit_status"] == "pending"
+        assert result == {"succeeded": 1, "failed": 0}
+        assert [call.args[1] for call in audit.await_args_list] == [wid]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -667,7 +714,7 @@ class TestOrchestrator:
                 "discovery": {"sources_refreshed": 2, "places_found": 12},
                 "audit": {"succeeded": 10, "failed": 2},
                 "qc": {"findings": 3},
-                "reaudit": {"queued": 0},
+                "reaudit": {"succeeded": 4, "failed": 1},
             },
             "errors": [],
         }
@@ -675,7 +722,7 @@ class TestOrchestrator:
         assert "discovery:2s/12p" in s
         assert "audit:10✓/2✗" in s
         assert "qc:3" in s
-        assert "reaudit:0q" in s
+        assert "reaudit:4✓/1✗" in s
 
     def test_format_totals(self):
         """_format_totals should produce aggregate summary."""
@@ -688,7 +735,8 @@ class TestOrchestrator:
             "audits_succeeded": 40,
             "audits_failed": 5,
             "qc_findings": 8,
-            "reaudit_queued": 12,
+            "reaudits_succeeded": 12,
+            "reaudits_failed": 1,
         }
         s = _format_totals(totals)
         assert "5 countries" in s
@@ -696,7 +744,7 @@ class TestOrchestrator:
         assert "45 places" in s
         assert "40✓/5✗ audits" in s
         assert "8 qc" in s
-        assert "12 reaudits" in s
+        assert "12✓/1✗ reaudits" in s
 
     async def test_audits_only_websites_it_claimed(self, fresh_db: asyncpg.Connection):
         """A website another worker holds locked is neither audited nor claimed."""

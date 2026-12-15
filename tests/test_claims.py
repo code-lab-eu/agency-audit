@@ -15,7 +15,7 @@ import asyncio
 import asyncpg
 import pytest
 
-from agency_audit.claims import claim_websites, release_stale_claims
+from agency_audit.claims import claim_reaudits, claim_websites, release_stale_claims
 from agency_audit.config import settings
 from agency_audit.urls import NO_OVERRIDES, website_key
 from tests.db_helpers import insert_city, link_city
@@ -160,6 +160,96 @@ class TestClaimWebsites:
         assert claimed == [in_vidin, in_village, in_hamlet]
 
 
+async def _seed_audited(
+    conn: asyncpg.Connection, name: str, days_ago: int, *, country: str = "BG"
+) -> int:
+    """Insert a website of *country* audited *days_ago* days ago, score 42; return its id."""
+    website_id = await _seed_website(conn, name, country=country, audit_status="audited")
+    await conn.execute(
+        "UPDATE websites SET score = 42, last_audited_at = now() - make_interval(days => $2)"
+        " WHERE id = $1",
+        website_id,
+        days_ago,
+    )
+    return website_id
+
+
+class TestClaimReaudits:
+    async def test_claim_keeps_the_previous_result(self, pool_conn: asyncpg.Connection) -> None:
+        website_id = await _seed_audited(pool_conn, "old", 400)
+
+        claimed = await claim_reaudits(5, days=180)
+
+        assert [row["id"] for row in claimed] == [website_id]
+        row = await pool_conn.fetchrow(
+            "SELECT audit_status, audit_claimed_at, score, last_audited_at < now() AS dated"
+            " FROM websites WHERE id = $1",
+            website_id,
+        )
+        assert row["audit_status"] == "auditing"
+        assert row["audit_claimed_at"] is not None
+        assert (row["score"], row["dated"]) == (42, True)
+
+    async def test_oldest_audit_first(self, pool_conn: asyncpg.Connection) -> None:
+        old = await _seed_audited(pool_conn, "old", 200)
+        oldest = await _seed_audited(pool_conn, "oldest", 400)
+
+        claimed = [(await claim_reaudits(1, days=180))[0]["id"] for _ in range(2)]
+
+        assert claimed == [oldest, old]
+
+    async def test_only_audits_older_than_the_setting(
+        self, pool_conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "reaudit_days", 30)
+        due = await _seed_audited(pool_conn, "due", 31)
+        await _seed_audited(pool_conn, "recent", 29)
+
+        assert [row["id"] for row in await claim_reaudits(5)] == [due]
+
+    async def test_ignores_rows_not_audited_flagged_or_failing(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        await _seed_website(pool_conn, "pending")
+        await _seed_website(pool_conn, "failed", audit_status="failed")
+        flagged = await _seed_audited(pool_conn, "flagged", 400)
+        failing = await _seed_audited(pool_conn, "failing", 400)
+        await pool_conn.execute("UPDATE websites SET needs_review = true WHERE id = $1", flagged)
+        await pool_conn.execute("UPDATE websites SET audit_attempts = 3 WHERE id = $1", failing)
+
+        assert await claim_reaudits(5, days=180) == []
+
+    async def test_filters_by_countries(self, pool_conn: asyncpg.Connection) -> None:
+        await insert_city(pool_conn, "belgrade", 1197714, country="RS")
+        bg_id = await _seed_audited(pool_conn, "bg", 400)
+        await _seed_audited(pool_conn, "rs", 400, country="RS")
+
+        assert [row["id"] for row in await claim_reaudits(5, ["bg"], 180)] == [bg_id]
+        assert await claim_reaudits(5, [], 180) == []
+
+    async def test_excluded_websites_are_not_claimed(self, pool_conn: asyncpg.Connection) -> None:
+        first = await _seed_audited(pool_conn, "first", 400)
+        second = await _seed_audited(pool_conn, "second", 300)
+
+        claimed = await claim_reaudits(5, days=180, exclude={first})
+
+        assert [row["id"] for row in claimed] == [second]
+
+    async def test_claim_skips_rows_locked_by_another_claim(
+        self, fresh_db: asyncpg.Connection
+    ) -> None:
+        locked_id = await _seed_audited(fresh_db, "locked", 400)
+        free_id = await _seed_audited(fresh_db, "free", 300)
+
+        async with fresh_db.transaction():
+            await fresh_db.execute("SELECT id FROM websites WHERE id = $1 FOR UPDATE", locked_id)
+            async with asyncio.timeout(CLAIM_TIMEOUT_SECONDS):
+                claimed = await claim_reaudits(5, days=180)
+
+        assert [row["id"] for row in claimed] == [free_id]
+        assert (await _website(fresh_db, locked_id))["audit_status"] == "audited"
+
+
 class TestReleaseStaleClaims:
     @pytest.fixture
     async def claims(self, pool_conn: asyncpg.Connection) -> dict[str, int]:
@@ -181,6 +271,23 @@ class TestReleaseStaleClaims:
         assert released == 1
         assert (await _website(pool_conn, claims["stale_website"]))["audit_status"] == "pending"
         assert (await _website(pool_conn, claims["fresh_website"]))["audit_status"] == "auditing"
+
+    async def test_stale_reaudit_claim_returns_to_audited(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        website_id = await _seed_audited(pool_conn, "old", 400)
+        await claim_reaudits(1, days=180)
+        await pool_conn.execute(
+            "UPDATE websites SET audit_claimed_at = now() - interval '3 hours' WHERE id = $1",
+            website_id,
+        )
+
+        assert await release_stale_claims(120) == 1
+
+        row = await pool_conn.fetchrow(
+            "SELECT audit_status, score FROM websites WHERE id = $1", website_id
+        )
+        assert tuple(row) == ("audited", 42)
 
     async def test_limit_defaults_to_setting(
         self,

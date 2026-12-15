@@ -140,7 +140,8 @@ async def log_full_loop_run(
     audits_succeeded: int,
     audits_failed: int,
     qc_findings: int,
-    reaudit_queued: int,
+    reaudits_succeeded: int,
+    reaudits_failed: int,
     duration_seconds: float,
     errors: list[str] | None = None,
     sources_failed: int = 0,
@@ -148,7 +149,8 @@ async def log_full_loop_run(
     """Log a full operational loop run.
 
     Each source counts as one item, as in :func:`log_discovery_run`: a refresh
-    that succeeded, or one of the *sources_failed*, which are in *errors* too.
+    that succeeded, or one of the *sources_failed*, which are in *errors* too;
+    so does each audit and re-audit.
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -160,9 +162,13 @@ async def log_full_loop_run(
                RETURNING id""",
             country,
             round(duration_seconds, 2),
-            sources_refreshed + sources_failed + websites_audited,
-            sources_refreshed + audits_succeeded,
-            audits_failed + len(errors) if errors else audits_failed,
+            sources_refreshed
+            + sources_failed
+            + websites_audited
+            + reaudits_succeeded
+            + reaudits_failed,
+            sources_refreshed + audits_succeeded + reaudits_succeeded,
+            audits_failed + reaudits_failed + len(errors or []),
             _make_json(
                 {
                     "sources_refreshed": sources_refreshed,
@@ -171,7 +177,8 @@ async def log_full_loop_run(
                     "audits_succeeded": audits_succeeded,
                     "audits_failed": audits_failed,
                     "qc_findings": qc_findings,
-                    "reaudit_queued": reaudit_queued,
+                    "reaudits_succeeded": reaudits_succeeded,
+                    "reaudits_failed": reaudits_failed,
                     "errors": errors or [],
                 }
             ),
@@ -182,8 +189,8 @@ async def log_full_loop_run(
 async def log_tick_run(result: TickResult) -> int:
     """Log a tick (``agency-audit tick``); return the audit_log ID.
 
-    The refresh of the tick, if any, counts as one item, and its country is
-    the country of the row.
+    Each audit and re-audit counts as one item; so does the refresh of the
+    tick, if any, and its country is the country of the row.
     """
     attempted = result.country is not None
     refreshed = result.refresh is not None
@@ -197,15 +204,17 @@ async def log_tick_run(result: TickResult) -> int:
            RETURNING id""",
         result.country,
         result.duration_seconds,
-        result.audited + result.failed + attempted,
-        result.audited + refreshed,
-        result.failed + (attempted and not refreshed),
+        result.audited + result.failed + result.reaudited + result.reaudits_failed + attempted,
+        result.audited + result.reaudited + refreshed,
+        result.failed + result.reaudits_failed + (attempted and not refreshed),
         _make_json(
             {
                 "line": result.summary(),
                 "released_websites": result.released_websites,
                 "audited": result.audited,
                 "failed": result.failed,
+                "reaudited": result.reaudited,
+                "reaudits_failed": result.reaudits_failed,
                 "source": result.source,
                 "release": result.release,
                 "places_found": refresh.found if refresh else None,

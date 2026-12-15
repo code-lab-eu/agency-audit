@@ -565,16 +565,16 @@ def run_cmd(
         ..., "--country", "-c", help="ISO country code (e.g., 'BG'). Required."
     ),
     concurrency: int = typer.Option(3, "--concurrency", help="Max concurrent audits"),
-    reaudit: int = typer.Option(
-        30, "--reaudit-days", help="Days until re-audit triggers (default: 30)"
+    reaudit: int | None = typer.Option(
+        None,
+        "--reaudit-days",
+        help="Days until re-audit triggers (default: AGENCY_AUDIT_REAUDIT_DAYS)",
     ),
-    reaudit_limit: int = typer.Option(
-        100, "--reaudit-limit", help="Max websites to queue for re-audit"
-    ),
+    reaudit_limit: int = typer.Option(100, "--reaudit-limit", help="Max websites to re-audit"),
     skip_discovery: bool = typer.Option(False, "--skip-discovery", help="Skip the discovery phase"),
     skip_audit: bool = typer.Option(False, "--skip-audit", help="Skip the audit phase"),
     skip_qc: bool = typer.Option(False, "--skip-qc", help="Skip QC checks"),
-    skip_reaudit: bool = typer.Option(False, "--skip-reaudit", help="Skip re-audit scheduling"),
+    skip_reaudit: bool = typer.Option(False, "--skip-reaudit", help="Skip the re-audits"),
 ):
     """Execute full operational loop for one country: discover → audit → QC → re-audit.
 
@@ -639,8 +639,8 @@ def run_cmd(
             elif phase_name == "reaudit":
                 table.add_row(
                     "Re-audit",
-                    f"{phase['queued']} websites queued "
-                    f"(oldest: {phase.get('oldest_age_days', 'N/A')}d)",
+                    f"{phase.get('succeeded', 0)} ✓ / {phase.get('failed', 0)} ✗ "
+                    f"({phase.get('duration_seconds', 0)}s)",
                 )
 
         table.add_row(
@@ -663,11 +663,13 @@ def run_cmd(
 @app.command("run-all")
 def run_all_cmd(
     concurrency: int = typer.Option(3, "--concurrency", help="Max concurrent audits per country"),
-    reaudit: int = typer.Option(
-        30, "--reaudit-days", help="Days until re-audit triggers (default: 30)"
+    reaudit: int | None = typer.Option(
+        None,
+        "--reaudit-days",
+        help="Days until re-audit triggers (default: AGENCY_AUDIT_REAUDIT_DAYS)",
     ),
     reaudit_limit: int = typer.Option(
-        100, "--reaudit-limit", help="Max websites to queue for re-audit per country"
+        100, "--reaudit-limit", help="Max websites to re-audit per country"
     ),
     countries: str | None = typer.Option(
         None, "--countries", help="Comma-separated ISO codes (default: all active)"
@@ -698,7 +700,8 @@ def run_all_cmd(
         table.add_row("Audits succeeded", str(totals["audits_succeeded"]))
         table.add_row("Audits failed", str(totals["audits_failed"]))
         table.add_row("QC findings", str(totals["qc_findings"]))
-        table.add_row("Re-audits queued", str(totals["reaudit_queued"]))
+        table.add_row("Re-audits succeeded", str(totals["reaudits_succeeded"]))
+        table.add_row("Re-audits failed", str(totals["reaudits_failed"]))
 
         errors = totals.get("errors", [])
         if errors:
@@ -811,16 +814,30 @@ def qc_cmd(
 @app.command("reaudit")
 def reaudit_cmd(
     action: str = typer.Option("queue", "--action", "-a", help="Action: queue, trigger"),
-    interval: int = typer.Option(
-        30, "--interval", "-i", help="Days until re-audit triggers (default: 30)"
+    interval: int | None = typer.Option(
+        None,
+        "--interval",
+        "-i",
+        help="Days until re-audit triggers (default: AGENCY_AUDIT_REAUDIT_DAYS)",
     ),
-    limit: int = typer.Option(100, "--limit", "-l", help="Max websites to queue (default: 100)"),
+    limit: int = typer.Option(
+        100, "--limit", "-l", help="Max websites to list or re-audit (default: 100)"
+    ),
     country: str | None = typer.Option(
         None, "--country", "-c", help="Country ISO code to filter by"
     ),
 ):
-    """Manage re-audit queue for websites audited >30 days ago."""
-    from agency_audit.loop.reaudit import get_reaudit_queue, schedule_reaudits
+    """List the websites due for a re-audit (queue) or re-audit them (trigger).
+
+    A website is due when its last audit is older than AGENCY_AUDIT_REAUDIT_DAYS;
+    the oldest audit goes first.
+    """
+    from agency_audit.loop.reaudit import get_reaudit_queue, run_reaudits
+
+    if interval is None:
+        interval = settings.reaudit_days
+    if action == "trigger":
+        settings.ensure_ready_for("audit")
 
     async def _run():
         if action == "queue":
@@ -851,19 +868,13 @@ def reaudit_cmd(
             console.print(table)
 
         elif action == "trigger":
-            result = await schedule_reaudits(
-                interval_days=interval,
+            result = await run_reaudits(
                 limit=limit,
                 country=country.upper() if country else None,
+                interval_days=interval,
             )
             console.print(
-                f"[green]Re-audit triggered: {result['queued']} websites queued"
-                + (
-                    f" (oldest: {result['oldest_age_days']}d)"
-                    if result.get("oldest_age_days")
-                    else ""
-                )
-                + "[/]"
+                f"[green]Re-audits: {result['succeeded']} succeeded, {result['failed']} failed[/]"
             )
 
     asyncio.run(_run())

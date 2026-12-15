@@ -588,7 +588,7 @@ async def _move_linked_websites(
     await conn.execute(
         """
         UPDATE websites w
-        SET url_key = m.url_key, url = m.url, audit_status = 'pending'
+        SET url_key = m.url_key, url = m.url, audit_status = 'pending', last_audited_at = NULL
         FROM unnest($1::int[], $2::text[], $3::text[]) AS m(id, url_key, url)
         WHERE w.id = m.id
         """,

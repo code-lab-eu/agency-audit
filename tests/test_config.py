@@ -139,6 +139,17 @@ class TestSettingsDefaults:
         assert s.socket_connect_timeout == 10
         assert s.audit_concurrency == 5
 
+    def test_tick_defaults(self, cd_tmp_path, monkeypatch):
+        for var in ("AGENCY_AUDIT_DAILY_AUDIT_LIMIT", "AGENCY_AUDIT_REAUDIT_DAYS"):
+            monkeypatch.delenv(var, raising=False)
+        s = Settings()
+        assert s.daily_audit_limit == 100
+        assert s.reaudit_days == 180
+
+    def test_reaudit_days_from_env(self, monkeypatch):
+        monkeypatch.setenv("AGENCY_AUDIT_REAUDIT_DAYS", "90")
+        assert Settings().reaudit_days == 90
+
     def test_serve_defaults(self):
         s = Settings()
         assert s.serve_host == "127.0.0.1"

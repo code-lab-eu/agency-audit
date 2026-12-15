@@ -6,7 +6,7 @@ Ties discovery and audit together for continuous processing:
      release it does not have (agency_audit.sources.refresh_country)
   2. Trigger audits on all pending websites
   3. Run QC checks (suspicious scores, duplicates)
-  4. Queue re-audits for websites audited >30 days ago
+  4. Re-audit websites audited more than AGENCY_AUDIT_REAUDIT_DAYS ago
   5. Track progress via audit_log
   6. Retry failed operations up to 3 times with backoff
 
@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import asyncpg
@@ -29,7 +30,7 @@ from agency_audit.audit.auditor import audit_website
 from agency_audit.claims import claim_websites
 from agency_audit.db import get_pool
 from agency_audit.loop.qc import run_qc_checks
-from agency_audit.loop.reaudit import schedule_reaudits
+from agency_audit.loop.reaudit import run_reaudits
 from agency_audit.loop.retry import retry
 from agency_audit.loop.tracking import log_discovery_run, log_full_loop_run
 from agency_audit.sources import refresh_country
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 async def run_country(
     country_iso: str,
     audit_concurrency: int = 3,
-    reaudit_interval_days: int = 30,
+    reaudit_interval_days: int | None = None,
     reaudit_limit: int = 100,
     skip_discovery: bool = False,
     skip_audit: bool = False,
@@ -54,17 +55,18 @@ async def run_country(
 ) -> dict[str, Any]:
     """Execute the full operational loop for one country:
 
-    discovery → audit → QC → re-audit scheduling → tracking.
+    discovery → audit → QC → re-audit → tracking.
 
     Args:
         country_iso: ISO 3166-1 alpha-2 country code (e.g., 'BG').
         audit_concurrency: Max concurrent audits.
-        reaudit_interval_days: Days after which to re-audit.
-        reaudit_limit: Max websites to queue for re-audit.
+        reaudit_interval_days: Days after which to re-audit; defaults to
+            ``AGENCY_AUDIT_REAUDIT_DAYS``.
+        reaudit_limit: Max websites to re-audit.
         skip_discovery: Skip the discovery phase.
         skip_audit: Skip the audit phase.
         skip_qc: Skip QC checks.
-        skip_reaudit: Skip re-audit scheduling.
+        skip_reaudit: Skip the re-audits.
 
     Returns:
         Summary dict with all phase results.
@@ -164,28 +166,32 @@ async def run_country(
             result["phases"]["qc"] = {"error": str(exc)}
             qc_result = {"total_findings": 0, "suspicious_scores": 0, "duplicate_domains": 0}
 
-    # ── Phase 4: Re-audit Scheduling ────────────────────────────────
+    # ── Phase 4: Re-audit ───────────────────────────────────────────
     if not skip_reaudit:
         logger.info("=== Phase 4: Re-audit for %s ===", country_iso)
         phase_start = time.monotonic()
 
         try:
-            reaudit_result = await schedule_reaudits(
-                interval_days=reaudit_interval_days,
+            reaudit_result = await run_reaudits(
                 limit=reaudit_limit,
                 country=country_iso,
+                interval_days=reaudit_interval_days,
+                concurrency=audit_concurrency,
             )
             result["phases"]["reaudit"] = {
-                "queued": reaudit_result["queued"],
-                "oldest_age_days": reaudit_result.get("oldest_age_days"),
+                "succeeded": reaudit_result["succeeded"],
+                "failed": reaudit_result["failed"],
                 "duration_seconds": round(time.monotonic() - phase_start, 2),
             }
-            logger.info("Re-audit complete: %d queued", reaudit_result["queued"])
+            logger.info(
+                "Re-audit complete: %d succeeded, %d failed",
+                reaudit_result["succeeded"],
+                reaudit_result["failed"],
+            )
         except Exception as exc:
             logger.error("Re-audit phase failed for %s: %s", country_iso, exc)
             errors.append(f"reaudit: {exc}")
             result["phases"]["reaudit"] = {"error": str(exc)}
-            reaudit_result = {"queued": 0, "oldest_age_days": None}
 
     # ── Log full loop run ───────────────────────────────────────────
     total_duration = time.monotonic() - started_at
@@ -200,7 +206,8 @@ async def run_country(
             audits_succeeded=result["phases"].get("audit", {}).get("audits_succeeded", 0),
             audits_failed=result["phases"].get("audit", {}).get("audits_failed", 0),
             qc_findings=result["phases"].get("qc", {}).get("findings", 0),
-            reaudit_queued=result["phases"].get("reaudit", {}).get("queued", 0),
+            reaudits_succeeded=result["phases"].get("reaudit", {}).get("succeeded", 0),
+            reaudits_failed=result["phases"].get("reaudit", {}).get("failed", 0),
             duration_seconds=total_duration,
             errors=errors,
             sources_failed=len(result["phases"].get("discovery", {}).get("errors", [])),
@@ -224,7 +231,7 @@ async def run_country(
 
 async def run_all_countries(
     audit_concurrency: int = 3,
-    reaudit_interval_days: int = 30,
+    reaudit_interval_days: int | None = None,
     reaudit_limit: int = 100,
     countries: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -232,8 +239,9 @@ async def run_all_countries(
 
     Args:
         audit_concurrency: Max concurrent audits per country.
-        reaudit_interval_days: Days until re-audit triggers.
-        reaudit_limit: Max websites to queue for re-audit per country.
+        reaudit_interval_days: Days until re-audit triggers; defaults to
+            ``AGENCY_AUDIT_REAUDIT_DAYS``.
+        reaudit_limit: Max websites to re-audit per country.
         countries: Specific country codes (None = all active).
 
     Returns:
@@ -258,7 +266,8 @@ async def run_all_countries(
         "audits_succeeded": 0,
         "audits_failed": 0,
         "qc_findings": 0,
-        "reaudit_queued": 0,
+        "reaudits_succeeded": 0,
+        "reaudits_failed": 0,
         "errors": [],
     }
 
@@ -286,7 +295,8 @@ async def run_all_countries(
             totals["audits_succeeded"] += audit.get("audits_succeeded", 0)
             totals["audits_failed"] += audit.get("audits_failed", 0)
             totals["qc_findings"] += qc.get("findings", 0)
-            totals["reaudit_queued"] += reaudit.get("queued", 0)
+            totals["reaudits_succeeded"] += reaudit.get("succeeded", 0)
+            totals["reaudits_failed"] += reaudit.get("failed", 0)
             totals["errors"].extend(result.get("errors", []))
 
         except Exception as exc:
@@ -309,9 +319,12 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
     """Audit one website (retrying up to 3 times) and store the outcome.
 
     On success the score and audit data are saved and the row is marked
-    ``audited``; on failure the row is marked ``failed`` with the error and its
-    ``audit_attempts`` counter is incremented. Shared by the country loop and
-    the dashboard's per-website audit button so both behave identically.
+    ``audited``; on failure the error is recorded and the ``audit_attempts``
+    counter is incremented, and the row is marked ``failed``, unless it has a
+    previous result (``last_audited_at`` set): a failed re-audit keeps the
+    previous score and stays ``audited``. Shared by the country loop, the daily
+    run, the re-audits and the dashboard's per-website audit button so all
+    behave identically.
 
     Returns:
         ``None`` on success, otherwise the error message.
@@ -346,7 +359,8 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
         async with pool.acquire() as c:
             await c.execute(
                 """UPDATE websites
-                   SET audit_status = 'failed',
+                   SET audit_status = CASE WHEN last_audited_at IS NULL
+                                           THEN 'failed' ELSE 'audited' END,
                        audit_last_error = $1,
                        audit_attempts = audit_attempts + 1
                    WHERE id = $2""",
@@ -354,6 +368,34 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
                 website_id,
             )
         return str(exc)
+
+
+async def audit_claimed_websites(
+    claim: Callable[[], Awaitable[asyncpg.Record | None]], concurrency: int
+) -> tuple[int, int]:
+    """Audit websites with *concurrency* workers until *claim* returns None.
+
+    Each worker claims one website at a time with *claim* and audits it with
+    :func:`audit_and_store_website`, so each claim lasts as long as its audit.
+
+    Returns:
+        The number of audits that succeeded and the number that failed.
+    """
+    pool = await get_pool()
+    succeeded = 0
+    failed = 0
+
+    async def _worker() -> None:
+        nonlocal succeeded, failed
+        while website := await claim():
+            error = await audit_and_store_website(pool, website["id"], website["url"])
+            if error is None:
+                succeeded += 1
+            else:
+                failed += 1
+
+    await asyncio.gather(*(_worker() for _ in range(concurrency)))
+    return succeeded, failed
 
 
 async def _audit_country_websites(
@@ -369,22 +411,13 @@ async def _audit_country_websites(
     Returns:
         Dict with 'audited', 'succeeded', 'failed' counts.
     """
-    pool = await get_pool()
     logger.info("Auditing pending websites for %s (concurrency=%d)", country_iso, concurrency)
 
-    succeeded = 0
-    failed = 0
+    async def _claim() -> asyncpg.Record | None:
+        claimed = await claim_websites(1, country=country_iso)
+        return claimed[0] if claimed else None
 
-    async def _worker() -> None:
-        nonlocal succeeded, failed
-        while claimed := await claim_websites(1, country=country_iso):
-            error = await audit_and_store_website(pool, claimed[0]["id"], claimed[0]["url"])
-            if error is None:
-                succeeded += 1
-            else:
-                failed += 1
-
-    await asyncio.gather(*(_worker() for _ in range(concurrency)))
+    succeeded, failed = await audit_claimed_websites(_claim, concurrency)
 
     if succeeded + failed == 0:
         logger.info("No pending websites to audit for %s", country_iso)
@@ -414,7 +447,7 @@ def _format_summary(result: dict[str, Any]) -> str:
 
     reaudit = result["phases"].get("reaudit", {})
     if reaudit:
-        parts.append(f"reaudit:{reaudit.get('queued', 0)}q")
+        parts.append(f"reaudit:{reaudit.get('succeeded', 0)}✓/{reaudit.get('failed', 0)}✗")
 
     errors = result.get("errors", [])
     if errors:
@@ -431,5 +464,5 @@ def _format_totals(totals: dict[str, Any]) -> str:
         f"{totals['places_found']} places | "
         f"{totals['audits_succeeded']}✓/{totals['audits_failed']}✗ audits | "
         f"{totals['qc_findings']} qc | "
-        f"{totals['reaudit_queued']} reaudits"
+        f"{totals['reaudits_succeeded']}✓/{totals['reaudits_failed']}✗ reaudits"
     )

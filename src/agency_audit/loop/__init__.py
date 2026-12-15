@@ -3,7 +3,7 @@
 Modules:
     orchestrator:  Country-by-country discovery scheduler, end-to-end loop execution
     qc:           Quality control checks (suspicious scores, duplicates, manual review)
-    reaudit:      Re-audit scheduling (websites older than 30 days)
+    reaudit:      Re-audits of websites audited more than AGENCY_AUDIT_REAUDIT_DAYS ago
     tick:         The daily bounded audit and discovery run
     tracking:     Progress tracking via audit_log
     retry:        Error recovery with exponential backoff (3 retries max)
@@ -16,7 +16,7 @@ from agency_audit.loop.qc import (
     get_websites_needing_review,
     run_qc_checks,
 )
-from agency_audit.loop.reaudit import get_reaudit_queue, schedule_reaudits
+from agency_audit.loop.reaudit import get_reaudit_queue, reaudit_websites, run_reaudits
 from agency_audit.loop.retry import RetryConfig, mark_failed, retry
 from agency_audit.loop.tick import TickResult, run_tick
 from agency_audit.loop.tracking import AuditLogEntry, get_progress, log_audit_run, log_discovery_run
@@ -31,7 +31,8 @@ __all__ = [
     "get_websites_needing_review",
     "run_qc_checks",
     "get_reaudit_queue",
-    "schedule_reaudits",
+    "reaudit_websites",
+    "run_reaudits",
     "AuditLogEntry",
     "log_discovery_run",
     "log_audit_run",

@@ -5,7 +5,7 @@ rolls back at teardown, seeded with the canonical countries (active: ES, BE,
 BG, RS; discovery ranks 1, 2, 3 and 32) and 20 BG cities. The audits run with
 one worker, as the pool of ``pool_conn`` has one connection; the test of the
 limit that the workers share runs three on a private database from
-``fresh_db``. The audit is replaced: it marks the website ``audited``.  The
+``fresh_db``. The audit is replaced: it marks the website ``audited`` now.  The
 Overture source reads a local release directory (``tests/overture_helpers.py``),
 and the STAC catalog names its latest release.
 """
@@ -37,7 +37,10 @@ SOFIA = (23.3219, 42.6977)
 async def _audited(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
     """Stand-in for ``audit_and_store_website``: mark the website audited."""
     async with pool.acquire() as conn:
-        await conn.execute("UPDATE websites SET audit_status = 'audited' WHERE id = $1", website_id)
+        await conn.execute(
+            "UPDATE websites SET audit_status = 'audited', last_audited_at = now() WHERE id = $1",
+            website_id,
+        )
     return None
 
 
@@ -52,7 +55,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def audit() -> Iterator[AsyncMock]:
     with patch(
-        "agency_audit.loop.tick.audit_and_store_website", AsyncMock(side_effect=_audited)
+        "agency_audit.loop.orchestrator.audit_and_store_website", AsyncMock(side_effect=_audited)
     ) as mock:
         yield mock
 
@@ -194,7 +197,7 @@ class TestAudit:
                 return "boom"
             return await _audited(pool, website_id, url)
 
-        with patch("agency_audit.loop.tick.audit_and_store_website", _audit):
+        with patch("agency_audit.loop.orchestrator.audit_and_store_website", _audit):
             result = await run_tick()
 
         assert (result.audited, result.failed) == (1, 1)
@@ -262,6 +265,171 @@ class TestAudit:
         assert await _audit_status(pool_conn, linked) == "audited"
 
 
+async def _add_audited(
+    conn: asyncpg.Connection,
+    name: str,
+    days_ago: int,
+    country: str = "BG",
+    score: int = 42,
+) -> int:
+    """Insert a website of *country* audited *days_ago* days ago with *score*; return its id."""
+    website_id = await _add_website(conn, name, country=country, audit_status="audited")
+    await conn.execute(
+        "UPDATE websites SET score = $2, audit_data = '{\"old\": true}'::jsonb,"
+        " last_audited_at = now() - make_interval(days => $3) WHERE id = $1",
+        website_id,
+        score,
+        days_ago,
+    )
+    return website_id
+
+
+class TestReaudit:
+    async def test_reaudits_use_only_the_budget_that_new_audits_left(
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
+    ) -> None:
+        new = [await _add_website(pool_conn, f"new{n}") for n in range(2)]
+        oldest = await _add_audited(pool_conn, "oldest", days_ago=400)
+        older = await _add_audited(pool_conn, "older", days_ago=300)
+        old = await _add_audited(pool_conn, "old", days_ago=200)
+
+        result = await run_tick(audit_limit=4)
+
+        assert (result.audited, result.failed) == (2, 0)
+        assert (result.reaudited, result.reaudits_failed) == (2, 0)
+        assert [call.args[1] for call in audit.await_args_list] == [*new, oldest, older]
+        assert await pool_conn.fetchval(
+            "SELECT last_audited_at < now() FROM websites WHERE id = $1", old
+        )
+
+    async def test_no_reaudit_when_new_audits_use_the_budget(
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
+    ) -> None:
+        for n in range(2):
+            await _add_website(pool_conn, f"new{n}")
+        stale = await _add_audited(pool_conn, "stale", days_ago=400)
+
+        result = await run_tick(audit_limit=2)
+
+        assert (result.audited, result.reaudited) == (2, 0)
+        assert stale not in [call.args[1] for call in audit.await_args_list]
+
+    async def test_only_websites_due_of_active_countries_are_reaudited(
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings, "reaudit_days", 180)
+        due = await _add_audited(pool_conn, "due", days_ago=181)
+        recent = await _add_audited(pool_conn, "recent", days_ago=179)
+        locked = await _add_audited(pool_conn, "locked", days_ago=400, country="DE")
+        review = await _add_audited(pool_conn, "review", days_ago=400)
+        await pool_conn.execute("UPDATE websites SET needs_review = true WHERE id = $1", review)
+        failing = await _add_audited(pool_conn, "failing", days_ago=400)
+        await pool_conn.execute("UPDATE websites SET audit_attempts = 3 WHERE id = $1", failing)
+
+        result = await run_tick()
+
+        assert result.reaudited == 1
+        assert [call.args[1] for call in audit.await_args_list] == [due]
+        for website_id in (recent, locked, review, failing):
+            assert await _audit_status(pool_conn, website_id) == "audited"
+
+    async def test_reaudits_never_make_rows_pending(self, pool_conn: asyncpg.Connection) -> None:
+        stale = await _add_audited(pool_conn, "stale", days_ago=400)
+        seen: list[tuple[str, int, bool]] = []
+
+        async def _audit(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
+            row = await pool.fetchrow(
+                "SELECT audit_status, score, last_audited_at IS NOT NULL AS dated"
+                " FROM websites WHERE id = $1",
+                website_id,
+            )
+            seen.append(tuple(row))
+            return await _audited(pool, website_id, url)
+
+        with patch("agency_audit.loop.orchestrator.audit_and_store_website", _audit):
+            result = await run_tick()
+
+        assert result.reaudited == 1
+        # Claimed, the website keeps its score and the date of its last audit.
+        assert seen == [("auditing", 42, True)]
+        assert await _audit_status(pool_conn, stale) == "audited"
+        assert not await pool_conn.fetchval(
+            "SELECT count(*) FROM websites WHERE audit_status = 'pending'"
+        )
+
+    async def test_failed_reaudit_keeps_the_previous_result(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        stale = await _add_audited(pool_conn, "stale", days_ago=400)
+        before = await pool_conn.fetchrow(
+            "SELECT score, audit_data, last_audited_at FROM websites WHERE id = $1", stale
+        )
+
+        with patch(
+            "agency_audit.loop.orchestrator.retry", AsyncMock(side_effect=RuntimeError("down"))
+        ):
+            result = await run_tick()
+
+        assert (result.reaudited, result.reaudits_failed) == (0, 1)
+        row = await pool_conn.fetchrow(
+            "SELECT audit_status, score, audit_data, last_audited_at, audit_last_error,"
+            " audit_attempts FROM websites WHERE id = $1",
+            stale,
+        )
+        assert row["audit_status"] == "audited"
+        assert (row["score"], row["audit_data"], row["last_audited_at"]) == tuple(before)
+        assert (row["audit_last_error"], row["audit_attempts"]) == ("down", 1)
+
+    async def test_failed_new_audit_is_still_failed(self, pool_conn: asyncpg.Connection) -> None:
+        new = await _add_website(pool_conn, "new")
+
+        with patch(
+            "agency_audit.loop.orchestrator.retry", AsyncMock(side_effect=RuntimeError("down"))
+        ):
+            result = await run_tick()
+
+        assert (result.audited, result.failed) == (0, 1)
+        assert await _audit_status(pool_conn, new) == "failed"
+
+    async def test_stale_reaudit_claim_returns_to_audited_and_is_reaudited(
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock
+    ) -> None:
+        stale = await _add_audited(pool_conn, "stale", days_ago=400)
+        await pool_conn.execute(
+            "UPDATE websites SET audit_status = 'auditing',"
+            " audit_claimed_at = now() - interval '10 hours' WHERE id = $1",
+            stale,
+        )
+
+        result = await run_tick()
+
+        assert result.released_websites == 1
+        assert result.reaudited == 1
+        assert await _audit_status(pool_conn, stale) == "audited"
+
+    async def test_the_refresh_in_the_same_run_is_unaffected(
+        self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
+    ) -> None:
+        await _refreshed(pool_conn, "ES", "BE")
+        stale = await _add_audited(pool_conn, "stale", days_ago=400)
+
+        result = await run_tick(audit_limit=4)
+
+        assert (result.country, result.refresh_error) == ("BG", None)
+        assert result.refresh is not None
+        assert result.refresh.found == 3
+        assert (result.audited, result.reaudited) == (3, 1)
+        assert await _audit_status(pool_conn, stale) == "audited"
+        assert result.summary().startswith(
+            "Tick: 3 audited, 0 failed, 1 re-audited, 0 re-audits failed, refreshed BG"
+        )
+        row = await pool_conn.fetchrow(
+            "SELECT items_processed, items_succeeded, items_failed FROM audit_log"
+            " WHERE run_type = 'tick'"
+        )
+        assert tuple(row) == (5, 5, 0)
+
+
 class TestRefresh:
     async def test_the_active_country_refreshed_the_longest_ago_is_refreshed(
         self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
@@ -319,7 +487,9 @@ class TestRefresh:
         assert (result.country, result.refresh, result.refresh_error) == (None, None, None)
         assert await _audit_status(pool_conn, site) == "audited"
         assert not await pool_conn.fetchval("SELECT count(*) FROM places WHERE source = 'overture'")
-        assert result.summary() == "Tick: 1 audited, 0 failed, no refresh due"
+        assert result.summary() == (
+            "Tick: 1 audited, 0 failed, 0 re-audited, 0 re-audits failed, no refresh due"
+        )
 
     async def test_locked_countries_are_never_refreshed(
         self, pool_conn: asyncpg.Connection, audit: AsyncMock, overture: AsyncMock
@@ -376,7 +546,8 @@ class TestRefresh:
         assert (result.country, result.refresh) == ("ES", None)
         assert result.refresh_error is not None
         assert result.summary().startswith(
-            f"Tick: 1 audited, 0 failed, refresh of ES from overture {RELEASE} failed: "
+            "Tick: 1 audited, 0 failed, 0 re-audited, 0 re-audits failed,"
+            f" refresh of ES from overture {RELEASE} failed: "
         )
         assert await _audit_status(pool_conn, site) == "audited"
         assert not await pool_conn.fetchval("SELECT count(*) FROM place_refreshes")
@@ -501,7 +672,8 @@ class TestLog:
         assert row["country"] == "BG"
         assert (row["items_processed"], row["items_succeeded"], row["items_failed"]) == (4, 4, 0)
         assert result.summary() == (
-            f"Tick: 3 audited, 0 failed, refreshed BG from overture {RELEASE}: 3 places,"
+            "Tick: 3 audited, 0 failed, 0 re-audited, 0 re-audits failed,"
+            f" refreshed BG from overture {RELEASE}: 3 places,"
             " 3 new, 0 deleted; websites 3 created, 0 deleted"
         )
         assert result.summary() in row["summary"]

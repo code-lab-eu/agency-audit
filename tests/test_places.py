@@ -391,6 +391,10 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     )
     # A website without a task already on the new key gives way.
     await _stored(db_conn, "tc-www", "https://www.tecnocasa.es/", "tecnocasa.es", sofia)
+    await db_conn.execute(
+        "UPDATE websites SET audit_status = 'audited', last_audited_at = now() WHERE id = $1",
+        linked,
+    )
 
     result = await rebuild_websites(db_conn)
 
@@ -398,6 +402,11 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     assert await _websites(db_conn) == [
         (linked, "https://www.tecnocasa.es/", "tecnocasa.es", "pending", 7)
     ]
+    # Queued for the audit of its new URL, it has no previous audit: a stale
+    # claim of that audit returns it to pending (agency_audit.claims).
+    assert (
+        await db_conn.fetchval("SELECT last_audited_at FROM websites WHERE id = $1", linked) is None
+    )
 
 
 async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_places(

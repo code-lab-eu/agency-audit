@@ -109,7 +109,7 @@ class TestHelpText:
     def test_reaudit_command_help(self):
         result = runner.invoke(app, ["reaudit", "--help"])
         assert result.exit_code == 0
-        assert "Manage re-audit queue" in result.output
+        assert "List the websites due for a re-audit" in result.output
 
     def test_progress_command_help(self):
         result = runner.invoke(app, ["progress", "--help"])
@@ -251,7 +251,7 @@ def test_run_command_with_result_phases():
                 "discovery": {"sources_refreshed": 1, "places_found": 10, "websites_created": 3},
                 "audit": {"audits_succeeded": 8, "audits_failed": 2, "websites_audited": 10},
                 "qc": {"findings": 2, "suspicious_scores": 1, "duplicate_domains": 1},
-                "reaudit": {"queued": 0, "oldest_age_days": None},
+                "reaudit": {"succeeded": 4, "failed": 1, "duration_seconds": 2.0},
             },
             "errors": [],
             "duration_seconds": 5.5,
@@ -270,7 +270,7 @@ def test_run_command_with_result_phases():
         assert "QC" in result.output
         assert "2 findings" in result.output
         assert "Re-audit" in result.output
-        assert "0 websites" in result.output
+        assert "4 ✓ / 1 ✗ (2.0s)" in result.output
         assert "5.5s" in result.output
 
 
@@ -335,7 +335,8 @@ def test_run_all_command_executes():
                 "audits_succeeded": 0,
                 "audits_failed": 0,
                 "qc_findings": 0,
-                "reaudit_queued": 0,
+                "reaudits_succeeded": 0,
+                "reaudits_failed": 0,
                 "errors": [],
             },
         }
@@ -361,7 +362,8 @@ def test_run_all_command_prints_country_error_with_brackets():
                 "audits_succeeded": 0,
                 "audits_failed": 0,
                 "qc_findings": 0,
-                "reaudit_queued": 0,
+                "reaudits_succeeded": 0,
+                "reaudits_failed": 0,
                 "errors": ["BG: [/x] boom"],
             },
         }
@@ -461,24 +463,27 @@ def test_qc_mark_review_missing_args():
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_reaudit_trigger_action():
-    """reaudit --action trigger invokes schedule_reaudits and prints result."""
-    with patch("agency_audit.loop.reaudit.schedule_reaudits") as mock_sched:
-        mock_sched.return_value = {"queued": 10, "oldest_age_days": 45}
+def test_reaudit_trigger_action(monkeypatch: pytest.MonkeyPatch):
+    """reaudit --action trigger re-audits with the setting's age and prints the result."""
+    monkeypatch.setattr(settings, "reaudit_days", 90)
+    with patch("agency_audit.loop.reaudit.run_reaudits") as mock_run:
+        mock_run.return_value = {"succeeded": 10, "failed": 2}
         result = runner.invoke(app, ["reaudit", "--action", "trigger"])
         assert result.exit_code == 0
-        assert "10 websites queued" in result.output
-        assert "oldest: 45d" in result.output
+        assert "Re-audits: 10 succeeded, 2 failed" in result.output
+        mock_run.assert_called_once_with(limit=100, country=None, interval_days=90)
 
 
 def test_reaudit_trigger_with_country():
     """reaudit --action trigger filters by country and prints result."""
-    with patch("agency_audit.loop.reaudit.schedule_reaudits") as mock_sched:
-        mock_sched.return_value = {"queued": 3, "oldest_age_days": 30}
-        result = runner.invoke(app, ["reaudit", "--action", "trigger", "--country", "BG"])
+    with patch("agency_audit.loop.reaudit.run_reaudits") as mock_run:
+        mock_run.return_value = {"succeeded": 3, "failed": 0}
+        result = runner.invoke(
+            app, ["reaudit", "--action", "trigger", "--country", "bg", "--interval", "30"]
+        )
         assert result.exit_code == 0
-        assert "3 websites queued" in result.output
-        assert "oldest: 30d" in result.output
+        assert "Re-audits: 3 succeeded, 0 failed" in result.output
+        mock_run.assert_called_once_with(limit=100, country="BG", interval_days=30)
 
 
 def test_reaudit_queue_action_empty():
@@ -748,7 +753,7 @@ async def test_tick_logs_its_summary(
 
     assert result.exit_code == 0, result.output
     messages = [json.loads(line)["message"] for line in result.output.splitlines()]
-    assert "Tick: 0 audited, 0 failed, no refresh due" in messages
+    assert "Tick: 0 audited, 0 failed, 0 re-audited, 0 re-audits failed, no refresh due" in messages
 
 
 def test_log_level_option_overrides_setting(monkeypatch: pytest.MonkeyPatch) -> None:

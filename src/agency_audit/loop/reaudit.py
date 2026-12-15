@@ -1,25 +1,35 @@
-"""Re-audit scheduling for websites audited more than 30 days ago.
+"""Re-audits of websites audited more than ``AGENCY_AUDIT_REAUDIT_DAYS`` ago.
 
-Websites need periodic re-audits to verify they're still scrapeable and
-their score remains accurate. This module identifies websites overdue for
-re-audit and queues them (sets audit_status back to 'pending').
+Scores go stale: websites change, and every change of the audit code makes the
+stored scores obsolete. A re-audit claims an ``audited`` website with
+:func:`agency_audit.claims.claim_reaudits`, the oldest audit first, and audits
+it again; it never sets the website back to ``pending``, so a re-audit does not
+compete with the new websites in their queue. The previous score and
+``last_audited_at`` stay until the new audit overwrites them; a failed re-audit
+keeps them and records its error, and a stale claim returns to ``audited``.
+
+``agency-audit tick`` re-audits with the part of its daily limit that the new
+audits left (:func:`reaudit_websites`); ``agency-audit run`` and ``agency-audit
+reaudit --action trigger`` re-audit up to their own limit and log the run
+(:func:`run_reaudits`).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime, timedelta
+import time
 from typing import Any
 
+import asyncpg
+
+from agency_audit.claims import REAUDIT_DUE, claim_reaudits
+from agency_audit.config import settings
 from agency_audit.db import get_pool
 
 logger = logging.getLogger(__name__)
 
-# Default re-audit interval: 30 days
-DEFAULT_REAUDIT_INTERVAL_DAYS = 30
-
-# Max websites to queue per re-audit run (prevent overwhelming the system)
+# Max websites to list per re-audit queue query (prevent overwhelming the system)
 MAX_REAUDIT_BATCH = 500
 
 
@@ -29,56 +39,42 @@ MAX_REAUDIT_BATCH = 500
 
 
 async def get_reaudit_queue(
-    interval_days: int = DEFAULT_REAUDIT_INTERVAL_DAYS,
+    interval_days: int | None = None,
     limit: int = MAX_REAUDIT_BATCH,
     country: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Get websites that are overdue for re-audit.
+    """Get the websites due for a re-audit, in the order they are re-audited.
 
-    Criteria:
-      - audit_status = 'audited'
-      - last_audited_at < now() - interval_days (or NULL if never audited)
-      - NOT marked as failed or needing review
+    The websites that :func:`agency_audit.claims.claim_reaudits` would claim.
 
     Args:
-        interval_days: Number of days since last audit to trigger re-audit.
+        interval_days: Number of days since last audit to trigger re-audit;
+            defaults to ``AGENCY_AUDIT_REAUDIT_DAYS``.
         limit: Maximum number of websites to return.
         country: Optional country ISO code to filter by.
 
     Returns:
         List of website dicts with id, url, score, last_audited_at, age_days, country.
     """
+    if interval_days is None:
+        interval_days = settings.reaudit_days
     pool = await get_pool()
-    cutoff = datetime.now(UTC) - timedelta(days=interval_days)
 
-    query = """SELECT w.id, w.url, w.label, w.score,
-                      w.last_audited_at,
-                      EXTRACT(DAY FROM now() - w.last_audited_at)::int AS age_days,
-                      (SELECT ci.country
-                       FROM website_cities wc
-                       JOIN cities ci ON ci.id = wc.city_id
-                       WHERE wc.website_id = w.id
-                       LIMIT 1) AS country
-               FROM websites w
-               WHERE w.audit_status = 'audited'
-                 AND w.needs_review = false
-                 AND (w.last_audited_at < $1 OR w.last_audited_at IS NULL)
-                 AND w.audit_attempts < 3"""
-    params: list[Any] = [cutoff]
-
-    if country:
-        query += (
-            " AND EXISTS (SELECT 1 FROM website_cities wc"
-            " JOIN cities ci ON ci.id = wc.city_id"
-            " WHERE wc.website_id = w.id AND ci.country = $2)"
-        )
-        params.append(country)
-
-    query += " ORDER BY w.last_audited_at ASC NULLS FIRST LIMIT $" + str(len(params) + 1)
-    params.append(limit)
+    query = f"""SELECT w.id, w.url, w.label, w.score,
+                       w.last_audited_at,
+                       EXTRACT(DAY FROM now() - w.last_audited_at)::int AS age_days,
+                       (SELECT ci.country
+                        FROM website_cities wc
+                        JOIN cities ci ON ci.id = wc.city_id
+                        WHERE wc.website_id = w.id
+                        LIMIT 1) AS country
+                FROM websites w
+                WHERE {REAUDIT_DUE.format(days="$1", countries="$2")}
+                ORDER BY w.last_audited_at, w.id
+                LIMIT $3"""
 
     async with pool.acquire() as conn:
-        rows = await conn.fetch(query, *params)
+        rows = await conn.fetch(query, interval_days, [country.upper()] if country else None, limit)
 
     websites = [
         {
@@ -99,96 +95,109 @@ async def get_reaudit_queue(
     return websites
 
 
-async def schedule_reaudits(
-    interval_days: int = DEFAULT_REAUDIT_INTERVAL_DAYS,
-    limit: int = MAX_REAUDIT_BATCH,
-    country: str | None = None,
-) -> dict[str, Any]:
-    """Queue overdue websites for re-audit and log the run.
+# ──────────────────────────────────────────────────────────────────────
+# Re-audits
+# ──────────────────────────────────────────────────────────────────────
 
-    Sets audit_status back to 'pending' for each overdue website.
+
+async def reaudit_websites(
+    limit: int,
+    countries: list[str] | None = None,
+    interval_days: int | None = None,
+    concurrency: int | None = None,
+) -> tuple[int, int]:
+    """Re-audit up to *limit* websites due for a re-audit, the oldest audit first.
+
+    Each website is re-audited at most once: a failed re-audit stays due for the
+    next run, until it has failed 3 times in a row.
 
     Args:
-        interval_days: Number of days since last audit to trigger re-audit.
-        limit: Maximum number of websites to queue.
-        country: Optional country ISO code to filter by.
+        limit: Maximum number of websites to re-audit.
+        countries: ISO codes; only the websites of these countries are
+            re-audited (see :func:`agency_audit.claims.claim_reaudits`); None
+            for every website.
+        interval_days: Age in days of the last audit; defaults to
+            ``AGENCY_AUDIT_REAUDIT_DAYS``.
+        concurrency: Number of workers; defaults to
+            ``AGENCY_AUDIT_AUDIT_CONCURRENCY``.
 
     Returns:
-        Summary dict with count of queued websites and oldest age.
+        The number of re-audits that succeeded and the number that failed.
     """
-    pool = await get_pool()
-    cutoff = datetime.now(UTC) - timedelta(days=interval_days)
+    # The orchestrator imports this module for its re-audit phase.
+    from agency_audit.loop.orchestrator import audit_claimed_websites
 
-    async with pool.acquire() as conn:
-        # Get the websites to re-audit — dynamic query pattern so the
-        # country EXISTS clause is appended only when scoping is requested,
-        # avoiding duplicated SQL branches.
-        query = """SELECT w.id, w.url, w.score,
-                          EXTRACT(DAY FROM now() - w.last_audited_at)::int AS age_days
-                   FROM websites w
-                   WHERE w.audit_status = 'audited'
-                     AND w.needs_review = false
-                     AND (w.last_audited_at < $1 OR w.last_audited_at IS NULL)
-                     AND w.audit_attempts < 3"""
-        params: list[Any] = [cutoff]
+    budget = limit
+    # A failed re-audit stays due: the run does not claim a website twice.
+    claimed_ids: set[int] = set()
 
-        if country:
-            query += (
-                " AND EXISTS (SELECT 1 FROM website_cities wc"
-                " JOIN cities ci ON ci.id = wc.city_id"
-                " WHERE wc.website_id = w.id AND ci.country = $2)"
-            )
-            params.append(country)
+    async def _claim() -> asyncpg.Record | None:
+        nonlocal budget
+        if budget <= 0:
+            return None
+        budget -= 1
+        claimed = await claim_reaudits(1, countries, interval_days, exclude=claimed_ids)
+        if not claimed:
+            return None
+        claimed_ids.add(claimed[0]["id"])
+        return claimed[0]
 
-        query += " ORDER BY w.last_audited_at ASC NULLS FIRST LIMIT $" + str(len(params) + 1)
-        params.append(limit)
-
-        rows = await conn.fetch(query, *params)
-
-        if not rows:
-            logger.info("No websites overdue for re-audit")
-            return {"queued": 0, "oldest_age_days": None}
-
-        website_ids = [row["id"] for row in rows]
-
-        # Reset status to pending for re-audit; reset attempt counter since
-        # these websites were previously audited successfully
-        await conn.execute(
-            """UPDATE websites
-               SET audit_status = 'pending',
-                   audit_attempts = 0,
-                   last_audited_at = NULL
-               WHERE id = ANY($1)""",
-            website_ids,
-        )
-
-        # Log the re-audit scheduling
-        oldest_age = max(row["age_days"] for row in rows if row["age_days"])
-        country_val = country or "all"
-
-        await conn.execute(
-            """INSERT INTO audit_log
-               (country, run_type, finished_at, duration_seconds,
-                items_processed, items_succeeded, summary)
-               VALUES ($1, 'reaudit', now(), 0, $2, $2, $3::jsonb)""",
-            country_val,
-            len(website_ids),
-            _make_json(
-                {
-                    "queued_websites": len(website_ids),
-                    "oldest_age_days": oldest_age,
-                    "interval_days": interval_days,
-                    "country": country_val,
-                }
-            ),
-        )
-
-    logger.info(
-        "Re-audit scheduled: %d websites queued (oldest: %d days)",
-        len(website_ids),
-        oldest_age,
+    succeeded, failed = await audit_claimed_websites(
+        _claim, concurrency if concurrency is not None else settings.audit_concurrency
     )
-    return {"queued": len(website_ids), "oldest_age_days": oldest_age}
+    return succeeded, failed
+
+
+async def run_reaudits(
+    limit: int,
+    country: str | None = None,
+    interval_days: int | None = None,
+    concurrency: int | None = None,
+) -> dict[str, int]:
+    """Re-audit up to *limit* websites due for a re-audit and log the run.
+
+    Args:
+        limit: Maximum number of websites to re-audit.
+        country: Optional country ISO code to filter by.
+        interval_days: Age in days of the last audit; defaults to
+            ``AGENCY_AUDIT_REAUDIT_DAYS``.
+        concurrency: Number of workers; defaults to
+            ``AGENCY_AUDIT_AUDIT_CONCURRENCY``.
+
+    Returns:
+        The number of re-audits that ``succeeded`` and that ``failed``.
+    """
+    if interval_days is None:
+        interval_days = settings.reaudit_days
+    started_at = time.monotonic()
+    succeeded, failed = await reaudit_websites(
+        limit, [country] if country else None, interval_days, concurrency
+    )
+
+    country_val = country.upper() if country else "all"
+    pool = await get_pool()
+    await pool.execute(
+        """INSERT INTO audit_log
+           (country, run_type, finished_at, duration_seconds,
+            items_processed, items_succeeded, items_failed, summary)
+           VALUES ($1, 'reaudit', now(), $2, $3, $4, $5, $6::jsonb)""",
+        country_val,
+        round(time.monotonic() - started_at, 2),
+        succeeded + failed,
+        succeeded,
+        failed,
+        _make_json(
+            {
+                "succeeded": succeeded,
+                "failed": failed,
+                "interval_days": interval_days,
+                "country": country_val,
+            }
+        ),
+    )
+
+    logger.info("Re-audits of %s: %d succeeded, %d failed", country_val, succeeded, failed)
+    return {"succeeded": succeeded, "failed": failed}
 
 
 def _make_json(obj: Any) -> str:
