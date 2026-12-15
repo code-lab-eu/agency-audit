@@ -28,9 +28,11 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
 
     On success the score and audit data are saved and the row is marked
     ``audited``; on failure the error is recorded and the ``audit_attempts``
-    counter is incremented, and the row is marked ``failed``, unless it has a
-    previous result (``last_audited_at`` set): a failed re-audit keeps the
-    previous score and stays ``audited``.
+    counter is incremented. A website without a previous result
+    (``last_audited_at`` NULL) is marked ``failed``. One with a previous result
+    keeps it and stays ``audited`` for its first two failures in a row; the
+    third marks it ``failed``, so a website that no longer answers leaves the
+    audited set, its last score and audit data still readable.
 
     Returns:
         ``None`` on success, otherwise the error message.
@@ -66,6 +68,7 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
             await c.execute(
                 """UPDATE websites
                    SET audit_status = CASE WHEN last_audited_at IS NULL
+                                             OR audit_attempts + 1 >= 3
                                            THEN 'failed' ELSE 'audited' END,
                        audit_last_error = $1,
                        audit_attempts = audit_attempts + 1

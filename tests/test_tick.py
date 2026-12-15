@@ -378,6 +378,29 @@ class TestReaudit:
         assert (row["score"], row["audit_data"], row["last_audited_at"]) == tuple(before)
         assert (row["audit_last_error"], row["audit_attempts"]) == ("down", 1)
 
+    async def test_third_failed_reaudit_in_a_row_marks_the_website_failed(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        stale = await _add_audited(pool_conn, "stale", days_ago=400)
+        await pool_conn.execute("UPDATE websites SET audit_attempts = 2 WHERE id = $1", stale)
+        before = await pool_conn.fetchrow(
+            "SELECT score, audit_data, last_audited_at FROM websites WHERE id = $1", stale
+        )
+
+        with patch("agency_audit.loop.audits.retry", AsyncMock(side_effect=RuntimeError("down"))):
+            result = await run_tick()
+
+        assert (result.reaudited, result.reaudits_failed) == (0, 1)
+        row = await pool_conn.fetchrow(
+            "SELECT audit_status, score, audit_data, last_audited_at, audit_last_error,"
+            " audit_attempts FROM websites WHERE id = $1",
+            stale,
+        )
+        # The website leaves the audited set; its last result stays readable.
+        assert row["audit_status"] == "failed"
+        assert (row["score"], row["audit_data"], row["last_audited_at"]) == tuple(before)
+        assert (row["audit_last_error"], row["audit_attempts"]) == ("down", 3)
+
     async def test_failed_new_audit_is_still_failed(self, pool_conn: asyncpg.Connection) -> None:
         new = await _add_website(pool_conn, "new")
 

@@ -334,8 +334,9 @@ amount of work:
    websites flagged for review are left out. A re-audit claims the website
    without setting it to `pending`: it keeps its score and the date of its last
    audit until the new audit overwrites them. A failed re-audit keeps them too
-   and records its error; after 3 failures in a row the website is no longer
-   re-audited until an audit succeeds.
+   and records its error; the third failure in a row marks the website
+   `failed`, so it leaves the scored websites, and it is no longer re-audited
+   until an audit from the dashboard succeeds.
 5. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 The cities of a country give the places their city and the refresh its bounding

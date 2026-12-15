@@ -6,7 +6,8 @@ stored scores obsolete. A re-audit claims an ``audited`` website with
 it again; it never sets the website back to ``pending``, so a re-audit does not
 compete with the new websites in their queue. The previous score and
 ``last_audited_at`` stay until the new audit overwrites them; a failed re-audit
-keeps them and records its error, and a stale claim returns to ``audited``.
+keeps them and records its error, and a stale claim returns to ``audited``. The
+third failed audit in a row marks the website ``failed``.
 
 ``agency-audit tick`` re-audits with the part of its daily limit that the new
 audits left (:func:`reaudit_websites`); ``agency-audit run`` and ``agency-audit
@@ -110,7 +111,7 @@ async def reaudit_websites(
     """Re-audit up to *limit* websites due for a re-audit, the oldest audit first.
 
     Each website is re-audited at most once: a failed re-audit stays due for the
-    next run, until it has failed 3 times in a row.
+    next run, until the third failure in a row marks it ``failed``.
 
     Args:
         limit: Maximum number of websites to re-audit.
