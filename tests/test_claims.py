@@ -289,6 +289,25 @@ class TestReleaseStaleClaims:
         )
         assert tuple(row) == ("audited", 42)
 
+    async def test_stale_claim_of_a_failed_website_returns_to_failed(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        # A website marked failed by its third failed audit in a row, claimed
+        # again (as the dashboard's audit button does) by a worker that died.
+        website_id = await _seed_audited(pool_conn, "dead", 400)
+        await pool_conn.execute(
+            "UPDATE websites SET audit_status = 'auditing', audit_attempts = 3,"
+            " audit_claimed_at = now() - interval '3 hours' WHERE id = $1",
+            website_id,
+        )
+
+        assert await release_stale_claims(120) == 1
+
+        row = await pool_conn.fetchrow(
+            "SELECT audit_status, score FROM websites WHERE id = $1", website_id
+        )
+        assert tuple(row) == ("failed", 42)
+
     async def test_limit_defaults_to_setting(
         self,
         pool_conn: asyncpg.Connection,

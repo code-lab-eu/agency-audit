@@ -12,8 +12,9 @@ A website has a previous result when its ``last_audited_at`` is set; only an
 audit sets it.
 
 A worker that is killed leaves its claims behind; ``release_stale_claims``
-returns claims older than ``AGENCY_AUDIT_CLAIM_TIMEOUT_MINUTES`` to ``audited``
-when the website has a previous result, else to ``pending``.
+returns claims older than ``AGENCY_AUDIT_CLAIM_TIMEOUT_MINUTES`` to ``pending``
+when the website has no previous result, to ``failed`` when its last 3 audits
+failed, else to ``audited``.
 """
 
 from __future__ import annotations
@@ -159,10 +160,12 @@ async def claim_reaudits(
 
 
 async def release_stale_claims(timeout_minutes: int | None = None) -> int:
-    """Return claims older than the timeout to ``audited`` or ``pending``.
+    """Return claims older than the timeout to ``pending``, ``failed`` or ``audited``.
 
-    A website with a previous result (``last_audited_at`` set), the claim of a
-    re-audit, returns to ``audited`` with that result; any other to ``pending``.
+    A website without a previous result (``last_audited_at`` NULL) returns to
+    ``pending``. One with a previous result returns to ``failed`` when its last 3
+    audits failed (``audit_attempts`` of 3 or more), as the failure rule of
+    ``loop.audits`` marks it, else to ``audited`` with that result.
 
     Args:
         timeout_minutes: Claim age limit; defaults to
@@ -178,7 +181,9 @@ async def release_stale_claims(timeout_minutes: int | None = None) -> int:
     status = await pool.execute(
         """
         UPDATE websites
-        SET audit_status = CASE WHEN last_audited_at IS NULL THEN 'pending' ELSE 'audited' END
+        SET audit_status = CASE WHEN last_audited_at IS NULL THEN 'pending'
+                                WHEN audit_attempts >= 3 THEN 'failed'
+                                ELSE 'audited' END
         WHERE audit_status = 'auditing'
           AND audit_claimed_at < now() - make_interval(mins => $1)
         """,

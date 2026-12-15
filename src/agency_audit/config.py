@@ -86,8 +86,8 @@ class Settings(BaseSettings):
 
     # -- Row claims -----------------------------------------------------------
     # Age after which a website being audited is taken to belong to a killed
-    # worker and returns to 'audited' when it has a previous audit, else to
-    # 'pending'.
+    # worker and returns to 'pending' when it has no previous audit, to 'failed'
+    # when its last 3 audits failed, else to 'audited'.
     claim_timeout_minutes: int = 120
 
     # -- Daily tick -----------------------------------------------------------

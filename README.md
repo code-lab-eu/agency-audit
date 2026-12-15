@@ -280,8 +280,8 @@ agency-audit run-all --countries "BG,RO,GR"
 `agency-audit tick` is the command to schedule once a day. It does a bounded
 amount of work:
 
-1. Return stale claims: a website with a previous audit to `audited`, any other
-   to `pending`.
+1. Return stale claims: a website without a previous audit to `pending`, one
+   whose last 3 audits failed to `failed`, any other to `audited`.
 2. Refresh the places of at most one country. The run reads the latest release
    of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
    `["overture", "osm"]`; a name without a source is skipped with a warning;
