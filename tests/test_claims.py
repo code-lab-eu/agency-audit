@@ -66,7 +66,40 @@ async def _city_id(conn: asyncpg.Connection, slug: str) -> int:
     return city_id
 
 
+async def _plan_rescans_subqueries(conn: asyncpg.Connection) -> None:
+    """Make the planner, for the rest of the test, scan a subquery again for each row.
+
+    Without hash joins and hash aggregates, merge joins, sorts, materialization
+    and index scans, ``UPDATE ... WHERE id IN (SELECT ... LIMIT 1 FOR UPDATE SKIP
+    LOCKED)`` becomes a nested loop that scans the locking subquery again for
+    each row of ``websites``, as the planner may choose by itself on other table
+    statistics.
+    """
+    for setting in (
+        "enable_hashjoin",
+        "enable_mergejoin",
+        "enable_hashagg",
+        "enable_material",
+        "enable_sort",
+        "enable_indexscan",
+        "enable_bitmapscan",
+    ):
+        await conn.execute(f"SET LOCAL {setting} = off")
+
+
 class TestClaimWebsites:
+    async def test_claim_takes_no_more_than_its_limit_on_any_plan(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        ids = [await _seed_website(pool_conn, f"limit-{n}") for n in range(3)]
+        await _plan_rescans_subqueries(pool_conn)
+
+        claimed = await claim_websites(1)
+
+        assert len(claimed) == 1
+        statuses = [(await _website(pool_conn, i))["audit_status"] for i in ids]
+        assert sorted(statuses) == ["auditing", "pending", "pending"]
+
     async def test_claim_marks_rows_auditing(self, pool_conn: asyncpg.Connection) -> None:
         website_id = await _seed_website(pool_conn, "one")
 
@@ -240,6 +273,18 @@ class TestClaimReaudits:
 
         assert await claim_reaudits(5, [], 180) == []
         assert [row["id"] for row in await claim_reaudits(5, ["bg"], 180)] == [website_id]
+
+    async def test_claim_takes_no_more_than_its_limit_on_any_plan(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        ids = [await _seed_audited(pool_conn, f"limit-{n}", 400) for n in range(3)]
+        await _plan_rescans_subqueries(pool_conn)
+
+        claimed = await claim_reaudits(1, days=180)
+
+        assert len(claimed) == 1
+        statuses = [(await _website(pool_conn, i))["audit_status"] for i in ids]
+        assert sorted(statuses) == ["audited", "audited", "auditing"]
 
     async def test_excluded_websites_are_not_claimed(self, pool_conn: asyncpg.Connection) -> None:
         first = await _seed_audited(pool_conn, "first", 400)

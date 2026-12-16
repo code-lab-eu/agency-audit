@@ -4,7 +4,10 @@ The orchestrator, the MCP server and the dashboard share the database, so a
 worker claims the rows it works on: one statement moves a website to
 ``auditing`` and records the claim time. The selection uses ``FOR UPDATE SKIP
 LOCKED``, so concurrent claims never return the same row and never wait for
-each other.
+each other. It runs once, as a ``MATERIALIZED`` common table expression that
+the UPDATE joins: as the subquery of ``WHERE id IN (...)``, a plan that scans
+it again for each row of ``websites`` skips the rows the UPDATE has already
+locked and claims more rows than its ``LIMIT``.
 
 A re-audit claims an ``audited`` website the same way (``claim_reaudits``); its
 previous score and ``last_audited_at`` stay until the new audit overwrites them.
@@ -50,9 +53,7 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     pool = await get_pool()
     claimed: list[asyncpg.Record] = await pool.fetch(
         """
-        UPDATE websites
-        SET audit_status = 'auditing', audit_claimed_at = now()
-        WHERE id IN (
+        WITH claim AS MATERIALIZED (
             SELECT w.id
             FROM websites w
             LEFT JOIN LATERAL (
@@ -73,7 +74,11 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
             LIMIT $1
             FOR UPDATE OF w SKIP LOCKED
         )
-        RETURNING id, url, label
+        UPDATE websites w
+        SET audit_status = 'auditing', audit_claimed_at = now()
+        FROM claim
+        WHERE w.id = claim.id
+        RETURNING w.id, w.url, w.label
         """,
         limit,
         country.upper() if country else None,
@@ -137,9 +142,7 @@ async def claim_reaudits(
     due = REAUDIT_DUE.format(days="$3", countries="$2")
     claimed: list[asyncpg.Record] = await pool.fetch(
         f"""
-        UPDATE websites
-        SET audit_status = 'auditing', audit_claimed_at = now()
-        WHERE id IN (
+        WITH claim AS MATERIALIZED (
             SELECT w.id
             FROM websites w
             WHERE {due}
@@ -148,7 +151,11 @@ async def claim_reaudits(
             LIMIT $1
             FOR UPDATE OF w SKIP LOCKED
         )
-        RETURNING id, url, label
+        UPDATE websites w
+        SET audit_status = 'auditing', audit_claimed_at = now()
+        FROM claim
+        WHERE w.id = claim.id
+        RETURNING w.id, w.url, w.label
         """,
         limit,
         [country.upper() for country in countries] if countries is not None else None,
