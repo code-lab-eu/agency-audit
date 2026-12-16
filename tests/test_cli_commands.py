@@ -140,6 +140,37 @@ def test_audit_output_db_requires_website_id():
         mock_asyncio.assert_not_called()
 
 
+async def test_audit_output_db_ends_a_run_of_failed_audits(fresh_db: asyncpg.Connection) -> None:
+    """audit -o db of a website that 3 failed audits marked failed resets its failures."""
+
+    class FakeAuditResult:
+        url = "https://failed-example.com/"
+        score = 70
+
+        @staticmethod
+        def to_dict() -> dict[str, int]:
+            return {"score": 70}
+
+    website_id = await fresh_db.fetchval(
+        "INSERT INTO websites (url, url_key, label, audit_status, score, last_audited_at,"
+        " audit_attempts, audit_last_error)"
+        " VALUES ('https://failed-example.com/', 'failed-example.com', 'Failed', 'failed', 40,"
+        " now(), 3, 'timeout') RETURNING id"
+    )
+
+    with patch("agency_audit.audit.auditor.audit_website", return_value=FakeAuditResult()):
+        result = await asyncio.to_thread(
+            runner.invoke, app, ["audit", "-w", str(website_id), "-o", "db"]
+        )
+
+    assert result.exit_code == 0, result.output
+    row = await fresh_db.fetchrow(
+        "SELECT audit_status, score, audit_attempts, audit_last_error FROM websites WHERE id = $1",
+        website_id,
+    )
+    assert tuple(row) == ("audited", 70, 0, None)
+
+
 # ──────────────────────────────────────────────────────────────────────
 # stats command
 async def test_stats_command_executes(

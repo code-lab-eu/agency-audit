@@ -4,7 +4,8 @@
 :func:`audit_claimed_websites` runs workers that claim websites one at a time
 and audit them. The country loop, the daily run, the re-audits and the
 dashboard's per-website audit button all audit through them, so all behave
-identically.
+identically. :func:`store_audit_result` stores a successful audit for them,
+for ``agency-audit audit --output db`` and for the MCP tool ``submit_audit``.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import asyncpg
 
@@ -21,6 +23,39 @@ from agency_audit.db import get_pool
 from agency_audit.loop.retry import retry
 
 logger = logging.getLogger(__name__)
+
+
+async def store_audit_result(
+    conn: asyncpg.Connection | asyncpg.Pool,
+    website_id: int,
+    audit_data: dict[str, Any],
+    score: int,
+) -> str:
+    """Store a successful audit of *website_id* and mark it ``audited``.
+
+    Every path that stores an audit result calls it: the audit of a claimed
+    website, ``agency-audit audit --output db`` and the MCP tool
+    ``submit_audit``. A success ends the run of failures, so it resets
+    ``audit_attempts`` and clears ``audit_last_error``, which the third failure
+    in a row, the re-audit claim and the dashboard's ⚠ read.
+
+    Returns:
+        The status of the UPDATE, ``UPDATE 0`` when no website has the ID.
+    """
+    status: str = await conn.execute(
+        """UPDATE websites
+           SET audit_data = $1::jsonb,
+               score = $2,
+               audit_status = 'audited',
+               last_audited_at = now(),
+               audit_attempts = 0,
+               audit_last_error = NULL
+           WHERE id = $3""",
+        json.dumps(audit_data),
+        score,
+        website_id,
+    )
+    return status
 
 
 async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
@@ -46,19 +81,7 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
         )
 
         async with pool.acquire() as c:
-            await c.execute(
-                """UPDATE websites
-                   SET audit_data = $1::jsonb,
-                       score = $2,
-                       audit_status = 'audited',
-                       last_audited_at = now(),
-                       audit_attempts = 0,
-                       audit_last_error = NULL
-                   WHERE id = $3""",
-                json.dumps(audit_result.to_dict()),
-                audit_result.score,
-                website_id,
-            )
+            await store_audit_result(c, website_id, audit_result.to_dict(), audit_result.score)
         logger.info("Audit succeeded: %s (score=%d)", url, audit_result.score)
         return None
 

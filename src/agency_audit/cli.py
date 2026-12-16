@@ -267,6 +267,7 @@ def audit(
 
     async def _run():
         from agency_audit.audit.auditor import audit_website
+        from agency_audit.loop.audits import store_audit_result
 
         target_url = url
         wid = website_id
@@ -364,19 +365,7 @@ def audit(
             pool = await get_pool()
             try:
                 async with pool.acquire() as conn:
-                    await conn.execute(
-                        """
-                        UPDATE websites
-                        SET audit_data = $1::jsonb,
-                            score = $2,
-                            audit_status = 'audited',
-                            last_audited_at = now()
-                        WHERE id = $3
-                        """,
-                        json.dumps(result.to_dict()),
-                        result.score,
-                        wid,
-                    )
+                    await store_audit_result(conn, wid, result.to_dict(), result.score)
                 console.print(f"[green]Audit complete. Score: {result.score} — stored in DB.[/]")
             finally:
                 await close_pool()
