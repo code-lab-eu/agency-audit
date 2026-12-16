@@ -28,12 +28,13 @@ below.
 
 ## How tasks are filed
 
-Work is tracked as Phorge tasks in the agency-audit project, with the repository
-field `code-lab-eu/agency-audit`. In the plan file, each task has a line such as
-`Priority: Normal` under its heading: set that priority on the Phorge task and
-leave the line out of the task description. When a task is split, make the parts
-subtasks of the parent. A description opens with its dependencies under a
-"**Blocked by**" heading, when it has any, then "Part of T<parent>."
+Work is tracked as Phorge tasks in the project "Real estate scraper" (slug
+`real_estate_scraper`), with the repository field `code-lab-eu/agency-audit`. In
+the plan file, each task has a line such as `Priority: Normal` under its
+heading: set that priority on the Phorge task and leave the line out of the task
+description. When a task is split, make the parts subtasks of the parent. A
+description opens with its dependencies under a "**Blocked by**" heading, when
+it has any, then "Part of T<parent>."
 
 ## Each task stands alone
 
@@ -43,6 +44,11 @@ repository, not the other sections of the plan. So each section carries:
 - the facts it rests on: measurements, file locations, current behaviour, each
   verified in the code or measured, with estimates marked as such;
 - the change, with concrete locations (`file.py:lines`, a migration, a route);
+  for each symbol, setting or term the task moves, renames or removes, every
+  reference found by `grep`;
+- for each status or column whose meaning the task changes, every writer found
+  by `grep` and the full transition rule, repeated failure included; a writer
+  the rule leaves out comes back as a review finding;
 - a testable **Done when** ("a test asserts …"). A task that no single focused
   test can prove is too big: split it.
 
@@ -66,6 +72,14 @@ When the developer approves the plan, create the tasks with the Phorge (conduit)
 tools: the parent first, then one task per section with its priority, as a
 subtask of the parent. Replace the task titles in "Part of" and "Blocked by"
 with the T numbers as they are created.
+
+- Remarkup renders each newline as a line break: join the wrapped lines of each
+  paragraph and list item before you send a description.
+- `pha_task_create` sets the repository
+  (`custom_fields={"custom.repository": "code-lab-eu/agency-audit"}`) but not
+  the priority or the project: set both with `pha_task_update`.
+- Link each blocker as a subtask of the task it blocks
+  (`pha_task_update_relationships`), as well as each task to its parent.
 
 ## Output format
 
@@ -111,5 +125,8 @@ Part of <parent title>.
       **Done when**.
 - [ ] Each section has a priority; dependencies are listed under **Blocked by**.
 - [ ] Every "already on master" prerequisite has been verified.
+- [ ] A task that leaves code, a setting or a command unused removes it.
+- [ ] A sub-agent that has not seen your reasoning has reviewed the plan against
+      the code and this skill, and you have fixed what it confirmed.
 - [ ] No task asks to keep, archive or migrate stored data beyond what "Data is
       disposable" allows.
