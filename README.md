@@ -173,7 +173,7 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
-| `AGENCY_AUDIT_REAUDIT_DAYS` | `180` | Age in days of the last audit of a website after which `tick`, `run` and `reaudit` audit it again |
+| `AGENCY_AUDIT_REAUDIT_DAYS` | `180` | Age in days of the last audit of a website after which `tick`, `run`, `run-all` and `reaudit` audit it again |
 
 The Docker Compose stack sets the database variables automatically.
 
@@ -280,8 +280,8 @@ agency-audit run-all --countries "BG,RO,GR"
 `agency-audit tick` is the command to schedule once a day. It does a bounded
 amount of work:
 
-1. Return stale claims: a website without a previous audit to `pending`, one
-   whose last 3 audits failed to `failed`, any other to `audited`.
+1. Return stale claims: a website whose last 3 audits failed to `failed`, any
+   other without a previous audit to `pending`, and the rest to `audited`.
 2. Refresh the places of at most one country. The run reads the latest release
    of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
    `["overture", "osm"]`; a name without a source is skipped with a warning;
@@ -336,7 +336,8 @@ amount of work:
    audit until the new audit overwrites them. A failed re-audit keeps them too
    and records its error; the third failure in a row marks the website `failed`,
    so it leaves the scored websites, and it is no longer re-audited until an
-   audit from the dashboard succeeds.
+   audit succeeds: from the dashboard, `agency-audit audit --output db` or the
+   MCP tool `submit_audit`.
 5. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 The cities of a country give the places their city and the refresh its bounding
@@ -403,7 +404,8 @@ agency-audit qc --action list-review
 # The websites due for a re-audit, oldest audit first
 agency-audit reaudit --action queue --country BG
 # Re-audit them now, as the daily run does (--interval overrides
-# AGENCY_AUDIT_REAUDIT_DAYS; `run --reaudit-days` too)
+# AGENCY_AUDIT_REAUDIT_DAYS; `run --reaudit-days` and `run-all --reaudit-days`
+# too)
 agency-audit reaudit --action trigger --limit 50
 ```
 

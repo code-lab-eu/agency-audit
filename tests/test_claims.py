@@ -34,8 +34,10 @@ async def _seed_website(
     """Insert a website linked to the largest city of *country*; return its id."""
     url = f"https://{name}-example.com/"
     website_id: int = await conn.fetchval(
-        "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at) "
-        "VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5)) RETURNING id",
+        "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at,"
+        " last_audited_at)"
+        " VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5),"
+        " CASE WHEN $4 = 'audited' THEN now() END) RETURNING id",
         url,
         website_key(url, rules=NO_OVERRIDES),
         name,
@@ -207,15 +209,11 @@ class TestClaimReaudits:
 
         assert [row["id"] for row in await claim_reaudits(5)] == [due]
 
-    async def test_ignores_rows_not_audited_flagged_or_failing(
-        self, pool_conn: asyncpg.Connection
-    ) -> None:
+    async def test_ignores_rows_not_audited_or_flagged(self, pool_conn: asyncpg.Connection) -> None:
         await _seed_website(pool_conn, "pending")
         await _seed_website(pool_conn, "failed", audit_status="failed")
         flagged = await _seed_audited(pool_conn, "flagged", 400)
-        failing = await _seed_audited(pool_conn, "failing", 400)
         await pool_conn.execute("UPDATE websites SET needs_review = true WHERE id = $1", flagged)
-        await pool_conn.execute("UPDATE websites SET audit_attempts = 3 WHERE id = $1", failing)
 
         assert await claim_reaudits(5, days=180) == []
 
@@ -226,6 +224,22 @@ class TestClaimReaudits:
 
         assert [row["id"] for row in await claim_reaudits(5, ["bg"], 180)] == [bg_id]
         assert await claim_reaudits(5, [], 180) == []
+
+    async def test_a_website_without_a_place_belongs_to_every_country(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        """A website with a Phorge task that no source finds any more is re-audited too."""
+        url = "https://placeless-example.com/"
+        website_id = await pool_conn.fetchval(
+            "INSERT INTO websites (url, url_key, label, audit_status, last_audited_at,"
+            " phorge_task_id) VALUES ($1, $2, 'Placeless', 'audited',"
+            " now() - make_interval(days => 400), 9) RETURNING id",
+            url,
+            website_key(url, rules=NO_OVERRIDES),
+        )
+
+        assert await claim_reaudits(5, [], 180) == []
+        assert [row["id"] for row in await claim_reaudits(5, ["bg"], 180)] == [website_id]
 
     async def test_excluded_websites_are_not_claimed(self, pool_conn: asyncpg.Connection) -> None:
         first = await _seed_audited(pool_conn, "first", 400)
@@ -307,6 +321,22 @@ class TestReleaseStaleClaims:
             "SELECT audit_status, score FROM websites WHERE id = $1", website_id
         )
         assert tuple(row) == ("failed", 42)
+
+    async def test_stale_claim_of_a_website_never_audited_that_failed_3_times_returns_to_failed(
+        self, pool_conn: asyncpg.Connection
+    ) -> None:
+        # claim_websites no longer takes a website with 3 failed audits, so
+        # 'pending' would leave it waiting for an audit that never comes.
+        website_id = await _seed_website(pool_conn, "never", audit_status="auditing")
+        await pool_conn.execute(
+            "UPDATE websites SET audit_attempts = 3,"
+            " audit_claimed_at = now() - interval '3 hours' WHERE id = $1",
+            website_id,
+        )
+
+        assert await release_stale_claims(120) == 1
+
+        assert (await _website(pool_conn, website_id))["audit_status"] == "failed"
 
     async def test_limit_defaults_to_setting(
         self,

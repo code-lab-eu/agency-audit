@@ -173,7 +173,9 @@ async def run_reaudits(
         limit, [country] if country else None, interval_days, concurrency
     )
 
-    country_val = country.upper() if country else "all"
+    # audit_log.country references countries: NULL for a run of every country,
+    # as the tick logs a run that refreshed none.
+    country_val = country.upper() if country else None
     pool = await get_pool()
     await pool.execute(
         """INSERT INTO audit_log
@@ -195,7 +197,12 @@ async def run_reaudits(
         ),
     )
 
-    logger.info("Re-audits of %s: %d succeeded, %d failed", country_val, succeeded, failed)
+    logger.info(
+        "Re-audits of %s: %d succeeded, %d failed",
+        country_val or "all countries",
+        succeeded,
+        failed,
+    )
     return {"succeeded": succeeded, "failed": failed}
 
 

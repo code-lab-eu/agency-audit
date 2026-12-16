@@ -75,9 +75,9 @@ async def _test_website(pool_conn: asyncpg.Connection) -> int:
     """Insert a test website and return its id."""
     row = await pool_conn.fetchrow(
         """\
-        INSERT INTO websites (url, url_key, label, score, audit_data, audit_status)
+        INSERT INTO websites (url, url_key, label, score, audit_data, audit_status, last_audited_at)
         VALUES ('https://test-website.example.com', 'test-website.example.com', 'Test Agency', 75,
-                '{"score":75,"modules":{}}', 'audited')
+                '{"score":75,"modules":{}}', 'audited', now())
         RETURNING id\
         """
     )
@@ -99,8 +99,8 @@ async def _test_website_with_listing_fields(
     }
     row = await pool_conn.fetchrow(
         """\
-        INSERT INTO websites (url, url_key, label, score, audit_data, audit_status)
-        VALUES ($1, $2, $3, $4, $5, 'audited')
+        INSERT INTO websites (url, url_key, label, score, audit_data, audit_status, last_audited_at)
+        VALUES ($1, $2, $3, $4, $5, 'audited', now())
         RETURNING id\
         """,
         "https://price-location-test.example.com",
@@ -131,9 +131,9 @@ async def _seed_bg_website(pool_conn: asyncpg.Connection) -> int:
     assert city_id is not None, "Sofia must exist in the seeded database"
     row = await pool_conn.fetchrow(
         """\
-        INSERT INTO websites (url, url_key, label, score, audit_status)
+        INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
         VALUES ('https://test-bg.example.com', 'test-bg.example.com',
-            'Example BG Agency', 42, 'audited')
+            'Example BG Agency', 42, 'audited', now())
         RETURNING id\
         """
     )
@@ -360,8 +360,9 @@ async def test_countries_show_city_coverage_and_websites_audited(
     for n, status in enumerate(["audited", "pending", "audited", "failed"]):
         websites.append(
             await pool_conn.fetchval(
-                "INSERT INTO websites (url, url_key, label, score, audit_status) "
-                "VALUES ($1, $2, 'Agency', $3, $4) RETURNING id",
+                "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at) "
+                "VALUES ($1, $2, 'Agency', $3, $4, CASE WHEN $4 = 'audited' THEN now() END)"
+                " RETURNING id",
                 f"https://be-{n}.example.com",
                 f"be-{n}.example.com",
                 40 + n,
@@ -528,9 +529,9 @@ async def _seed_plovdiv_website(pool_conn: asyncpg.Connection) -> int:
     """Insert a test website linked to Plovdiv and return its id."""
     website_id: int = await pool_conn.fetchval(
         """\
-        INSERT INTO websites (url, url_key, label, score, audit_status)
+        INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
         VALUES ('https://test-plovdiv.example.com', 'test-plovdiv.example.com',
-            'Example Plovdiv Agency', 30, 'audited')
+            'Example Plovdiv Agency', 30, 'audited', now())
         RETURNING id\
         """
     )
@@ -855,9 +856,9 @@ async def _seed_120_sofia_websites(pool_conn: asyncpg.Connection) -> None:
     await pool_conn.execute(
         """\
         WITH new AS (
-            INSERT INTO websites (url, url_key, label, score, audit_status)
+            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
             SELECT 'https://agency-' || n || '.example.com', 'agency-' || n || '.example.com',
-                   'Agency ' || lpad(n::text, 3, '0'), 50, 'audited'
+                   'Agency ' || lpad(n::text, 3, '0'), 50, 'audited', now()
             FROM generate_series(1, 120) AS n
             RETURNING id, url, url_key, label
         )
@@ -1040,7 +1041,11 @@ async def test_htmx_audit_website_success(
 async def test_htmx_audit_website_failure_marks_failed(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
-    """An audit that fails after retries marks the row 'failed' with the error."""
+    """A failed audit of a website never audited marks the row 'failed' with the error."""
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
+    )
     with patch(
         "agency_audit.loop.audits.retry",
         new_callable=AsyncMock,
@@ -1053,7 +1058,6 @@ async def test_htmx_audit_website_failure_marks_failed(
     assert row["audit_status"] == "failed"
     assert row["audit_last_error"] == "Server disconnected"
     assert row["audit_attempts"] == 1
-    assert row["score"] == 42  # previous score is kept
 
 
 async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
@@ -1080,6 +1084,12 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
     assert "Last Audit Error" in detail_html
     assert "Server &lt;disconnected&gt;" in detail_html
 
+    # While the next audit runs, the row shows the spinner, not the old error.
+    await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
+    row_html = (await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")).text
+    assert "Last audit failed" not in row_html
+    await _set_audit_status(pool_conn, _seed_bg_website, "audited")
+
     # A successful audit clears the error, and the mark with it.
     with patch(
         "agency_audit.loop.audits.retry",
@@ -1097,17 +1107,43 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
 async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
-    """If storing the result itself blows up, the row is still marked 'failed'."""
+    """If storing the result itself blows up, the claim ends by the failure rule.
+
+    A website with a previous result stays 'audited' with its score; one never
+    audited, or one with 3 failed audits in a row, becomes 'failed'. All record
+    the error.
+    """
     with patch(
         "agency_audit.web.app.audit_and_store_website",
         new_callable=AsyncMock,
         side_effect=RuntimeError("db gone"),
     ):
         await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        row = await _fetch_website(pool_conn, _seed_bg_website)
+        assert (row["audit_status"], row["score"], row["audit_last_error"]) == (
+            "audited",
+            42,
+            "db gone",
+        )
+
+        await pool_conn.execute(
+            "UPDATE websites SET audit_status = 'failed', audit_attempts = 3,"
+            " audit_last_error = NULL WHERE id = $1",
+            _seed_bg_website,
+        )
+        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        row = await _fetch_website(pool_conn, _seed_bg_website)
+        assert (row["audit_status"], row["audit_last_error"]) == ("failed", "db gone")
+
+        await pool_conn.execute(
+            "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL,"
+            " audit_attempts = 0, audit_last_error = NULL WHERE id = $1",
+            _seed_bg_website,
+        )
+        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
-    assert row["audit_status"] == "failed"
-    assert row["audit_last_error"] == "db gone"
+    assert (row["audit_status"], row["audit_last_error"]) == ("failed", "db gone")
 
 
 async def test_htmx_audit_website_already_auditing_does_not_start_second_audit(
@@ -1223,13 +1259,17 @@ async def test_overview_stats(_app_pool: asyncpg.Pool) -> None:
     async with _app_pool.acquire() as conn:
         await conn.execute(
             """\
-            INSERT INTO websites (url, url_key, label, score, audit_status) VALUES
-                ('https://test-high.example.com', 'test-high.example.com', 'High', 80, 'audited'),
-                ('https://test-mid.example.com', 'test-mid.example.com', 'Mid', 30, 'audited'),
-                ('https://test-low.example.com', 'test-low.example.com', 'Low', 10, 'audited'),
-                ('https://test-neg.example.com', 'test-neg.example.com', 'Neg', -5, 'audited'),
+            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at) VALUES
+                ('https://test-high.example.com', 'test-high.example.com', 'High', 80, 'audited',
+                    now()),
+                ('https://test-mid.example.com', 'test-mid.example.com', 'Mid', 30, 'audited',
+                    now()),
+                ('https://test-low.example.com', 'test-low.example.com', 'Low', 10, 'audited',
+                    now()),
+                ('https://test-neg.example.com', 'test-neg.example.com', 'Neg', -5, 'audited',
+                    now()),
                 ('https://test-pending.example.com', 'test-pending.example.com',
-                    'Pend', 0, 'pending')\
+                    'Pend', 0, 'pending', NULL)\
             """
         )
 
@@ -1295,9 +1335,9 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 
         row = await conn.fetchrow(
             """\
-            INSERT INTO websites (url, url_key, label, score, audit_status)
+            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
             VALUES ('https://test-list.example.com', 'test-list.example.com',
-                'List Agency', 60, 'audited')
+                'List Agency', 60, 'audited', now())
             RETURNING id\
             """
         )
@@ -1335,15 +1375,15 @@ async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool)
         )
         a_id = await conn.fetchval(
             """\
-            INSERT INTO websites (url, url_key, label, score, audit_status)
-            VALUES ('https://a.example.com', 'a.example.com', 'A', 80, 'audited')
+            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
+            VALUES ('https://a.example.com', 'a.example.com', 'A', 80, 'audited', now())
             RETURNING id\
             """
         )
         b_id = await conn.fetchval(
             """\
-            INSERT INTO websites (url, url_key, label, score, audit_status)
-            VALUES ('https://b.example.com', 'b.example.com', 'B', 20, 'audited')
+            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
+            VALUES ('https://b.example.com', 'b.example.com', 'B', 20, 'audited', now())
             RETURNING id\
             """
         )
@@ -1413,9 +1453,10 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
 
         row = await conn.fetchrow(
             """\
-            INSERT INTO websites (url, url_key, label, score, audit_data, audit_status)
+            INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,
+                                  last_audited_at)
             VALUES ('https://test-detail.example.com', 'test-detail.example.com', 'Test Detail', 80,
-                    '{"score":80,"modules":{"robots":true}}', 'audited')
+                    '{"score":80,"modules":{"robots":true}}', 'audited', now())
             RETURNING id\
             """
         )
@@ -1491,9 +1532,9 @@ async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
 
         row = await conn.fetchrow(
             """\
-            INSERT INTO websites (url, url_key, label, score, audit_status)
+            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
             VALUES ('https://test-activity.example.com', 'test-activity.example.com',
-                'Test Activity', 0, 'pending')
+                'Test Activity', 0, 'pending', NULL)
             RETURNING id\
             """
         )
@@ -1618,7 +1659,8 @@ async def test_website_page_hides_phorge_when_not_audited(
     phorge_token: None,
 ) -> None:
     await pool_conn.execute(
-        "UPDATE websites SET audit_status = 'pending' WHERE id = $1", _seed_bg_website
+        "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
     )
     html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert "Phorge" not in html

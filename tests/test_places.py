@@ -879,7 +879,8 @@ async def test_refresh_places_deletes_the_places_not_seen(db_conn: asyncpg.Conne
         " last_seen = now() - interval '30 days'"
     )
     await db_conn.execute(
-        "UPDATE websites SET audit_status = 'audited', score = 70, audit_data = '{}'::jsonb"
+        "UPDATE websites SET audit_status = 'audited', score = 70, audit_data = '{}'::jsonb,"
+        " last_audited_at = now()"
     )
 
     refresh = await refresh_places(db_conn, "overture", "BG", [_found("kept", name="Renamed")])
@@ -931,8 +932,8 @@ LINKED = "https://linked-test.bg/"
 async def _link(conn: asyncpg.Connection) -> int:
     """Give the website of :data:`LINKED` a Phorge task; return its id."""
     website_id: int = await conn.fetchval(
-        "UPDATE websites SET phorge_task_id = 42, audit_status = 'audited'"
-        " WHERE url_key = 'linked-test.bg' RETURNING id"
+        "UPDATE websites SET phorge_task_id = 42, audit_status = 'audited',"
+        " last_audited_at = now() WHERE url_key = 'linked-test.bg' RETURNING id"
     )
     return website_id
 

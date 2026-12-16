@@ -80,12 +80,13 @@ async def _seed_website(
                                  audit_attempts, audit_last_error,
                                  needs_review, review_reason,
                                  last_audited_at)
-           VALUES ($1, $10, $2, $3, $4, $5, $6, $7, $8, $9)
+           VALUES ($1, $10, $2, $3, $4, $5, $6, $7, $8,
+                   coalesce($9, CASE WHEN $4 = 'audited' THEN now() END))
            ON CONFLICT (url_key) DO UPDATE
            SET score = $3, audit_status = $4,
                audit_attempts = $5, audit_last_error = $6,
                needs_review = $7, review_reason = $8,
-               last_audited_at = $9
+               last_audited_at = coalesce($9, CASE WHEN $4 = 'audited' THEN now() END)
            RETURNING id""",
         defaults["url"],
         defaults.get("label", f"Test Agency {url_suffix}"),
@@ -378,9 +379,10 @@ class TestQC:
         )
         url = _test_url("duplicate-agency")
         wid = await pool_conn.fetchval(
-            """INSERT INTO websites (url, url_key, label, audit_status)
-               VALUES ($1, $2, 'Dup Agency', 'audited')
-               ON CONFLICT (url_key) DO UPDATE SET audit_status = 'audited'
+            """INSERT INTO websites (url, url_key, label, audit_status, last_audited_at)
+               VALUES ($1, $2, 'Dup Agency', 'audited', now())
+               ON CONFLICT (url_key) DO UPDATE
+               SET audit_status = 'audited', last_audited_at = now()
                RETURNING id""",
             url,
             website_key(url, rules=NO_OVERRIDES),
@@ -472,6 +474,37 @@ class TestReaudit:
             "SELECT country, items_processed FROM audit_log WHERE run_type = 'reaudit'"
         )
         assert tuple(row) == (TEST_COUNTRY, 0)
+
+    async def test_run_reaudits_without_a_country_reaudits_every_country(
+        self, pool_conn: asyncpg.Connection, seed_test_country: None, audit: AsyncMock
+    ):
+        """run_reaudits without a country re-audits the due websites of all countries."""
+        from datetime import UTC, datetime, timedelta
+
+        from agency_audit.loop.reaudit import run_reaudits
+
+        old_date = datetime.now(UTC) - timedelta(days=400)
+        ids = {
+            (
+                await _seed_website(
+                    pool_conn,
+                    f"all-{country.lower()}",
+                    country=country,
+                    audit_status="audited",
+                    last_audited_at=old_date,
+                )
+            )["id"]
+            for country in (TEST_COUNTRY, "BG")
+        }
+
+        result = await run_reaudits(limit=10, interval_days=180, concurrency=1)
+
+        assert result == {"succeeded": 2, "failed": 0}
+        assert {call.args[1] for call in audit.await_args_list} == ids
+        row = await pool_conn.fetchrow(
+            "SELECT country, items_processed FROM audit_log WHERE run_type = 'reaudit'"
+        )
+        assert tuple(row) == (None, 2)
 
     async def test_run_reaudits_reaudits_overdue_without_making_it_pending(
         self, pool_conn: asyncpg.Connection, seed_test_country: None

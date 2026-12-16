@@ -310,13 +310,15 @@ def test_run_command_with_result_phases():
     [
         ([], ["db", "audit"]),
         (["--skip-discovery"], ["db", "audit"]),
-        (["--skip-audit"], ["db"]),
+        (["--skip-audit"], ["db", "audit"]),
+        (["--skip-reaudit"], ["db", "audit"]),
+        (["--skip-audit", "--skip-reaudit"], ["db"]),
     ],
 )
 def test_run_command_checks_the_configuration_of_the_phases_that_run(
     flags: list[str], checked: list[str]
 ):
-    """run checks the audit configuration unless the audit phase is skipped."""
+    """run checks the audit configuration unless the audit and re-audit phases are skipped."""
     with (
         patch("agency_audit.loop.orchestrator.run_country") as mock_run,
         patch.object(type(settings), "ensure_ready_for") as mock_check,
@@ -503,6 +505,21 @@ def test_reaudit_trigger_action(monkeypatch: pytest.MonkeyPatch):
         assert result.exit_code == 0
         assert "Re-audits: 10 succeeded, 2 failed" in result.output
         mock_run.assert_called_once_with(limit=100, country=None, interval_days=90)
+
+
+@pytest.mark.parametrize(("action", "checked"), [("trigger", ["audit"]), ("queue", [])])
+def test_reaudit_checks_the_audit_configuration_before_it_audits(action: str, checked: list[str]):
+    """reaudit --action trigger audits, so it checks the audit configuration; queue does not."""
+    with (
+        patch("agency_audit.loop.reaudit.run_reaudits") as mock_run,
+        patch("agency_audit.loop.reaudit.get_reaudit_queue") as mock_queue,
+        patch.object(type(settings), "ensure_ready_for") as mock_check,
+    ):
+        mock_run.return_value = {"succeeded": 0, "failed": 0}
+        mock_queue.return_value = []
+        result = runner.invoke(app, ["reaudit", "--action", action])
+    assert result.exit_code == 0, result.output
+    assert [c.args[0] for c in mock_check.call_args_list] == checked
 
 
 def test_reaudit_trigger_with_country():

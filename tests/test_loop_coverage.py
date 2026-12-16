@@ -287,9 +287,9 @@ class TestRetryMarkFailed:
         assert sofia_id is not None
 
         website_id = await pool_conn.fetchval(
-            "INSERT INTO websites (url, url_key, label, audit_status, audit_attempts) "
-            "VALUES ('https://test-fail.example.com', 'test-fail.example.com', "
-            "'Fail', 'audited', 1) RETURNING id"
+            "INSERT INTO websites (url, url_key, label, audit_status, audit_attempts,"
+            " last_audited_at) VALUES ('https://test-fail.example.com', 'test-fail.example.com',"
+            " 'Fail', 'audited', 1, now()) RETURNING id"
         )
         assert website_id is not None
         await link_city(pool_conn, website_id, sofia_id)

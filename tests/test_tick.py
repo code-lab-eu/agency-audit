@@ -49,6 +49,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     # One worker: the pool of pool_conn has one connection.
     monkeypatch.setattr(settings, "audit_concurrency", 1)
     monkeypatch.setattr(settings, "daily_audit_limit", 100)
+    monkeypatch.setattr(settings, "reaudit_days", 180)
     monkeypatch.setattr(settings, "discovery_sources", [])
 
 
@@ -130,8 +131,10 @@ async def _add_website(
         await _add_city(conn, country, f"{country.lower()}-city", 100_000)
     url = f"https://{name}-example.com/"
     website_id: int = await conn.fetchval(
-        "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at) "
-        "VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5)) RETURNING id",
+        "INSERT INTO websites (url, url_key, label, audit_status, audit_claimed_at,"
+        " last_audited_at)"
+        " VALUES ($1, $2, $3, $4, now() - make_interval(mins => $5),"
+        " CASE WHEN $4 = 'audited' THEN now() END) RETURNING id",
         url,
         website_key(url, rules=NO_OVERRIDES),
         name,
@@ -323,14 +326,12 @@ class TestReaudit:
         locked = await _add_audited(pool_conn, "locked", days_ago=400, country="DE")
         review = await _add_audited(pool_conn, "review", days_ago=400)
         await pool_conn.execute("UPDATE websites SET needs_review = true WHERE id = $1", review)
-        failing = await _add_audited(pool_conn, "failing", days_ago=400)
-        await pool_conn.execute("UPDATE websites SET audit_attempts = 3 WHERE id = $1", failing)
 
         result = await run_tick()
 
         assert result.reaudited == 1
         assert [call.args[1] for call in audit.await_args_list] == [due]
-        for website_id in (recent, locked, review, failing):
+        for website_id in (recent, locked, review):
             assert await _audit_status(pool_conn, website_id) == "audited"
 
     async def test_reaudits_never_make_rows_pending(self, pool_conn: asyncpg.Connection) -> None:

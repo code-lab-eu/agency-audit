@@ -86,8 +86,8 @@ class Settings(BaseSettings):
 
     # -- Row claims -----------------------------------------------------------
     # Age after which a website being audited is taken to belong to a killed
-    # worker and returns to 'pending' when it has no previous audit, to 'failed'
-    # when its last 3 audits failed, else to 'audited'.
+    # worker and returns to 'failed' when its last 3 audits failed, else to
+    # 'pending' when it has no previous audit, else to 'audited'.
     claim_timeout_minutes: int = 120
 
     # -- Daily tick -----------------------------------------------------------
@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     # re-audits with what the new audits left.
     daily_audit_limit: int = 100
     # Age in days of the last audit of a website after which `agency-audit
-    # tick`, `run` and `reaudit` re-audit it.
+    # tick`, `run`, `run-all` and `reaudit` re-audit it.
     reaudit_days: int = 180
 
     # -- Playwright browser fetcher -------------------------------------------

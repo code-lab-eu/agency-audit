@@ -380,8 +380,10 @@ async def _run_website_audit(website_id: int, url: str) -> None:
     ``audit_and_store_website`` marks the row ``audited`` or ``failed``; a failed
     audit that keeps a previous result leaves the row ``audited`` with its old
     score, and the row shows the error of that audit (``audit_last_error``). If even
-    that bookkeeping raises (e.g. the database dropped), mark the row ``failed``
-    so its polling row stops spinning instead of staying ``auditing`` forever.
+    that bookkeeping raises (e.g. the database dropped), record the error and end
+    the claim by the same rule, ``failed`` for a website without a previous result
+    or with 3 failed audits in a row, else ``audited``, so its polling row stops
+    spinning instead of staying ``auditing`` forever.
     """
     pool = await get_pool()
     try:
@@ -390,8 +392,9 @@ async def _run_website_audit(website_id: int, url: str) -> None:
         logger.exception("Dashboard audit failed for website %d", website_id)
         async with pool.acquire() as conn:
             await conn.execute(
-                "UPDATE websites SET audit_status = 'failed', audit_last_error = $1 "
-                "WHERE id = $2 AND audit_status = 'auditing'",
+                "UPDATE websites SET audit_status = CASE WHEN last_audited_at IS NULL"
+                " OR audit_attempts >= 3 THEN 'failed' ELSE 'audited' END,"
+                " audit_last_error = $1 WHERE id = $2 AND audit_status = 'auditing'",
                 str(exc)[:500],
                 website_id,
             )

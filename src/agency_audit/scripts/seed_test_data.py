@@ -113,7 +113,7 @@ async def main():
         if existing:
             await conn.execute(
                 "UPDATE websites SET score=$1, audit_status=$2, audit_data=$3::jsonb, "
-                "last_audited_at=now() WHERE id=$4",
+                "last_audited_at=CASE WHEN $2 = 'audited' THEN now() END WHERE id=$4",
                 score,
                 status,
                 json.dumps(audit_data),
@@ -122,7 +122,8 @@ async def main():
         else:
             await conn.execute(
                 "INSERT INTO websites (url, url_key, label, score, audit_status, audit_data, "
-                "last_audited_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, now())",
+                "last_audited_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb,"
+                " CASE WHEN $5 = 'audited' THEN now() END)",
                 url,
                 website_key(url, rules=rules),
                 label,

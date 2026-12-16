@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 async def store_audit_result(
-    conn: asyncpg.Connection | asyncpg.Pool,
+    conn: asyncpg.Connection,
     website_id: int,
     audit_data: dict[str, Any],
     score: int,
@@ -37,7 +37,7 @@ async def store_audit_result(
     website, ``agency-audit audit --output db`` and the MCP tool
     ``submit_audit``. A success ends the run of failures, so it resets
     ``audit_attempts`` and clears ``audit_last_error``, which the third failure
-    in a row, the re-audit claim and the dashboard's ⚠ read.
+    in a row and the dashboard's ⚠ read.
 
     Returns:
         The status of the UPDATE, ``UPDATE 0`` when no website has the ID.

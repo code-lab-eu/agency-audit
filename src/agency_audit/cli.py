@@ -572,7 +572,7 @@ def run_cmd(
     """
     # Fail fast if the configuration of a phase that runs is missing
     settings.ensure_ready_for("db")
-    if not skip_audit:
+    if not (skip_audit and skip_reaudit):
         settings.ensure_ready_for("audit")
 
     from agency_audit.loop.orchestrator import run_country
