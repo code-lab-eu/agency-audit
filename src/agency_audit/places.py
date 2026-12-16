@@ -459,10 +459,11 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     a task is never deleted, and keeps its row, and so its id, which the task
     description links to.  When the key of its places changed, it takes the
     new key most of its places have, the home page of that key as its URL, and
-    waits for a new audit; a website without a task that holds that key gives
-    way.  When that key is taken by another website with a task, one whose key
-    is unchanged or one with a lower task id, the website keeps its old key and
-    a warning names its task.  A website with a task whose places are all
+    waits for a new audit, without the date, failed attempts and error of its
+    old URL; a website without a task that holds that key gives way.  When
+    that key is taken by another website with a task, one whose key is
+    unchanged or one with a lower task id, the website keeps its old key and a
+    warning names its task.  A website with a task whose places are all
     gone keeps its row and key too and stays queued for audits; it is in no
     list of a city or country, which is why a refresh keeps its last place
     (:func:`refresh_places`) and an exclusion of its domain is refused
@@ -588,7 +589,8 @@ async def _move_linked_websites(
     await conn.execute(
         """
         UPDATE websites w
-        SET url_key = m.url_key, url = m.url, audit_status = 'pending', last_audited_at = NULL
+        SET url_key = m.url_key, url = m.url, audit_status = 'pending',
+            last_audited_at = NULL, audit_attempts = 0, audit_last_error = NULL
         FROM unnest($1::int[], $2::text[], $3::text[]) AS m(id, url_key, url)
         WHERE w.id = m.id
         """,
