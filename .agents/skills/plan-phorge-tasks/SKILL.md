@@ -46,6 +46,9 @@ repository, not the other sections of the plan. So each section carries:
 - the change, with concrete locations (`file.py:lines`, a migration, a route);
   for each symbol, setting or term the task moves, renames or removes, every
   reference found by `grep`;
+- for each status or column whose meaning the task changes, every writer found
+  by `grep` and the full transition rule, repeated failure included; a writer
+  the rule leaves out comes back as a review finding;
 - a testable **Done when** ("a test asserts …"). A task that no single focused
   test can prove is too big: split it.
 
