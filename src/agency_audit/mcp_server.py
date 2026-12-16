@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import asyncpg
 from fastmcp import FastMCP
 
 from agency_audit.claims import claim_websites
@@ -32,16 +31,6 @@ mcp = FastMCP(
         "and get_stats for progress overview."
     ),
 )
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-async def _execute(pool: asyncpg.Pool, query: str, *args: Any) -> str:
-    async with pool.acquire() as conn:
-        return str(await conn.execute(query, *args))
 
 
 # ---------------------------------------------------------------------------
