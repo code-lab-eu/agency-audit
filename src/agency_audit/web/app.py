@@ -19,6 +19,7 @@ from agency_audit import phorge
 from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.loop.audits import audit_and_store_website
+from agency_audit.mcp_server import mcp
 from agency_audit.places import (
     RebuildResult,
     ScraperPlannedError,
@@ -34,7 +35,19 @@ logger = logging.getLogger(__name__)
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
-app = FastAPI(title="Agency Audit Dashboard", docs_url="/api/docs", redoc_url=None)
+# The MCP server, stateless with JSON responses: no session state and no
+# server-sent events through the reverse proxy. Its lifespan runs the session
+# manager of the MCP server; a Route whose endpoint is an ASGI app passes every
+# method and the path unchanged, so /mcp needs no redirect to /mcp/.
+mcp_app = mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
+
+app = FastAPI(
+    title="Agency Audit Dashboard",
+    docs_url="/api/docs",
+    redoc_url=None,
+    lifespan=mcp_app.lifespan,
+)
+app.add_route("/mcp", mcp_app, include_in_schema=False)
 
 
 # --- Template helpers ----------------------------------------------------------

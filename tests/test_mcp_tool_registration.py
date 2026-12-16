@@ -1,5 +1,5 @@
-"""MCP tool registration tests — verifies that all 4 tools are declared on the
-FastMCP server at import time.
+"""MCP tool registration tests — verifies that the read-only tools are declared
+on the FastMCP server at import time.
 
 These tests are intentionally DB-free: no autouse DB fixtures, no PostgreSQL
 requirement.  The @mcp.tool decorator registers tools when the module loads,
@@ -8,44 +8,19 @@ so checking mcp.list_tools() does not need a database connection.
 
 from __future__ import annotations
 
-import pytest
+from agency_audit.mcp_server import mcp
+
+EXPECTED_TOOLS = {"get_stats"}
 
 
-class TestMCPToolRegistration:
-    """Verify that all expected tools are registered on the FastMCP server.
+async def test_expected_tools_registered() -> None:
+    """Importing mcp_server registers exactly the expected tools."""
+    tools = await mcp.list_tools()
+    assert {t.name for t in tools} == EXPECTED_TOOLS
 
-    These are import-time tests — the ``@mcp.tool`` decorators run when
-    ``mcp_server`` is first imported, so no live services are required.
-    """
 
-    EXPECTED_TOOLS = {
-        "report_website",
-        "get_unaudited_website",
-        "submit_audit",
-        "get_stats",
-    }
-
-    @pytest.mark.asyncio
-    async def test_all_four_tools_registered(self) -> None:
-        """Importing mcp_server registers all 4 tools on the FastMCP instance."""
-        from agency_audit.mcp_server import mcp
-
-        tools = await mcp.list_tools()
-        registered = {t.name for t in tools}
-
-        missing = self.EXPECTED_TOOLS - registered
-        extra = registered - self.EXPECTED_TOOLS
-
-        assert not missing, f"Missing tools: {missing}"
-        assert not extra, f"Unexpected extra tools: {extra}"
-
-    @pytest.mark.asyncio
-    async def test_tools_registered_by_name(self) -> None:
-        """Each tool function name appears in the registered tool list."""
-        from agency_audit.mcp_server import mcp
-
-        tools = await mcp.list_tools()
-        registered = {t.name for t in tools}
-
-        for name in self.EXPECTED_TOOLS:
-            assert name in registered, f"Tool {name!r} not found in registered tools"
+async def test_tools_are_read_only() -> None:
+    """Every tool declares that it only reads."""
+    for tool in await mcp.list_tools():
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.readOnlyHint is True, tool.name

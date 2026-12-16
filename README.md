@@ -380,12 +380,19 @@ them.
 
 ### MCP server
 
-`agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 4
-tools on the database: `report_website`, `get_unaudited_website`, `submit_audit`
-and `get_stats`.
+The web app serves a FastMCP server over Streamable HTTP at `/mcp`, for agents
+that read the production data: `http://agencyaudit.lan/mcp`, behind the basic
+auth of the reverse proxy. It is stateless and answers in JSON. Its tools only
+read:
+
+- `get_stats`: the websites discovered, audited and pending, and their average
+  score
+
+Register it in Claude Code, with the basic-auth password of `agencyaudit.lan` in
+`AGENCYAUDIT_PASSWORD`:
 
 ```bash
-agency-audit-mcp
+claude mcp add --transport http agency-audit http://agencyaudit.lan/mcp --header "Authorization: Basic $(printf 'admin:%s' "$AGENCYAUDIT_PASSWORD" | base64)"
 ```
 
 ### Supporting commands

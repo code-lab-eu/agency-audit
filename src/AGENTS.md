@@ -44,7 +44,8 @@ tables:
   shared by the daily run, the country loop, the re-audits and the dashboard
 - `audit/scoring.py`: where the scoring weights are read from; adjust them in
   `audit/scoring_config.yaml`
-- `mcp_server.py`: the 4 tools of the MCP server
+- `mcp_server.py`: the read-only tools of the MCP server, served by the web app
+  at `/mcp`
 - `migrations/*.sql`: the tables and columns, in the header comment of the
   migration that adds them; migrations are applied in file name order
 
