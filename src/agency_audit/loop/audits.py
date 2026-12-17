@@ -30,19 +30,15 @@ async def store_audit_result(
     website_id: int,
     audit_data: dict[str, Any],
     score: int,
-) -> str:
+) -> None:
     """Store a successful audit of *website_id* and mark it ``audited``.
 
     Every path that stores an audit result calls it: the audit of a claimed
     website and ``agency-audit audit --output db``. A success ends the run of
-    failures, so it resets
-    ``audit_attempts`` and clears ``audit_last_error``, which the third failure
-    in a row and the dashboard's ⚠ read.
-
-    Returns:
-        The status of the UPDATE, ``UPDATE 0`` when no website has the ID.
+    failures, so it resets ``audit_attempts`` and clears ``audit_last_error``,
+    which the third failure in a row and the dashboard's ⚠ read.
     """
-    status: str = await conn.execute(
+    await conn.execute(
         """UPDATE websites
            SET audit_data = $1::jsonb,
                score = $2,
@@ -55,7 +51,6 @@ async def store_audit_result(
         score,
         website_id,
     )
-    return status
 
 
 async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:

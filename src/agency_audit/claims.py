@@ -1,7 +1,7 @@
 """Row claims: give each pending website to exactly one worker.
 
-The orchestrator and the daily tick can run at the same time, so a worker
-claims the rows it works on: one statement moves a website to
+The orchestrator, the daily run and the dashboard share the database, so a
+worker claims the rows it works on: one statement moves a website to
 ``auditing`` and records the claim time. The selection uses ``FOR UPDATE SKIP
 LOCKED``, so concurrent claims never return the same row and never wait for
 each other. It runs once, as a ``MATERIALIZED`` common table expression that

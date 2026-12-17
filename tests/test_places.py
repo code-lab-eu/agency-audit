@@ -18,7 +18,6 @@ from agency_audit.places import (
     ScraperPlannedError,
     add_identity_override,
     link_phorge_task,
-    log_found,
     rebuild_websites,
     record_place,
     refresh_places,
@@ -744,27 +743,6 @@ async def test_db_init_rebuilds_the_websites(fresh_db: asyncpg.Connection) -> No
 
     assert result.exit_code == 0, result.output
     assert await fresh_db.fetchval("SELECT url_key FROM websites") == "tecnocasa.es"
-
-
-async def test_log_found_records_place_and_source(db_conn: asyncpg.Connection) -> None:
-    sofia = await _city_id(db_conn, "sofia")
-    place = _place("ov-3", source="osm", city_id=sofia)
-    recorded = await record_place(db_conn, place)
-    assert recorded is not None
-
-    await log_found(db_conn, place, recorded, "Agency ov-3 @ url")
-
-    row = await db_conn.fetchrow(
-        "SELECT city_id, website_id, place_id, agent, search_query, status FROM discovery_log"
-    )
-    assert tuple(row) == (
-        sofia,
-        recorded.website_id,
-        recorded.place_id,
-        "osm",
-        "Agency ov-3 @ url",
-        "found",
-    )
 
 
 # --- website_cities --------------------------------------------------------------

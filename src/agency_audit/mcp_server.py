@@ -3,7 +3,7 @@
 The web app serves it over Streamable HTTP at ``/mcp`` (``web/app.py``),
 stateless and with JSON responses; in production that is
 ``http://agencyaudit.lan/mcp``, behind the basic auth of the reverse proxy.
-The tools only read: discovery and audits run in the tick.
+The tools only read.
 
 Tools:
   get_stats  — Returns summary counts of the websites

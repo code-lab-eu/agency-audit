@@ -737,20 +737,3 @@ async def link_phorge_task(
             task_phid,
         )
     return bool(status == "UPDATE 1")
-
-
-async def log_found(
-    conn: asyncpg.Connection, place: Place, recorded: RecordedPlace, search_query: str
-) -> None:
-    """Add the ``found`` row of a recorded place to ``discovery_log``; its agent is the source."""
-    await conn.execute(
-        """
-        INSERT INTO discovery_log (city_id, website_id, place_id, agent, search_query, status)
-        VALUES ($1, $2, $3, $4, $5, 'found')
-        """,
-        place.city_id,
-        recorded.website_id,
-        recorded.place_id,
-        place.source,
-        search_query,
-    )
