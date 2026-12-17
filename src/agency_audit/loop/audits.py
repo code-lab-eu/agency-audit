@@ -4,8 +4,8 @@
 :func:`audit_claimed_websites` runs workers that claim websites one at a time
 and audit them. The country loop, the daily run, the re-audits and the
 dashboard's per-website audit button all audit through them, so all behave
-identically. :func:`store_audit_result` stores a successful audit for them,
-for ``agency-audit audit --output db`` and for the MCP tool ``submit_audit``.
+identically. :func:`store_audit_result` stores a successful audit for them
+and for ``agency-audit audit --output db``.
 """
 
 from __future__ import annotations
@@ -34,8 +34,8 @@ async def store_audit_result(
     """Store a successful audit of *website_id* and mark it ``audited``.
 
     Every path that stores an audit result calls it: the audit of a claimed
-    website, ``agency-audit audit --output db`` and the MCP tool
-    ``submit_audit``. A success ends the run of failures, so it resets
+    website and ``agency-audit audit --output db``. A success ends the run of
+    failures, so it resets
     ``audit_attempts`` and clears ``audit_last_error``, which the third failure
     in a row and the dashboard's ⚠ read.
 
