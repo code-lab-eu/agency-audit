@@ -17,10 +17,9 @@ so this standalone check runs alongside ruff in ``scripts/qa.sh`` and CI.
 
 How to satisfy it
 -----------------
-Write an integration test against the live database instead of a mock. Follow
-the established pattern in ``tests/test_mcp_server.py``: a ``db_conn`` fixture
-that connects with ``asyncpg.connect(dsn=settings.dsn)`` and ``pytest.skip``s
-when no database is reachable, plus per-test cleanup of the rows you insert.
+Write an integration test against the live database instead of a mock, with
+one of the fixtures ``db_conn``, ``pool_conn`` and ``fresh_db`` of
+``tests/conftest.py``; their docstrings say which fits.
 
 Escape hatch
 ------------
@@ -90,10 +89,9 @@ and some parameters — it never runs the SQL, so it cannot catch invalid SQL, a
 broken migration, wrong JOIN/GROUP BY/HAVING results, or an executemany() that
 silently updates nothing.
 
-Write a real-database integration test instead. CI provisions Postgres and seeds
-it (scripts/seed-test-db.py); follow the db_conn fixture pattern in
-tests/test_mcp_server.py (connect via settings.dsn, pytest.skip when no DB is
-reachable, clean up the rows you insert).
+Write a real-database integration test instead, with one of the fixtures
+db_conn, pool_conn and fresh_db of tests/conftest.py; their docstrings say which
+fits.
 
 If a flagged line is genuinely not a database call, append the comment
 '# db-mock-check: ignore' to that line.
