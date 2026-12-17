@@ -15,7 +15,8 @@
 # Re-run it after resolving merge conflicts, or to push new commits to a branch
 # that has a pull request: it then sets the title and body it is given with
 # `gh pr edit`. Exits non-zero when the merge, the QA gate, the push or a CI
-# check fails.
+# check fails; for a failed check it prints the command that shows the log of
+# each failed job.
 
 set -euo pipefail
 
@@ -76,4 +77,14 @@ for _ in $(seq 30); do
   sleep 10
 done
 
-gh pr checks "$pr" --watch --interval 20
+status=0
+gh pr checks "$pr" --watch --interval 20 || status=$?
+if ((status)); then
+  echo "open-pr.sh: a CI check failed; find its cause in the log of the failed job:" >&2
+  gh pr checks "$pr" --json bucket,link --jq \
+    '.[] | select(.bucket == "fail") | .link | capture("/job/(?<id>[0-9]+)")
+      | "  gh run view --log-failed --job \(.id)"' >&2
+  echo "A check that passes on a re-run failed for a cause too, such as a race" \
+    "or a query plan (2f9d186)." >&2
+  exit "$status"
+fi

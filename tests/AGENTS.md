@@ -1,5 +1,12 @@
 # Tests
 
+> **Deprecated.** Agents are instructed by skills (`.agents/skills/`), and the
+> tests document themselves in the docstrings of their fixtures and helpers. An
+> agent that finds a defect in any part of this file, or a way to improve it,
+> removes that part from this file and moves it, corrected, into a better home:
+> a skill, the docstring of the fixture or helper it describes, or a check in
+> `scripts/qa.sh`. Add nothing new here.
+
 Rules for writing and running the tests in this directory.
 
 - **Test runner:** pytest with `asyncio_mode = "auto"` (no
