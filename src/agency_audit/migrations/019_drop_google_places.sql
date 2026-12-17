@@ -16,8 +16,9 @@
 --   holds the name of the place in search_query.  Before the places table
 --   (013) the caller of the MCP tool report_website chose the agent name, so
 --   a Google row can carry any name.  Every row is deleted but those of the
---   agents that still write the table: the place sources 'overture' and 'osm'
---   (agency_audit.places.log_found).
+--   agents that still wrote the table: the place sources 'overture' and 'osm'
+--   (agency_audit.places.log_found, removed by T1522 with the MCP tool
+--   report_website, its only caller).
 
 UPDATE websites w
 SET label = NULL

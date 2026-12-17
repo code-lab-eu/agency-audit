@@ -24,8 +24,10 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
+import fastmcp
 import httpx
 import pytest
+from fastmcp.client.transports import StreamableHttpTransport
 
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
@@ -2077,9 +2079,9 @@ async def test_no_dashboard_page_names_phorge_or_scrapers(
     )
     included = await pool_conn.fetchval(
         "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
-        " phorge_task_id, phorge_task_phid)"
+        " last_audited_at, phorge_task_id, phorge_task_phid)"
         " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone', 60,"
-        " '{\"score\": 60}', 'audited', 1426, 'PHID-TASK-x')"
+        " '{\"score\": 60}', 'audited', now(), 1426, 'PHID-TASK-x')"
         " RETURNING id"
     )
 
@@ -2119,7 +2121,7 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
         Place("overture", "p", "https://www.portal-test.es/x", "Portal", city_id=sofia_city_id),
     )
     website_id = await pool_conn.fetchval("SELECT id FROM websites")
-    await pool_conn.execute("UPDATE websites SET audit_status = 'audited'")
+    await pool_conn.execute("UPDATE websites SET audit_status = 'audited', last_audited_at = now()")
     conduit.maniphest_search.return_value = [
         _hit(1426, "Scrape portal-test.es"),
         _hit(1427, "Scrape www.portal-test.es"),
@@ -2142,3 +2144,69 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
     assert "is in Real Estate Radar" in refused
     assert "Websites rebuilt:" in rebuilt
     assert [_mechanism_words(html) for html in (several, refused, rebuilt)] == [[], [], []]
+
+
+# ──────────────────────────────────────────────────────────────────────
+# MCP server at /mcp
+# ──────────────────────────────────────────────────────────────────────
+
+
+async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connection) -> None:
+    """A FastMCP client lists the tools at /mcp and calls ``get_stats``.
+
+    ``httpx.ASGITransport`` sends no lifespan events, so the test runs the
+    lifespan of the app, which starts the session manager of the MCP server.
+    The client follows redirects and reads server-sent events as well, so the
+    test checks each response: a JSON answer to ``POST /mcp``, with no redirect
+    and no session.
+    """
+    await pool_conn.execute(
+        """
+        INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
+        VALUES ('https://test-mcp-example.com/', 'test-mcp-example.com', 'MCP Agency', 60,
+                'audited', now())
+        """
+    )
+
+    responses: list[tuple[str, str, int, str, str | None]] = []
+
+    async def record(response: httpx.Response) -> None:
+        responses.append(
+            (
+                response.request.method,
+                response.request.url.path,
+                response.status_code,
+                response.headers.get("content-type", ""),
+                response.headers.get("mcp-session-id"),
+            )
+        )
+
+    def http_client(**kwargs: Any) -> httpx.AsyncClient:
+        """The client of the transport, with its arguments, on the app."""
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            event_hooks={"response": [record]},
+            **kwargs,
+        )
+
+    transport = StreamableHttpTransport("http://testserver/mcp", httpx_client_factory=http_client)
+    async with app.router.lifespan_context(app), fastmcp.Client(transport) as mcp_client:
+        tools = await mcp_client.list_tools()
+        result = await mcp_client.call_tool("get_stats")
+
+    assert responses
+    for method, path, status, content_type, session_id in responses:
+        assert (method, path, content_type, session_id) == (
+            "POST",
+            "/mcp",
+            "application/json",
+            None,
+        )
+        assert status in (200, 202)
+    assert {tool.name for tool in tools} == {"get_stats"}
+    assert result.data == {
+        "websites_discovered": 1,
+        "websites_audited": 1,
+        "websites_pending": 0,
+        "average_score": 60.0,
+    }

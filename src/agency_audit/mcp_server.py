@@ -1,10 +1,12 @@
-"""FastMCP server exposing discovery & audit tools for the agency-audit system.
+"""FastMCP server with read-only tools on the agency-audit database.
+
+The web app serves it over Streamable HTTP at ``/mcp`` (``web/app.py``),
+stateless and with JSON responses; in production that is
+``http://agencyaudit.lan/mcp``, behind the basic auth of the reverse proxy.
+The tools only read.
 
 Tools:
-  report_website         — Records a discovered website for a city
-  get_unaudited_website  — Returns next pending website for audit
-  submit_audit           — Stores audit results for a website
-  get_stats              — Returns summary counts
+  get_stats  — Returns summary counts of the websites
 """
 
 from __future__ import annotations
@@ -14,215 +16,19 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-from agency_audit.claims import claim_websites
 from agency_audit.db import get_pool
-from agency_audit.loop.audits import store_audit_result
-from agency_audit.places import PLACE_SOURCES, Place, log_found, record_place
 
 logger = logging.getLogger(__name__)
 
 mcp = FastMCP(
     name="agency-audit",
     instructions=(
-        "MCP server for the Real Estate Radar discovery & audit pipeline. "
-        "Use report_website to submit discovered agencies, "
-        "get_unaudited_website to claim a website for audit, "
-        "submit_audit to store audit results, "
-        "and get_stats for progress overview."
+        "Read-only MCP server on the production data of Agency Audit, which "
+        "discovers real estate agency websites and audits them. "
+        "Use get_stats for the counts of websites discovered, audited and "
+        "pending, and their average score."
     ),
 )
-
-
-# ---------------------------------------------------------------------------
-# Tool: report_website
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-async def report_website(
-    url: str,
-    name: str,
-    city: str,
-    source: str,
-    source_id: str,
-    address: str | None = None,
-    phone: str | None = None,
-    lat: float | None = None,
-    lng: float | None = None,
-    confidence: float | None = None,
-) -> dict[str, Any]:
-    """Report a place of a real estate agency, with its website, found in a city.
-
-    Stores the place, keyed by source and source id, creates the website of
-    its URL if no website has it yet, and logs the discovery.  A place
-    reported again is updated and keeps the city it was first reported in.
-
-    Args:
-        url:        Website URL of the place, as the source gives it.
-        name:       Agency display name.
-        city:       City slug (e.g. "sofia") or city ID as string.
-        source:     Source of the place: "overture" or "osm".
-        source_id:  Id of the place in that source.
-        address:    Physical address of the agency.
-        phone:      Phone number.
-        lat:        Latitude of the place.
-        lng:        Longitude of the place.
-        confidence: Confidence of the source in the place, 0 to 1.
-
-    Returns:
-        {"website_id": int, "place_id": int, "city_id": int, "created": bool}
-        where *created* is True if a new website row was inserted — or
-        {"error": ...} when nothing was stored, e.g. because the URL is on a
-        portal or social network domain (identity override ``excluded_domains``).
-    """
-    if source not in PLACE_SOURCES:
-        return {"error": f"unknown source: {source} (one of {', '.join(PLACE_SOURCES)})"}
-    if not source_id:
-        return {"error": "source_id is empty"}
-    if confidence is not None and not 0 <= confidence <= 1:
-        return {"error": f"confidence must be between 0 and 1: {confidence}"}
-
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        if city.isdigit():
-            city_id = await conn.fetchval("SELECT id FROM cities WHERE id = $1", int(city))
-        else:
-            city_id = await conn.fetchval("SELECT id FROM cities WHERE slug = $1", city)
-        if city_id is None:
-            return {"error": f"city not found: {city}"}
-
-        place = Place(
-            source=source,
-            source_id=source_id,
-            url=url,
-            name=name,
-            address=address,
-            phone=phone,
-            lat=lat,
-            lng=lng,
-            confidence=confidence,
-            city_id=city_id,
-            raw={
-                "url": url,
-                "name": name,
-                "address": address,
-                "phone": phone,
-                "lat": lat,
-                "lng": lng,
-                "confidence": confidence,
-            },
-        )
-        recorded = await record_place(conn, place)
-        if recorded is None:
-            return {"error": f"excluded domain, not an agency website: {url}"}
-        await log_found(conn, place, recorded, f"{name} @ {url}")
-
-    return {
-        "website_id": recorded.website_id,
-        "place_id": recorded.place_id,
-        "city_id": city_id,
-        "created": recorded.website_created,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Tool: get_unaudited_website
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-async def get_unaudited_website() -> dict[str, Any]:
-    """Return the next pending website for audit and mark it as 'auditing'.
-
-    Returns:
-        Website dict with id, url, label and the name, address and phone of
-        its display place (``website_place``), and its cities — or
-        {"error": "no pending websites"} if none available.
-    """
-    claimed = await claim_websites(1)
-    if not claimed:
-        return {"error": "no pending websites"}
-    row = claimed[0]
-
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        place = await conn.fetchrow(
-            "SELECT name, address, phone FROM website_place WHERE website_id = $1", row["id"]
-        )
-        cities = await conn.fetch(
-            """
-            SELECT c.id, c.label, c.slug, c.country
-            FROM website_cities wc
-            JOIN cities c ON c.id = wc.city_id
-            WHERE wc.website_id = $1
-            """,
-            row["id"],
-        )
-
-    result = dict(row)
-    result["name"] = place["name"] if place else None
-    result["address"] = place["address"] if place else None
-    result["phone"] = place["phone"] if place else None
-    result["cities"] = [dict(c) for c in cities]
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Tool: submit_audit
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool
-async def submit_audit(
-    website_id: int,
-    robots_txt_ok: bool,
-    anti_scraping_detected: bool,
-    api_detected: bool,
-    property_count: int,
-    listing_quality_score: float,
-    tech_stack: list[str] | None = None,
-    overall_score: int = 0,
-    notes: str | None = None,
-) -> dict[str, Any]:
-    """Submit audit results for a website.
-
-    Stores structured audit_data in JSONB, sets audit_status to 'audited',
-    updates the score column, and resets the count and error of failed audits,
-    as every successful audit does.
-
-    Args:
-        website_id:            ID of the audited website.
-        robots_txt_ok:         Whether robots.txt allows crawling.
-        anti_scraping_detected: Whether anti-scraping measures were detected.
-        api_detected:          Whether an API endpoint was found.
-        property_count:        Number of property listings found.
-        listing_quality_score: Quality score for listings (0.0–1.0).
-        tech_stack:            List of detected technologies.
-        overall_score:         Computed overall score (signed integer).
-        notes:                 Free-text audit notes.
-
-    Returns:
-        {"website_id": int, "status": "audited"}
-    """
-    pool = await get_pool()
-
-    audit_data = {
-        "robots_txt_allows": robots_txt_ok,
-        "has_anti_scraping": anti_scraping_detected,
-        "has_api": api_detected,
-        "property_count": property_count,
-        "listing_quality_score": listing_quality_score,
-        "technology_stack": tech_stack or [],
-        "notes": notes,
-    }
-
-    async with pool.acquire() as conn:
-        result = await store_audit_result(conn, website_id, audit_data, overall_score)
-
-    if result == "UPDATE 0":
-        return {"error": f"website {website_id} not found"}
-
-    return {"website_id": website_id, "status": "audited"}
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +36,7 @@ async def submit_audit(
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True})
 async def get_stats() -> dict[str, Any]:
     """Return summary statistics about the discovery & audit pipeline.
 
@@ -258,17 +64,3 @@ async def get_stats() -> dict[str, Any]:
         "websites_pending": websites_pending,
         "average_score": round(float(avg_score), 2),
     }
-
-
-# ---------------------------------------------------------------------------
-# Server entry point
-# ---------------------------------------------------------------------------
-
-
-def main() -> None:
-    """Entry point for running the MCP server via stdio transport."""
-    mcp.run()
-
-
-if __name__ == "__main__":
-    main()
