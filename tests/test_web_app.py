@@ -2156,6 +2156,9 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
 
     ``httpx.ASGITransport`` sends no lifespan events, so the test runs the
     lifespan of the app, which starts the session manager of the MCP server.
+    The client follows redirects and reads server-sent events as well, so the
+    test checks each response: a JSON answer to ``POST /mcp``, with no redirect
+    and no session.
     """
     await pool_conn.execute(
         """
@@ -2165,15 +2168,41 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
         """
     )
 
+    responses: list[tuple[str, str, int, str, str | None]] = []
+
+    async def record(response: httpx.Response) -> None:
+        responses.append(
+            (
+                response.request.method,
+                response.request.url.path,
+                response.status_code,
+                response.headers.get("content-type", ""),
+                response.headers.get("mcp-session-id"),
+            )
+        )
+
     def http_client(**kwargs: Any) -> httpx.AsyncClient:
         """The client of the transport, with its arguments, on the app."""
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), **kwargs)
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            event_hooks={"response": [record]},
+            **kwargs,
+        )
 
     transport = StreamableHttpTransport("http://testserver/mcp", httpx_client_factory=http_client)
     async with app.router.lifespan_context(app), fastmcp.Client(transport) as mcp_client:
         tools = await mcp_client.list_tools()
         result = await mcp_client.call_tool("get_stats")
 
+    assert responses
+    for method, path, status, content_type, session_id in responses:
+        assert (method, path, content_type, session_id) == (
+            "POST",
+            "/mcp",
+            "application/json",
+            None,
+        )
+        assert status in (200, 202)
     assert {tool.name for tool in tools} == {"get_stats"}
     assert result.data == {
         "websites_discovered": 1,
