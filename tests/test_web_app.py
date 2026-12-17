@@ -2077,9 +2077,9 @@ async def test_no_dashboard_page_names_phorge_or_scrapers(
     )
     included = await pool_conn.fetchval(
         "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
-        " phorge_task_id, phorge_task_phid)"
+        " last_audited_at, phorge_task_id, phorge_task_phid)"
         " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone', 60,"
-        " '{\"score\": 60}', 'audited', 1426, 'PHID-TASK-x')"
+        " '{\"score\": 60}', 'audited', now(), 1426, 'PHID-TASK-x')"
         " RETURNING id"
     )
 
@@ -2119,7 +2119,7 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
         Place("overture", "p", "https://www.portal-test.es/x", "Portal", city_id=sofia_city_id),
     )
     website_id = await pool_conn.fetchval("SELECT id FROM websites")
-    await pool_conn.execute("UPDATE websites SET audit_status = 'audited'")
+    await pool_conn.execute("UPDATE websites SET audit_status = 'audited', last_audited_at = now()")
     conduit.maniphest_search.return_value = [
         _hit(1426, "Scrape portal-test.es"),
         _hit(1427, "Scrape www.portal-test.es"),
