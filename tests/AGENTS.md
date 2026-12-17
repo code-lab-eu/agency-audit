@@ -19,25 +19,8 @@ Rules for writing and running the tests in this directory.
 - **Coverage:**
   `uv run --extra dev pytest --cov=src/agency_audit --cov-report=term`;
   `scripts/qa.sh` runs the tests with coverage, a bare `pytest` without
-- **Database:** use the real database, never a mock; the fixtures are in
-  `tests/conftest.py`, and `scripts/check_test_db_mocks.py` rejects database
-  mocks:
-  - `db_conn`: a connection in a transaction rolled back at teardown, for code
-    that takes the connection as an argument
-  - `pool_conn`: the same for code that opens its connections through
-    `get_pool()`, such as the web app, the MCP server and the loop: `get_pool()`
-    returns a pool over the test's connection. A `conn.transaction()` of the
-    code is a savepoint, and `now()` keeps one value for the whole test. Test
-    the web app with `httpx.AsyncClient` on an `ASGITransport` (the `client`
-    fixture of `tests/test_web_app.py`), never with `TestClient`, which runs the
-    app on an event loop of its own
-  - `fresh_db`: a private database, about 0.15 s per test, for code that
-    `pool_conn` cannot serve: several connections at once (concurrent workers,
-    `FOR UPDATE SKIP LOCKED` against a lock of another transaction; a second
-    `acquire()` of the pool of `pool_conn` while the first is in use raises
-    `SecondAcquireError`), a connection of its own past `get_pool()` (a CLI
-    command, on an event loop of its own), or a `now()` that moves between two
-    of its queries
+- **Database:** the docstrings of `tests/conftest.py` and of its fixtures
+  `db_conn`, `pool_conn` and `fresh_db`
 - **Settings and `.env`:** `Settings()` reads `.env` from the working directory,
   so a test that checks values from `Settings()` sees the developer's own
   `.env`. Use the `cd_tmp_path` fixture (`tests/conftest.py`), which runs the

@@ -1,7 +1,8 @@
 """Shared pytest fixtures for agency-audit.
 
-Provides a function-scoped ``db_conn`` fixture for integration tests that
-require a live PostgreSQL database.
+Tests use the real PostgreSQL database, never a mock;
+``scripts/check_test_db_mocks.py`` rejects database mocks. A test takes one of
+``db_conn``, ``pool_conn`` and ``fresh_db``; their docstrings say which fits.
 
 Architecture
 ------------
@@ -393,6 +394,12 @@ async def fresh_db(
 ) -> AsyncGenerator[asyncpg.Connection]:
     """Function-scoped private database cloned from the session template.
 
+    For code that ``pool_conn`` cannot serve: several connections at once
+    (concurrent workers, ``FOR UPDATE SKIP LOCKED`` against a lock of another
+    transaction), a connection of its own past ``get_pool()`` (a CLI command,
+    on an event loop of its own), or a ``now()`` that moves between two of its
+    queries. It costs about 0.15 s per test.
+
     Clones the template into a uniquely named database, points
     ``settings`` (and therefore ``get_pool()``) at it, applies the
     overridable seed fixtures, and yields a live connection for the test
@@ -538,8 +545,11 @@ async def pool_conn(
 ) -> AsyncGenerator[asyncpg.Connection]:
     """A connection in a transaction rolled back at teardown, behind ``get_pool()``.
 
-    ``get_pool()`` returns a ``OneConnectionPool`` over the connection, so the
-    queries of the code under test and of the test share the transaction, and
+    For code that opens its connections through ``get_pool()``, such as the web
+    app, the MCP server and the loop. ``get_pool()`` returns a
+    ``OneConnectionPool`` over the connection, so the queries of the code under
+    test and of the test share the transaction (a ``conn.transaction()`` of the
+    code is a savepoint), and
     each test starts from the same data: the overridable seed fixtures, as in
     ``fresh_db``. The transaction is REPEATABLE READ, the isolation level that
     the websites table of the web app asks for (asyncpg refuses a savepoint
@@ -547,8 +557,9 @@ async def pool_conn(
     one value for the whole test.
 
     The connection belongs to the test's event loop: a web app test sends its
-    requests with ``httpx.AsyncClient`` on an ``ASGITransport``, never with
-    ``TestClient``, which runs the app on a loop of its own.
+    requests with ``httpx.AsyncClient`` on an ``ASGITransport`` (the ``client``
+    fixture of ``tests/test_web_app.py``), never with ``TestClient``, which runs
+    the app on a loop of its own.
     """
     conn = await asyncpg.connect(dsn=_pool_db)
     transaction = conn.transaction(isolation="repeatable_read")
@@ -580,8 +591,10 @@ async def db_conn(
 ) -> AsyncGenerator[asyncpg.Connection]:
     """Function-scoped asyncpg connection with rollback-only isolation.
 
-    Each test receives a fresh connection inside a transaction that is
-    **always rolled back** at teardown, regardless of test outcome.
+    For code that takes the connection as an argument; code that opens its
+    connections through ``get_pool()`` uses ``pool_conn``. Each test receives a
+    fresh connection inside a transaction that is **always rolled back** at
+    teardown, regardless of test outcome.
     This guarantees that no writes from one test function leak into
     another (or into the developer's local database on the non-Docker
     fallback path).
