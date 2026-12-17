@@ -44,7 +44,7 @@
                     </tr>
                     {% if data.website.audit_status == 'audited' and phorge_enabled %}
                     <tr>
-                        <td class="text-muted">Phorge Task</td>
+                        <td class="text-muted">Real Estate Radar</td>
                         <td>{% with website_id = data.website.id, task_id = data.website.phorge_task_id %}{% include "_phorge_task.html" %}{% endwith %}</td>
                     </tr>
                     {% endif %}
@@ -229,7 +229,7 @@
                     </thead>
                     <tbody>
                         {% if not data.found %}
-                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source. This website is kept because a scraper exists or is planned for it.</td></tr>
+                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source. This website is kept because its agency is in Real Estate Radar.</td></tr>
                         {% endif %}
                         {% for p in data.places %}
                         <tr>

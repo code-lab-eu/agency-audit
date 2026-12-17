@@ -19,6 +19,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
+from html.parser import HTMLParser
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -637,7 +638,10 @@ async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
 
     html = (await client.get(f"/website/{website_id}")).text
 
-    assert "No longer found by any source" in html
+    assert (
+        "No longer found by any source."
+        " This website is kept because its agency is in Real Estate Radar."
+    ) in html
 
 
 async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_finds_it(
@@ -684,7 +688,7 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
     assert f'href="/website/{linked}"' in country
     assert f'href="/website/{linked}"' in city
     assert ">Agency linked</a>" in city
-    assert "No longer found by any source. This website is kept because a scraper" in linked_page
+    assert "No longer found by any source. This website is kept because its agency" in linked_page
     assert "Not in the latest Overture Maps data. Last seen on 20" in linked_page
     assert "No longer found" not in other_page
     assert "Not in the latest" not in other_page
@@ -1634,7 +1638,7 @@ async def test_website_page_shows_phorge_button(
 ) -> None:
     html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert f'hx-post="/htmx/website/{_seed_bg_website}/phorge-task"' in html
-    assert "Create Phorge ticket" in html
+    assert "Include in Real Estate Radar" in html
 
 
 async def test_website_page_shows_phorge_link(
@@ -1649,7 +1653,7 @@ async def test_website_page_shows_phorge_link(
     )
     html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert f'href="{settings.phorge_url}/T1426"' in html
-    assert "Create Phorge ticket" not in html
+    assert "Include in Real Estate Radar" not in html
 
 
 async def test_website_page_hides_phorge_when_not_audited(
@@ -1663,7 +1667,8 @@ async def test_website_page_hides_phorge_when_not_audited(
         _seed_bg_website,
     )
     html = (await client.get(f"/website/{_seed_bg_website}")).text
-    assert "Phorge" not in html
+    assert "phorge-task" not in html
+    assert '<td class="text-muted">Real Estate Radar</td>' not in html
 
 
 async def test_website_page_hides_phorge_without_token(
@@ -1671,7 +1676,8 @@ async def test_website_page_hides_phorge_without_token(
 ) -> None:
     monkeypatch.setattr(settings, "phorge_api_token", "")
     html = (await client.get(f"/website/{_seed_bg_website}")).text
-    assert "Phorge" not in html
+    assert "phorge-task" not in html
+    assert '<td class="text-muted">Real Estate Radar</td>' not in html
 
 
 async def test_phorge_task_one_match_is_stored(
@@ -1804,7 +1810,7 @@ async def test_phorge_task_conduit_error_stores_nothing(
 
     assert response.status_code == 200
     assert "text-danger" in response.text
-    assert "Create Phorge ticket" not in response.text
+    assert "Include in Real Estate Radar" not in response.text
     assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
 
 
@@ -1824,7 +1830,7 @@ async def test_phorge_task_of_a_website_rebuilt_meanwhile_is_not_reported_as_lin
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert response.status_code == 200
-    assert "T1500 is in Phorge, but the website was rebuilt meanwhile" in response.text
+    assert "T1500 exists, but the website was rebuilt meanwhile" in response.text
     assert f'href="{settings.phorge_url}/T1500"' not in response.text
 
 
@@ -1929,8 +1935,9 @@ async def test_excluding_the_domain_of_a_phorge_task_website_is_refused(
     text = " ".join(response.text.split())
     website_id = await pool_conn.fetchval("SELECT id FROM websites")
     assert (
-        "portal-test.es cannot be excluded: a scraper exists or is planned for its website"
-        f' <a href="/website/{website_id}" class="alert-link">Portal Test</a>.'
+        "portal-test.es cannot be excluded: the agency of its website"
+        f' <a href="/website/{website_id}" class="alert-link">Portal Test</a>'
+        " is in Real Estate Radar."
         " Excluding the domain would remove that website from the lists of its cities."
     ) in text
     assert "Added portal-test.es" not in text
@@ -1999,3 +2006,139 @@ async def test_an_invalid_override_change_shows_an_error(
     assert "alert-danger" in response.text
     assert error in response.text
     assert await pool_conn.fetchval("SELECT count(*) FROM website_identity_overrides") == before
+
+
+# ──────────────────────────────────────────────────────────────────────
+# The dashboard speaks of agencies in Real Estate Radar, never of the
+# mechanism that brings their listings there (Phorge tasks, scrapers)
+# ──────────────────────────────────────────────────────────────────────
+
+
+class _ReadableText(HTMLParser):
+    """The text that a reader of a page sees outside its links: the text of the
+    elements and of the attributes that a browser shows, such as ``title`` and
+    the question of ``hx-confirm``.  Scripts, styles and links are left out."""
+
+    SHOWN_ATTRIBUTES = frozenset({"title", "alt", "placeholder", "aria-label", "hx-confirm"})
+    HIDDEN_ELEMENTS = frozenset({"a", "script", "style"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self._hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.HIDDEN_ELEMENTS:
+            self._hidden += 1
+        if not self._hidden:
+            self.parts += [v for k, v in attrs if k in self.SHOWN_ATTRIBUTES and v]
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.HIDDEN_ELEMENTS and self._hidden:
+            self._hidden -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden:
+            self.parts.append(data)
+
+
+def _mechanism_words(html: str) -> list[str]:
+    """The words of *html* that name Phorge or scraping, outside links and the
+    "Anti-Scraping Detected" audit check, which describes the agency's website."""
+    parser = _ReadableText()
+    parser.feed(html)
+    parser.close()
+    text = " ".join(" ".join(parser.parts).split()).replace("Anti-Scraping Detected", "")
+    return re.findall(r"\S*(?:phorge|scrap)\S*", text, flags=re.IGNORECASE)
+
+
+def test_mechanism_words_are_found_outside_links_only() -> None:
+    assert _mechanism_words('<p title="Phorge task">x</p><td>Anti-Scraping Detected</td>') == [
+        "Phorge"
+    ]
+    assert _mechanism_words("<p>a scraper</p>") == ["scraper"]
+    assert _mechanism_words('<a href="https://phorge.example/T1">Phorge T1</a>') == []
+    assert _mechanism_words('<span id="phorge-task" hx-post="/x/phorge-task">T1</span>') == []
+
+
+async def test_no_dashboard_page_names_phorge_or_scrapers(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    """Every page, with each state of a website's inclusion in Real Estate Radar:
+    not included (the button), included (the link to its task), and included but
+    found by no source."""
+    await pool_conn.execute(
+        "UPDATE websites SET audit_data = $2 WHERE id = $1",
+        _seed_bg_website,
+        json.dumps({"score": 42, "has_anti_scraping": True}),
+    )
+    included = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
+        " phorge_task_id, phorge_task_phid)"
+        " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone', 60,"
+        " '{\"score\": 60}', 'audited', 1426, 'PHID-TASK-x')"
+        " RETURNING id"
+    )
+
+    pages = {
+        path: (await client.get(path)).text
+        for path in (
+            "/",
+            "/countries",
+            "/countries/bulgaria",
+            "/countries/bulgaria/sofia",
+            f"/website/{_seed_bg_website}",
+            f"/website/{included}",
+            "/identity",
+        )
+    }
+
+    assert "Include in Real Estate Radar" in pages[f"/website/{_seed_bg_website}"]
+    assert "Anti-Scraping Detected" in pages[f"/website/{_seed_bg_website}"]
+    assert f'href="{settings.phorge_url}/T1426"' in pages[f"/website/{included}"]
+    assert "its agency is in Real Estate Radar" in pages[f"/website/{included}"]
+    assert {path: _mechanism_words(html) for path, html in pages.items()} == dict.fromkeys(
+        pages, []
+    )
+
+
+async def test_no_dashboard_fragment_names_phorge_or_scrapers(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    sofia_city_id: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """The fragments that the pages swap in: several matching tasks, an exclusion
+    refused for a website in Real Estate Radar, and the summary of a rebuild."""
+    await record_place(
+        pool_conn,
+        Place("overture", "p", "https://www.portal-test.es/x", "Portal", city_id=sofia_city_id),
+    )
+    website_id = await pool_conn.fetchval("SELECT id FROM websites")
+    await pool_conn.execute("UPDATE websites SET audit_status = 'audited'")
+    conduit.maniphest_search.return_value = [
+        _hit(1426, "Scrape portal-test.es"),
+        _hit(1427, "Scrape www.portal-test.es"),
+    ]
+
+    several = (await client.post(f"/htmx/website/{website_id}/phorge-task")).text
+    await pool_conn.execute("UPDATE websites SET phorge_task_id = 7")
+    refused = (
+        await client.post(
+            "/htmx/identity/add", data={"rule": "excluded_domains", "domain": "portal-test.es"}
+        )
+    ).text
+    rebuilt = (
+        await client.post(
+            "/htmx/identity/add", data={"rule": "split_by_country", "domain": "portal-test.es"}
+        )
+    ).text
+
+    assert "Several tasks match:" in several
+    assert "is in Real Estate Radar" in refused
+    assert "Websites rebuilt:" in rebuilt
+    assert [_mechanism_words(html) for html in (several, refused, rebuilt)] == [[], [], []]

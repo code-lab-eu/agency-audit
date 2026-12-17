@@ -611,8 +611,8 @@ class ScraperPlannedError(ValueError):
 
     def __init__(self, domain: str, website_id: int, label: str) -> None:
         super().__init__(
-            f"{domain} cannot be excluded: a scraper exists or is planned for its website"
-            f" {label}. Excluding the domain would remove that website from the lists of"
+            f"{domain} cannot be excluded: the agency of its website {label} is in Real Estate"
+            " Radar. Excluding the domain would remove that website from the lists of"
             " its cities."
         )
         self.domain = domain
