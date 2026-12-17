@@ -1,5 +1,11 @@
 # Code in `src/agency_audit/`
 
+> **Deprecated.** Agents are instructed by skills (`.agents/skills/`), and the
+> code documents itself in its module docstrings. An agent that finds a defect
+> in any part of this file, or a way to improve it, removes that part from this
+> file and moves it, corrected, into a better home: a skill, the docstring of
+> the module it describes, or a check in `scripts/qa.sh`. Add nothing new here.
+
 ## Conventions
 
 `scripts/qa.sh --fix` applies what ruff enforces (`pyproject.toml`: line length
