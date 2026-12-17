@@ -10,7 +10,7 @@ description: >-
 
 ## Claiming rows
 
-A claim gives each row to one worker: the orchestrator, the MCP server and the
+A claim gives each row to one worker: the orchestrator, the daily run and the
 dashboard share the database. The claims of websites are in
 `agency_audit.claims`; its module docstring describes them.
 
