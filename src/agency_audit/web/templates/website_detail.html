@@ -24,6 +24,12 @@
                         <td class="text-muted">Audit Status</td>
                         <td>{{ data.website.audit_status | status_badge }}</td>
                     </tr>
+                    {% if data.website.audit_last_error %}
+                    <tr>
+                        <td class="text-muted">Last Audit Error</td>
+                        <td class="text-warning">⚠ {{ data.website.audit_last_error }}</td>
+                    </tr>
+                    {% endif %}
                     <tr>
                         <td class="text-muted">Score</td>
                         <td><span class="fs-4 fw-bold {{ data.website.score | score_color }}">{{ data.website.score }}</span></td>

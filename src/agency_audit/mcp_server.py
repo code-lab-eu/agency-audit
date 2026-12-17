@@ -9,15 +9,14 @@ Tools:
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
-import asyncpg
 from fastmcp import FastMCP
 
 from agency_audit.claims import claim_websites
 from agency_audit.db import get_pool
+from agency_audit.loop.audits import store_audit_result
 from agency_audit.places import PLACE_SOURCES, Place, log_found, record_place
 
 logger = logging.getLogger(__name__)
@@ -32,16 +31,6 @@ mcp = FastMCP(
         "and get_stats for progress overview."
     ),
 )
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-async def _execute(pool: asyncpg.Pool, query: str, *args: Any) -> str:
-    async with pool.acquire() as conn:
-        return str(await conn.execute(query, *args))
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +187,8 @@ async def submit_audit(
     """Submit audit results for a website.
 
     Stores structured audit_data in JSONB, sets audit_status to 'audited',
-    and updates the score column.
+    updates the score column, and resets the count and error of failed audits,
+    as every successful audit does.
 
     Args:
         website_id:            ID of the audited website.
@@ -226,20 +216,8 @@ async def submit_audit(
         "notes": notes,
     }
 
-    result = await _execute(
-        pool,
-        """
-        UPDATE websites
-        SET audit_data = $1::jsonb,
-            score = $2,
-            audit_status = 'audited',
-            last_audited_at = now()
-        WHERE id = $3
-        """,
-        json.dumps(audit_data),
-        overall_score,
-        website_id,
-    )
+    async with pool.acquire() as conn:
+        result = await store_audit_result(conn, website_id, audit_data, overall_score)
 
     if result == "UPDATE 0":
         return {"error": f"website {website_id} not found"}

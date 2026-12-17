@@ -129,7 +129,7 @@ class TestOrchestratorErrorPaths:
                 "agency_audit.loop.orchestrator.get_pool"
             ) as mock_get_pool,  # db-mock-check: ignore
             patch("agency_audit.loop.orchestrator.log_full_loop_run") as mock_log,
-            patch("agency_audit.loop.orchestrator.schedule_reaudits") as mock_reaudit,
+            patch("agency_audit.loop.orchestrator.run_reaudits") as mock_reaudit,
         ):
             mock_pool = MagicMock()
             mock_get_pool.return_value = mock_pool
@@ -320,18 +320,15 @@ class TestOrchestratorHappyPaths:
 
     @pytest.mark.asyncio
     async def test_reaudit_phase_success(self):
-        """Reaudit success should record queue count."""
+        """Reaudit success should record the re-audits that succeeded and failed."""
         from agency_audit.loop.orchestrator import run_country
 
         with (
             patch("agency_audit.loop.orchestrator.get_pool"),  # db-mock-check: ignore
-            patch("agency_audit.loop.orchestrator.schedule_reaudits") as mock_reaudit,
-            patch("agency_audit.loop.orchestrator.log_full_loop_run"),
+            patch("agency_audit.loop.orchestrator.run_reaudits") as mock_reaudit,
+            patch("agency_audit.loop.orchestrator.log_full_loop_run") as mock_log,
         ):
-            mock_reaudit.return_value = {
-                "queued": 8,
-                "oldest_age_days": 45,
-            }
+            mock_reaudit.return_value = {"succeeded": 8, "failed": 1}
 
             result = await run_country(
                 "bg",
@@ -342,7 +339,13 @@ class TestOrchestratorHappyPaths:
             )
             assert "reaudit" in result["phases"]
             assert "error" not in result["phases"]["reaudit"]
-            assert result["phases"]["reaudit"]["queued"] == 8
+            assert result["phases"]["reaudit"]["succeeded"] == 8
+            assert result["phases"]["reaudit"]["failed"] == 1
+            mock_reaudit.assert_called_once_with(
+                limit=100, country="BG", interval_days=None, concurrency=3
+            )
+            assert mock_log.call_args.kwargs["reaudits_succeeded"] == 8
+            assert mock_log.call_args.kwargs["reaudits_failed"] == 1
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -441,7 +444,7 @@ class TestOrchestratorSkipPaths:
             mock_run.assert_called_once_with(
                 country_iso="BG",
                 audit_concurrency=3,
-                reaudit_interval_days=30,
+                reaudit_interval_days=None,
                 reaudit_limit=100,
             )
 
@@ -540,7 +543,7 @@ class TestOrchestratorSkipPaths:
 
         try:
             with patch(
-                "agency_audit.loop.orchestrator.audit_website",
+                "agency_audit.loop.audits.audit_website",
                 new_callable=AsyncMock,
                 return_value=mock_audit_data,
             ) as mock_audit:

@@ -326,6 +326,39 @@ async def test_submit_audit_stores_results(pool_conn: asyncpg.Connection) -> Non
     assert audit["notes"] == "Good site, clean structure"
 
 
+async def test_submit_audit_ends_a_run_of_failed_audits(pool_conn: asyncpg.Connection) -> None:
+    """A website that 3 failed audits marked failed comes back audited, attempts 0, no error."""
+    ws = await report_website(
+        url="https://test-failed-example.com",
+        name="Failed Agency",
+        source="overture",
+        source_id="test-failed",
+        city="sofia",
+    )
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = 'failed', score = 40, last_audited_at = now(),"
+        " audit_attempts = 3, audit_last_error = 'timeout' WHERE id = $1",
+        ws["website_id"],
+    )
+
+    result = await submit_audit(
+        website_id=ws["website_id"],
+        robots_txt_ok=True,
+        anti_scraping_detected=False,
+        api_detected=False,
+        property_count=10,
+        listing_quality_score=0.5,
+        overall_score=55,
+    )
+
+    assert result["status"] == "audited"
+    row = await pool_conn.fetchrow(
+        "SELECT audit_status, score, audit_attempts, audit_last_error FROM websites WHERE id = $1",
+        ws["website_id"],
+    )
+    assert tuple(row) == ("audited", 55, 0, None)
+
+
 async def test_submit_audit_nonexistent_website(pool_conn: asyncpg.Connection) -> None:
     result = await submit_audit(
         website_id=999999,

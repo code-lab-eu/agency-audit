@@ -34,6 +34,8 @@ tables:
 - `cities.py`: cities as Overture localities, the area of a country, the city of
   a place (`locate`)
 - `loop/tick.py`: the daily run
+- `loop/audits.py`: the audit of one claimed website and the audit workers,
+  shared by the daily run, the country loop, the re-audits and the dashboard
 - `audit/scoring.py`: where the scoring weights are read from; adjust them in
   `audit/scoring_config.yaml`
 - `mcp_server.py`: the 4 tools of the MCP server

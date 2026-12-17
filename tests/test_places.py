@@ -391,6 +391,12 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     )
     # A website without a task already on the new key gives way.
     await _stored(db_conn, "tc-www", "https://www.tecnocasa.es/", "tecnocasa.es", sofia)
+    # Its re-audits failed 3 times in a row (agency_audit.loop.audits).
+    await db_conn.execute(
+        "UPDATE websites SET audit_status = 'failed', last_audited_at = now(),"
+        " audit_attempts = 3, audit_last_error = 'timeout' WHERE id = $1",
+        linked,
+    )
 
     result = await rebuild_websites(db_conn)
 
@@ -398,6 +404,14 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     assert await _websites(db_conn) == [
         (linked, "https://www.tecnocasa.es/", "tecnocasa.es", "pending", 7)
     ]
+    # Queued for the audit of its new URL, it has no previous audit and no
+    # failed one: a stale claim of that audit returns it to pending
+    # (agency_audit.claims), and claim_websites takes it again.
+    row = await db_conn.fetchrow(
+        "SELECT last_audited_at, audit_attempts, audit_last_error FROM websites WHERE id = $1",
+        linked,
+    )
+    assert tuple(row) == (None, 0, None)
 
 
 async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_places(
@@ -865,7 +879,8 @@ async def test_refresh_places_deletes_the_places_not_seen(db_conn: asyncpg.Conne
         " last_seen = now() - interval '30 days'"
     )
     await db_conn.execute(
-        "UPDATE websites SET audit_status = 'audited', score = 70, audit_data = '{}'::jsonb"
+        "UPDATE websites SET audit_status = 'audited', score = 70, audit_data = '{}'::jsonb,"
+        " last_audited_at = now()"
     )
 
     refresh = await refresh_places(db_conn, "overture", "BG", [_found("kept", name="Renamed")])
@@ -917,8 +932,8 @@ LINKED = "https://linked-test.bg/"
 async def _link(conn: asyncpg.Connection) -> int:
     """Give the website of :data:`LINKED` a Phorge task; return its id."""
     website_id: int = await conn.fetchval(
-        "UPDATE websites SET phorge_task_id = 42, audit_status = 'audited'"
-        " WHERE url_key = 'linked-test.bg' RETURNING id"
+        "UPDATE websites SET phorge_task_id = 42, audit_status = 'audited',"
+        " last_audited_at = now() WHERE url_key = 'linked-test.bg' RETURNING id"
     )
     return website_id
 

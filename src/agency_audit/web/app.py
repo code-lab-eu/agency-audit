@@ -18,6 +18,7 @@ from markupsafe import Markup
 from agency_audit import phorge
 from agency_audit.config import settings
 from agency_audit.db import get_pool
+from agency_audit.loop.audits import audit_and_store_website
 from agency_audit.places import (
     RebuildResult,
     ScraperPlannedError,
@@ -322,7 +323,8 @@ async def _country_websites(
         last_page = max(1, math.ceil(total / WEBSITES_PER_PAGE))
         page = min(max(page, 1), last_page)
         rows = await conn.fetch(
-            "SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status "
+            "SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status, "
+            "w.audit_last_error "
             + _WEBSITES_OF_PLACE
             + "ORDER BY w.score DESC, label, w.id LIMIT $3 OFFSET $4",
             iso.upper(),
@@ -355,7 +357,8 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> di
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status
+            SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status,
+                   w.audit_last_error
             FROM websites w
             LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
@@ -374,12 +377,14 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> di
 async def _run_website_audit(website_id: int, url: str) -> None:
     """Background task: audit one website and store the result.
 
-    ``audit_and_store_website`` marks the row ``audited`` or ``failed``. If even
-    that bookkeeping raises (e.g. the database dropped), mark the row ``failed``
-    so its polling row stops spinning instead of staying ``auditing`` forever.
+    ``audit_and_store_website`` marks the row ``audited`` or ``failed``; a failed
+    audit that keeps a previous result leaves the row ``audited`` with its old
+    score, and the row shows the error of that audit (``audit_last_error``). If even
+    that bookkeeping raises (e.g. the database dropped), record the error and end
+    the claim by the same rule, ``failed`` for a website without a previous result
+    or with 3 failed audits in a row, else ``audited``, so its polling row stops
+    spinning instead of staying ``auditing`` forever.
     """
-    from agency_audit.loop.orchestrator import audit_and_store_website
-
     pool = await get_pool()
     try:
         await audit_and_store_website(pool, website_id, url)
@@ -387,8 +392,9 @@ async def _run_website_audit(website_id: int, url: str) -> None:
         logger.exception("Dashboard audit failed for website %d", website_id)
         async with pool.acquire() as conn:
             await conn.execute(
-                "UPDATE websites SET audit_status = 'failed', audit_last_error = $1 "
-                "WHERE id = $2 AND audit_status = 'auditing'",
+                "UPDATE websites SET audit_status = CASE WHEN last_audited_at IS NULL"
+                " OR audit_attempts >= 3 THEN 'failed' ELSE 'audited' END,"
+                " audit_last_error = $1 WHERE id = $2 AND audit_status = 'auditing'",
                 str(exc)[:500],
                 website_id,
             )
@@ -435,7 +441,8 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         row = await conn.fetchrow(
             """
             SELECT w.id, w.url, w.url_key, coalesce(wp.name, w.label) AS label, w.score,
-                   w.audit_data, w.audit_status, w.last_audited_at, w.created_at, wp.address,
+                   w.audit_data, w.audit_status, w.audit_last_error, w.last_audited_at,
+                   w.created_at, wp.address,
                    wp.phone, w.phorge_task_id, w.phorge_task_phid
             FROM websites w
             LEFT JOIN website_place wp ON wp.website_id = w.id

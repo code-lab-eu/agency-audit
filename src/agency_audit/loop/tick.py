@@ -3,7 +3,9 @@
 Each run does a bounded amount of work, so a daily timer keeps the index
 current and grows the audits at a steady pace:
 
-1. Release stale claims.
+1. Release stale claims: a website whose last 3 audits failed returns to
+   ``failed``, any other without a previous audit to ``pending``, and the rest
+   to ``audited``.
 2. Refresh the places of at most one country: read the latest release of each
    source of ``AGENCY_AUDIT_DISCOVERY_SOURCES`` (Overture: the STAC catalog;
    OpenStreetMap: the month) and, of the active countries whose stored release
@@ -14,12 +16,15 @@ current and grows the audits at a steady pace:
    countries whose refresh did not fail are refreshed.
 3. Audit up to ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT`` pending websites of the
    active countries, in ``discovery_rank`` order.
-4. Log a one-line summary and write it to ``audit_log``.
+4. Re-audit, with the part of that limit that the new audits did not use, the
+   websites of the active countries audited more than
+   ``AGENCY_AUDIT_REAUDIT_DAYS`` ago, the oldest audit first
+   (:mod:`agency_audit.loop.reaudit`).
+5. Log a one-line summary and write it to ``audit_log``.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -29,7 +34,8 @@ import asyncpg
 from agency_audit.claims import claim_websites, release_stale_claims
 from agency_audit.config import settings
 from agency_audit.db import get_pool
-from agency_audit.loop.orchestrator import audit_and_store_website
+from agency_audit.loop.audits import audit_claimed_websites
+from agency_audit.loop.reaudit import reaudit_websites
 from agency_audit.loop.tracking import log_tick_run
 from agency_audit.sources import (
     PlaceSource,
@@ -55,6 +61,8 @@ class TickResult:
     released_websites: int = 0
     audited: int = 0
     failed: int = 0
+    reaudited: int = 0
+    reaudits_failed: int = 0
     source: str | None = None
     country: str | None = None
     release: str | None = None
@@ -77,15 +85,18 @@ class TickResult:
             refresh = f"refresh of {target} failed: {self.refresh_error}"
         else:
             refresh = self.refresh_error or "no refresh due"
-        return f"Tick: {self.audited} audited, {self.failed} failed, {refresh}"
+        return (
+            f"Tick: {self.audited} audited, {self.failed} failed,"
+            f" {self.reaudited} re-audited, {self.reaudits_failed} re-audits failed, {refresh}"
+        )
 
 
 async def run_tick(audit_limit: int | None = None) -> TickResult:
     """Run one tick.
 
     Args:
-        audit_limit: Maximum number of websites to audit; defaults to
-            ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT``.
+        audit_limit: Maximum number of websites to audit and re-audit; defaults
+            to ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT``.
 
     Returns:
         The outcome, also written to ``audit_log``.
@@ -102,6 +113,12 @@ async def run_tick(audit_limit: int | None = None) -> TickResult:
 
     result.audited, result.failed = await _audit_pending_websites(
         countries, audit_limit, settings.audit_concurrency
+    )
+    result.reaudited, result.reaudits_failed = await reaudit_websites(
+        audit_limit - result.audited - result.failed,
+        countries,
+        settings.reaudit_days,
+        settings.audit_concurrency,
     )
 
     result.duration_seconds = round(time.monotonic() - started_at, 2)
@@ -162,11 +179,8 @@ async def _audit_pending_websites(
     Returns:
         The number of audits that succeeded and the number that failed.
     """
-    pool = await get_pool()
     budget = limit
     country_index = 0
-    succeeded = 0
-    failed = 0
 
     async def _claim() -> asyncpg.Record | None:
         nonlocal budget, country_index
@@ -182,14 +196,5 @@ async def _audit_pending_websites(
             country_index = max(country_index, index + 1)
         return None
 
-    async def _worker() -> None:
-        nonlocal succeeded, failed
-        while website := await _claim():
-            error = await audit_and_store_website(pool, website["id"], website["url"])
-            if error is None:
-                succeeded += 1
-            else:
-                failed += 1
-
-    await asyncio.gather(*(_worker() for _ in range(concurrency)))
+    succeeded, failed = await audit_claimed_websites(_claim, concurrency)
     return succeeded, failed

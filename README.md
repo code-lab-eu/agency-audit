@@ -20,7 +20,8 @@ The system runs as a single operational pipeline, one country at a time:
    time.
 2. **Audit** — run each website through a 7-module audit pipeline and score it.
 3. **QC** — flag low-confidence results for review.
-4. **Re-audit** — re-run flagged or stale websites.
+4. **Re-audit** — audit again the websites whose last audit is older than
+   `AGENCY_AUDIT_REAUDIT_DAYS`, so that scores stay current.
 
 Results are stored in PostgreSQL and browsable through a built-in FastAPI + HTMX
 dashboard.
@@ -172,6 +173,7 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_REFRESH_MIN_FOUND_RATIO` | `0.5` | A refresh that finds fewer places than this share of those the source has in the country fails and changes nothing; `0` turns the check off |
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
+| `AGENCY_AUDIT_REAUDIT_DAYS` | `180` | Age in days of the last audit of a website after which `tick`, `run`, `run-all` and `reaudit` audit it again |
 
 The Docker Compose stack sets the database variables automatically.
 
@@ -278,7 +280,8 @@ agency-audit run-all --countries "BG,RO,GR"
 `agency-audit tick` is the command to schedule once a day. It does a bounded
 amount of work:
 
-1. Return stale claims to `pending`.
+1. Return stale claims: a website whose last 3 audits failed to `failed`, any
+   other without a previous audit to `pending`, and the rest to `audited`.
 2. Refresh the places of at most one country. The run reads the latest release
    of each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` (default
    `["overture", "osm"]`; a name without a source is skipped with a warning;
@@ -325,7 +328,17 @@ amount of work:
 3. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
    of the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.
-4. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
+4. Re-audit, with the part of that limit that the new audits did not use, the
+   websites of the active countries last audited more than
+   `AGENCY_AUDIT_REAUDIT_DAYS` (default 180) days ago, the oldest audit first;
+   websites flagged for review are left out. A re-audit claims the website
+   without setting it to `pending`: it keeps its score and the date of its last
+   audit until the new audit overwrites them. A failed re-audit keeps them too
+   and records its error; the third failure in a row marks the website `failed`,
+   so it leaves the scored websites, and it is no longer re-audited until an
+   audit succeeds: from the dashboard, `agency-audit audit --output db` or the
+   MCP tool `submit_audit`.
+5. Log a one-line summary and write it to `audit_log` (`run_type = 'tick'`).
 
 The cities of a country give the places their city and the refresh its bounding
 box. The refresh imports them from its release first, when the country has none
@@ -358,6 +371,13 @@ has an agency in Real Estate Radar; today, a website with a Phorge task
 reaches the target. Its switch sets `active`, after a confirmation: the
 [daily run](#daily-run) refreshes and audits the active countries only.
 
+The ↻ button of a website on the page of a country or city audits it again with
+the rules of the daily run: a failed audit of a website audited before keeps its
+score and status, until the third failure in a row marks it `failed`. A ⚠ next
+to the status of a website, and the line "Last Audit Error" on its page, show
+the error of its last audit when that audit failed; a successful audit removes
+them.
+
 ### MCP server
 
 `agency-audit-mcp` starts a FastMCP server for agent-driven operation, with 4
@@ -381,8 +401,11 @@ agency-audit progress
 agency-audit qc --action run
 agency-audit qc --action list-review
 
-# Re-audit queue
+# The websites due for a re-audit, oldest audit first
 agency-audit reaudit --action queue --country BG
+# Re-audit them now, as the daily run does (--interval overrides
+# AGENCY_AUDIT_REAUDIT_DAYS; `run --reaudit-days` and `run-all --reaudit-days`
+# too)
 agency-audit reaudit --action trigger --limit 50
 ```
 
