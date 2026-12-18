@@ -6,8 +6,12 @@ run type, applies 024, and checks that only the old tick rows are gone.  The
 old formats are those that ``log_tick_run`` wrote: before the refresh per
 country (b7d4b56), ``released_cities``, ``city`` and ``websites_found`` without
 a ``source`` key; from then up to the removal of the discovery per city
-(d5be7d2), ``released_cities`` next to ``source`` and ``release``.  Each of the
-two clauses of the migration deletes one of them.
+(d5be7d2), ``released_cities`` next to ``source`` and ``release``.  Both old
+rows hold ``released_cities``, which the migration's last clause matches; the
+first also lacks ``source``, which the clause ``NOT summary ? 'source'`` of the
+task matches.  Since every tick row before d5be7d2 holds ``released_cities``,
+no real row is deleted by the ``source`` clause alone, so the test does not pin
+down each clause separately.
 """
 
 from __future__ import annotations
