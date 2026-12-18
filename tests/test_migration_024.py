@@ -1,10 +1,13 @@
 """Migration 024 deletes the tick runs that discovered a city.
 
 The test builds a private database at migration 023 with a tick row in each
-old format (no ``source`` key, with ``city`` and ``websites_found``; the same
-with ``released_cities``), a current tick row with and without a refresh, and
-a row of another run type, applies 024, and checks that only the old tick rows
-are gone.
+old format, a current tick row with and without a refresh, and a row of another
+run type, applies 024, and checks that only the old tick rows are gone.  The
+old formats are those that ``log_tick_run`` wrote: before the refresh per
+country (b7d4b56), ``released_cities``, ``city`` and ``websites_found`` without
+a ``source`` key; from then up to the removal of the discovery per city
+(d5be7d2), ``released_cities`` next to ``source`` and ``release``.  Each of the
+two clauses of the migration deletes one of them.
 """
 
 from __future__ import annotations
@@ -63,10 +66,9 @@ async def _insert(conn: asyncpg.Connection, run_type: str, summary: dict[str, An
 async def test_the_tick_runs_of_the_city_discovery_are_deleted(
     db_at_023: asyncpg.Connection,
 ) -> None:
-    city = {"released_websites": 0, "audited": 5, "failed": 0}
-    city |= {"city": "Sofia", "websites_found": 12}
-    await _insert(db_at_023, "tick", city)
-    await _insert(db_at_023, "tick", city | {"released_cities": 1})
+    city = {"released_websites": 0, "released_cities": 1, "audited": 5, "failed": 0}
+    await _insert(db_at_023, "tick", city | {"city": "Sofia", "websites_found": 12})
+    await _insert(db_at_023, "tick", city | {"source": None, "release": None})
     without_refresh = await _insert(
         db_at_023,
         "tick",
