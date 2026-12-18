@@ -7,10 +7,10 @@
     <td class="position-relative z-2">
         {% if c.active %}
         {% set action = 'Deactivate ' ~ c.label %}
-        {% set question = action ~ '? The daily run no longer discovers or audits its agencies.' %}
+        {% set question = action ~ '? The tick no longer discovers or audits its agencies.' %}
         {% else %}
         {% set action = 'Activate ' ~ c.label %}
-        {% set question = action ~ '? The daily run then discovers and audits its agencies.' %}
+        {% set question = action ~ '? The tick then discovers and audits its agencies.' %}
         {% endif %}
         {# The click asks first: cancelling it leaves the switch as it was, and no change event fires. #}
         <div class="form-check form-switch mb-0">

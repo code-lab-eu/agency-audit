@@ -7,7 +7,7 @@ country (:func:`agency_audit.places.refresh_places`).  :data:`SOURCES` holds
 the sources by name; ``AGENCY_AUDIT_DISCOVERY_SOURCES`` names those that run.
 
 The release a source last refreshed in a country is stored in
-``place_refreshes``, with the refresh time: the daily run refreshes an active
+``place_refreshes``, with the refresh time: the tick refreshes an active
 country whose stored release is older than the latest, the one refreshed the
 longest ago first (:func:`due_refresh`).  A failed refresh is stored in
 ``place_refresh_failures``: a country whose refresh of a release failed is

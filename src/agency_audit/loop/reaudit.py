@@ -9,7 +9,7 @@ compete with the new websites in their queue. The previous score and
 keeps them and records its error, and a stale claim returns to ``audited``. The
 third failed audit in a row marks the website ``failed``.
 
-``agency-audit tick`` re-audits with the part of its daily limit that the new
+``agency-audit tick`` re-audits with the part of its limit per run that the new
 audits left (:func:`reaudit_websites`); ``agency-audit run`` and ``agency-audit
 reaudit --action trigger`` re-audit up to their own limit and log the run
 (:func:`run_reaudits`).

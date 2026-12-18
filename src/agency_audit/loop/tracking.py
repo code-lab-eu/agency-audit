@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from agency_audit.config import settings
+from agency_audit.countries import country_list
 from agency_audit.db import get_pool
 
 if TYPE_CHECKING:
@@ -237,6 +238,9 @@ async def log_tick_run(result: TickResult) -> int:
 async def get_progress() -> dict[str, Any]:
     """Get overall progress across the entire pipeline.
 
+    The per-country stats are those of the active countries, by label, from
+    :func:`agency_audit.countries.country_list`.
+
     Returns:
         Dict with per-country and overall stats.
     """
@@ -272,40 +276,6 @@ async def get_progress() -> dict[str, Any]:
             "SELECT ROUND(AVG(score), 1) FROM websites WHERE audit_status = 'audited'"
         )
 
-        # Per-country breakdown. A website linked to several cities of a country
-        # counts once in its average: country_scores averages the distinct
-        # (country, website) pairs.
-        per_country = await conn.fetch(
-            """WITH country_scores AS (
-                   SELECT country, ROUND(AVG(score), 1) AS avg_score
-                   FROM (
-                       SELECT DISTINCT ci.country, w.id, w.score
-                       FROM cities ci
-                       JOIN website_cities wc ON wc.city_id = ci.id
-                       JOIN websites w ON w.id = wc.website_id
-                       WHERE w.audit_status = 'audited'
-                   ) AS audited
-                   GROUP BY country
-               )
-               SELECT
-                   c.iso,
-                   c.label,
-                   COUNT(DISTINCT ci.id) FILTER (WHERE ci.population >= $1) AS total_cities,
-                   COUNT(DISTINCT w.id) AS total_websites,
-                   COUNT(DISTINCT w.id) FILTER (WHERE w.audit_status = 'audited')
-                       AS websites_audited,
-                   s.avg_score
-               FROM countries c
-               LEFT JOIN country_scores s ON s.country = c.iso
-               LEFT JOIN cities ci ON ci.country = c.iso
-               LEFT JOIN website_cities wc ON wc.city_id = ci.id
-               LEFT JOIN websites w ON w.id = wc.website_id
-               WHERE c.active = true
-               GROUP BY c.iso, c.label, s.avg_score
-               ORDER BY c.label""",
-            settings.city_min_population,
-        )
-
         # Recent runs
         recent_runs = await conn.fetch(
             """SELECT id, country, run_type, started_at, finished_at,
@@ -314,6 +284,10 @@ async def get_progress() -> dict[str, Any]:
                ORDER BY started_at DESC
                LIMIT 20"""
         )
+
+    # After the block above: the test pool of one connection refuses a second
+    # acquire while the first is in use.
+    per_country = await country_list(pool, active_only=True)
 
     return {
         "overview": {
@@ -330,12 +304,14 @@ async def get_progress() -> dict[str, Any]:
             {
                 "iso": r["iso"],
                 "label": r["label"],
-                "total_cities": r["total_cities"],
-                "total_websites": r["total_websites"],
+                "total_cities": r["cities"],
+                "total_websites": r["websites_total"],
                 "websites_audited": r["websites_audited"],
-                "avg_score": float(r["avg_score"]) if r["avg_score"] else 0,
+                # Already rounded to two decimals by country_list, as on the
+                # Countries page and in get_country_progress: no second rounding.
+                "avg_score": float(r["avg_score"]),
             }
-            for r in per_country
+            for r in sorted(per_country, key=lambda r: r["label"])
         ],
         "recent_runs": [
             {

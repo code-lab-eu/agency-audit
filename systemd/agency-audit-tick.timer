@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily run of Agency Audit
+Description=Tick of Agency Audit
 
 [Timer]
 # Quadlet generates agency-audit-tick.service from

@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily run of Agency Audit
+Description=Tick of Agency Audit
 Requires=agency-audit-db.container
 # The dashboard applies the database migrations when it starts. When both units
 # start together, such as at boot after a missed run, the tick waits for them.
