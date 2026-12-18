@@ -2784,6 +2784,56 @@ class TestFullAuditor:
         # which fetches the listing page itself when the homepage gives no count.
         assert listing_fetches == 2
 
+    @pytest.mark.usefixtures("fake_ssl_check")
+    async def test_audit_ignores_platform_of_listing_page_on_another_host(self):
+        """A listing link to another domain does not give its platform to this website."""
+        homepage = (
+            "<html><body>"
+            '<a href="https://www.portal.example/nl/te-koop">Te koop</a>'
+            "</body></html>"
+        )
+        listing_page = '<html><body><img src="https://files.zabun.be/1.jpg"></body></html>'
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404, request=request)
+            if request.url.host == "www.portal.example":
+                return httpx.Response(200, text=listing_page, request=request)
+            return httpx.Response(200, text=homepage, request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        ) as client:
+            result = await audit_website("https://example.be", client=client)
+
+        assert result.notes == ""
+        assert result.platform is None
+        assert result.platform_supported is None
+        assert result.platform_marker is None
+        assert "on_known_platform" not in result.score_breakdown
+        assert "Zabun / SkarabeeCMS" not in result.tech_stack.technologies
+
+    @pytest.mark.usefixtures("fake_ssl_check")
+    async def test_audit_reads_listing_page_on_www_host(self):
+        """A listing page on the www. host of the homepage still counts for the platform."""
+        homepage = '<html><body><a href="https://www.example.be/aanbod">Aanbod</a></body></html>'
+        listing_page = '<html><body><img src="https://files.zabun.be/1.jpg"></body></html>'
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404, request=request)
+            if request.url.path == "/aanbod":
+                return httpx.Response(200, text=listing_page, request=request)
+            return httpx.Response(200, text=homepage, request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        ) as client:
+            result = await audit_website("https://example.be", client=client)
+
+        assert result.notes == ""
+        assert result.platform == "zabun"
+
     async def test_audit_returns_error_notes_on_failure(self):
         """Audit should still return an AuditData with notes on connection error."""
 

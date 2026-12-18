@@ -11,7 +11,9 @@ Runs all 8 checks in sequence:
   8. scoring (combines all into 0-100)
 
 The homepage is fetched once and passed to every check; the listing page is
-fetched once and passed to the listing quality and platform checks.
+fetched once for the listing quality and platform checks; ``count_properties``
+still fetches it itself when the homepage gives no count. The platform check
+reads the listing page only when it is on the homepage's host.
 
 Uses httpx for HTTP requests, selectolax for HTML parsing.
 Playwright is used on-demand only for JS-heavy sites (when anti-scraping
@@ -94,6 +96,12 @@ async def _fetch_listing_page(
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         logger.debug("Listing page fetch failed for %s: %s", listing_url, exc)
         return None
+
+
+def _site_host(url: httpx.URL) -> str:
+    """Return the host of a URL in lower case, without a leading ``www.``."""
+    host = url.host.lower()
+    return host.removeprefix("www.")
 
 
 async def audit_website(
@@ -201,7 +209,13 @@ async def audit_website(
         # 10. Real estate platform detection
         logger.info("Auditing %s — platform detection...", url)
         pages = [response.text]
-        if listing_response is not None and listing_response.status_code < 400:
+        # A listing link can lead to another site (a portal, a partner office);
+        # its markers say nothing about this website's platform.
+        if (
+            listing_response is not None
+            and listing_response.status_code < 400
+            and _site_host(listing_response.url) == _site_host(response.url)
+        ):
             pages.append(listing_response.text)
         platform = detect_platform(pages)
         audit.platform = platform.platform
