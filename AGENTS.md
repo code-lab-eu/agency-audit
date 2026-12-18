@@ -76,5 +76,6 @@ syntax errors on PEP 695 generics.
 - The work is complete when its pull request exists and all required CI checks
   pass: work on a branch without a pull request is never reviewed or merged. A
   human reviews and merges the pull request; never merge it yourself.
-- Never push to `master`. A trivial change in a session with the developer has
-  no branch and no pull request: commit it on `master`; the developer pushes it.
+- Never push to `master`: it is protected. A trivial change in a session with
+  the developer, such as a fix to a rule or a skill, needs no Phorge task, but
+  still a branch and a pull request, opened in the same session.
