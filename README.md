@@ -390,6 +390,9 @@ read:
   default, in discovery order: its websites pending, auditing, audited and
   failed, the pending ones left after 3 audit attempts (never audited), its
   cities, its average score and the refresh of its places
+- `get_tick_runs`: the latest runs of the tick, newest first: their start, end
+  and duration, their audits and refresh, and the seconds per audited website of
+  a run without a refresh
 
 Register it in Claude Code, with the basic-auth password of `agencyaudit.lan` in
 `AGENCYAUDIT_PASSWORD`:

@@ -179,9 +179,10 @@ async def run_reaudits(
     pool = await get_pool()
     await pool.execute(
         """INSERT INTO audit_log
-           (country, run_type, finished_at, duration_seconds,
+           (country, run_type, started_at, finished_at, duration_seconds,
             items_processed, items_succeeded, items_failed, summary)
-           VALUES ($1, 'reaudit', now(), $2, $3, $4, $5, $6::jsonb)""",
+           VALUES ($1, 'reaudit', now() - make_interval(secs => $2::numeric(8,2)), now(),
+                   $2, $3, $4, $5, $6::jsonb)""",
         country_val,
         round(time.monotonic() - started_at, 2),
         succeeded + failed,
