@@ -1300,9 +1300,9 @@ async def test_overview_stats(_app_pool: asyncpg.Pool) -> None:
 
 @pytest.mark.asyncio
 async def test_country_list(_app_pool: asyncpg.Pool) -> None:
-    from agency_audit.web.app import _country_list
+    from agency_audit.countries import country_list
 
-    result = await _country_list(_app_pool)
+    result = await country_list(_app_pool)
 
     # Every country, the inactive ones too, in discovery order.
     assert len(result) == 44
@@ -1324,13 +1324,13 @@ async def test_country_list(_app_pool: asyncpg.Pool) -> None:
     assert [r for r in result if r["iso"] == "DE"][0]["coverage"] is None
     assert bg["websites_total"] == 0  # no websites yet
 
-    assert await _country_list(_app_pool, "BG") == [bg]
+    assert await country_list(_app_pool, "BG") == [bg]
 
 
 @pytest.mark.asyncio
 async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
     """Country list with websites reflecting real JOIN aggregates."""
-    from agency_audit.web.app import _country_list
+    from agency_audit.countries import country_list
 
     async with _app_pool.acquire() as conn:
         # Resolve Sofia's actual ID.
@@ -1351,13 +1351,13 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
         await link_city(conn, website_id, sofia_id)
 
     # A website without a Phorge task does not cover its city.
-    result = await _country_list(_app_pool)
+    result = await country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
     assert bg["cities_covered"] == 0
 
     async with _app_pool.acquire() as conn:
         await conn.execute("UPDATE websites SET phorge_task_id = 1426 WHERE id = $1", website_id)
-    result = await _country_list(_app_pool)
+    result = await country_list(_app_pool)
     bg = [r for r in result if r["iso"] == "BG"][0]
     assert bg["cities_covered"] == 1
     assert bg["coverage"] == 5.0
@@ -1369,8 +1369,8 @@ async def test_country_list_with_websites(_app_pool: asyncpg.Pool) -> None:
 @pytest.mark.asyncio
 async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool) -> None:
     """A website linked to two cities of a country counts once in its average score."""
+    from agency_audit.countries import country_list
     from agency_audit.loop.tracking import get_progress
-    from agency_audit.web.app import _country_list
 
     async with _app_pool.acquire() as conn:
         sofia_id = await conn.fetchval(
@@ -1398,7 +1398,7 @@ async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool)
         await link_city(conn, b_id, sofia_id)
 
     # (80 + 20) / 2, not (80 + 80 + 20) / 3.
-    bg = next(r for r in await _country_list(_app_pool) if r["iso"] == "BG")
+    bg = next(r for r in await country_list(_app_pool) if r["iso"] == "BG")
     assert bg["websites_audited"] == 2
     assert float(bg["avg_score"]) == 50.0
 
@@ -1406,6 +1406,41 @@ async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool)
     bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
     assert bg_progress["websites_audited"] == 2
     assert bg_progress["avg_score"] == 50.0
+
+
+@pytest.mark.asyncio
+async def test_progress_shows_the_country_average_of_country_list(
+    _app_pool: asyncpg.Pool,
+) -> None:
+    """get_progress shows the two-decimal average of country_list, not a re-rounded one."""
+    from agency_audit.countries import country_list
+    from agency_audit.loop.tracking import get_progress
+
+    async with _app_pool.acquire() as conn:
+        sofia_id = await conn.fetchval(
+            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
+        )
+        for i, score in enumerate((52, 52, 52, 53)):
+            website_id = await conn.fetchval(
+                """\
+                INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
+                VALUES ($1, $2, $3, $4, 'audited', now())
+                RETURNING id\
+                """,
+                f"https://tie{i}.example.com",
+                f"tie{i}.example.com",
+                f"Tie {i}",
+                score,
+            )
+            await link_city(conn, website_id, sofia_id)
+
+    bg = next(r for r in await country_list(_app_pool) if r["iso"] == "BG")
+    assert float(bg["avg_score"]) == 52.25
+
+    progress = await get_progress()
+    bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
+    # Python's round(52.25, 1) would give 52.2.
+    assert bg_progress["avg_score"] == 52.25
 
 
 @pytest.mark.asyncio
@@ -1496,8 +1531,9 @@ async def test_city_counts_leave_out_cities_below_threshold(
     _app_pool: asyncpg.Pool,
 ) -> None:
     """A city below the threshold, or without population, is in no city count."""
+    from agency_audit.countries import country_list
     from agency_audit.loop.tracking import get_progress
-    from agency_audit.web.app import _country_list, _overview_stats
+    from agency_audit.web.app import _overview_stats
 
     base = await _baseline(_app_pool)
     async with _app_pool.acquire() as conn:
@@ -1507,7 +1543,7 @@ async def test_city_counts_leave_out_cities_below_threshold(
     stats = await _overview_stats(_app_pool)
     assert stats["cities_total"] == base["total_cities"]
 
-    bg = await _country_list(_app_pool, "BG")
+    bg = await country_list(_app_pool, "BG")
     assert bg[0]["cities"] == base["total_cities"]
 
     progress = await get_progress()
@@ -2152,7 +2188,8 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
 
 
 async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connection) -> None:
-    """A FastMCP client lists the tools at /mcp and calls ``get_stats``.
+    """A FastMCP client lists the tools at /mcp and calls ``get_stats`` and
+    ``get_country_progress``.
 
     ``httpx.ASGITransport`` sends no lifespan events, so the test runs the
     lifespan of the app, which starts the session manager of the MCP server.
@@ -2193,6 +2230,7 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
     async with app.router.lifespan_context(app), fastmcp.Client(transport) as mcp_client:
         tools = await mcp_client.list_tools()
         result = await mcp_client.call_tool("get_stats")
+        progress = await mcp_client.call_tool("get_country_progress")
 
     assert responses
     for method, path, status, content_type, session_id in responses:
@@ -2203,10 +2241,17 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
             None,
         )
         assert status in (200, 202)
-    assert {tool.name for tool in tools} == {"get_stats"}
+    assert {tool.name for tool in tools} == {"get_country_progress", "get_stats"}
     assert result.data == {
         "websites_discovered": 1,
         "websites_audited": 1,
         "websites_pending": 0,
         "average_score": 60.0,
     }
+    # The rows of the active countries arrive as JSON.
+    assert [country["iso"] for country in progress.structured_content["result"]] == [
+        "ES",
+        "BE",
+        "BG",
+        "RS",
+    ]

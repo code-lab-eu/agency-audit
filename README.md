@@ -386,6 +386,10 @@ read:
 
 - `get_stats`: the websites discovered, audited and pending, and their average
   score
+- `get_country_progress(active_only=True)`: per country, the active ones by
+  default, in discovery order: its websites pending, auditing, audited and
+  failed, the pending ones left after 3 audit attempts (never audited), its
+  cities, its average score and the refresh of its places
 
 Register it in Claude Code, with the basic-auth password of `agencyaudit.lan` in
 `AGENCYAUDIT_PASSWORD`:
