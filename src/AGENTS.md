@@ -39,9 +39,9 @@ tables:
 - `osm.py`: the Geofabrik extracts and the agencies read from them
 - `cities.py`: cities as Overture localities, the area of a country, the city of
   a place (`locate`)
-- `loop/tick.py`: the daily run
+- `loop/tick.py`: the tick
 - `loop/audits.py`: the audit of one claimed website and the audit workers,
-  shared by the daily run, the country loop, the re-audits and the dashboard
+  shared by the tick, the country loop, the re-audits and the dashboard
 - `audit/scoring.py`: where the scoring weights are read from; adjust them in
   `audit/scoring_config.yaml`
 - `migrations/*.sql`: the tables and columns, in the header comment of the

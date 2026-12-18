@@ -2,7 +2,7 @@
 
 :func:`audit_and_store_website` audits a website and stores the outcome;
 :func:`audit_claimed_websites` runs workers that claim websites one at a time
-and audit them. The country loop, the daily run, the re-audits and the
+and audit them. The country loop, the tick, the re-audits and the
 dashboard's per-website audit button all audit through them, so all behave
 identically. :func:`store_audit_result` stores a successful audit for them
 and for ``agency-audit audit --output db``.

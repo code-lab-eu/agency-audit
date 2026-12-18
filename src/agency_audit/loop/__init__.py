@@ -1,12 +1,12 @@
 """Operational loop — ties discovery and audit together for continuous processing.
 
 Modules:
-    audits:       The audit of one claimed website, shared by the daily run, the
+    audits:       The audit of one claimed website, shared by the tick, the
                   country loop, the re-audits and the dashboard
     orchestrator:  Country-by-country discovery scheduler, end-to-end loop execution
     qc:           Quality control checks (suspicious scores, duplicates, manual review)
     reaudit:      Re-audits of websites audited more than AGENCY_AUDIT_REAUDIT_DAYS ago
-    tick:         The daily bounded audit and discovery run
+    tick:         The bounded audit and discovery run, started by a timer
     tracking:     Progress tracking via audit_log
     retry:        Error recovery with exponential backoff (3 retries max)
 """

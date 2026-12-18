@@ -1,4 +1,4 @@
-"""Tests for the daily run (``agency_audit.loop.tick``).
+"""Tests for the tick (``agency_audit.loop.tick``).
 
 Each test runs in a transaction that the ``pool_conn`` fixture (conftest.py)
 rolls back at teardown, seeded with the canonical countries (active: ES, BE,
@@ -48,7 +48,7 @@ async def _audited(pool: asyncpg.Pool, website_id: int, url: str) -> str | None:
 def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     # One worker: the pool of pool_conn has one connection.
     monkeypatch.setattr(settings, "audit_concurrency", 1)
-    monkeypatch.setattr(settings, "daily_audit_limit", 100)
+    monkeypatch.setattr(settings, "tick_audit_limit", 100)
     monkeypatch.setattr(settings, "reaudit_days", 180)
     monkeypatch.setattr(settings, "discovery_sources", [])
 
@@ -162,7 +162,7 @@ class TestAudit:
     ) -> None:
         """The workers share the limit."""
         monkeypatch.setattr(settings, "audit_concurrency", 3)
-        monkeypatch.setattr(settings, "daily_audit_limit", 4)
+        monkeypatch.setattr(settings, "tick_audit_limit", 4)
         for n in range(10):
             await _add_website(fresh_db, f"site{n}")
 

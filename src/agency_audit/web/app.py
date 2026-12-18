@@ -587,7 +587,7 @@ async def htmx_stats(request: Request):
 async def htmx_country_active(request: Request, iso: str, active: bool = Form(...)):
     """Activate (*active* true) or deactivate the country, and return its row.
 
-    The daily run refreshes and audits the active countries only.  The value
+    The tick refreshes and audits the active countries only.  The value
     is set, not flipped, so that a repeated request changes nothing.
     """
     pool = await get_pool()
