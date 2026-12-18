@@ -1409,6 +1409,41 @@ async def test_country_average_counts_each_website_once(_app_pool: asyncpg.Pool)
 
 
 @pytest.mark.asyncio
+async def test_progress_shows_the_country_average_of_country_list(
+    _app_pool: asyncpg.Pool,
+) -> None:
+    """get_progress shows the two-decimal average of country_list, not a re-rounded one."""
+    from agency_audit.countries import country_list
+    from agency_audit.loop.tracking import get_progress
+
+    async with _app_pool.acquire() as conn:
+        sofia_id = await conn.fetchval(
+            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
+        )
+        for i, score in enumerate((52, 52, 52, 53)):
+            website_id = await conn.fetchval(
+                """\
+                INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
+                VALUES ($1, $2, $3, $4, 'audited', now())
+                RETURNING id\
+                """,
+                f"https://tie{i}.example.com",
+                f"tie{i}.example.com",
+                f"Tie {i}",
+                score,
+            )
+            await link_city(conn, website_id, sofia_id)
+
+    bg = next(r for r in await country_list(_app_pool) if r["iso"] == "BG")
+    assert float(bg["avg_score"]) == 52.25
+
+    progress = await get_progress()
+    bg_progress = next(c for c in progress["per_country"] if c["iso"] == "BG")
+    # Python's round(52.25, 1) would give 52.2.
+    assert bg_progress["avg_score"] == 52.25
+
+
+@pytest.mark.asyncio
 async def test_country_detail(_app_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch) -> None:
     from agency_audit.web.app import _country_detail
 

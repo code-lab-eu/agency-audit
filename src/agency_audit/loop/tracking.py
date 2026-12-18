@@ -307,7 +307,9 @@ async def get_progress() -> dict[str, Any]:
                 "total_cities": r["cities"],
                 "total_websites": r["websites_total"],
                 "websites_audited": r["websites_audited"],
-                "avg_score": round(float(r["avg_score"]), 1),
+                # Already rounded to two decimals by country_list, as on the
+                # Countries page and in get_country_progress: no second rounding.
+                "avg_score": float(r["avg_score"]),
             }
             for r in sorted(per_country, key=lambda r: r["label"])
         ],
