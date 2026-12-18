@@ -767,6 +767,51 @@ async def test_website_detail_listings_price_location_yes(
     assert re.search(r"Listings Have Location.*?✓ Yes.*?Listings Have Images", html, re.DOTALL)
 
 
+@pytest.mark.parametrize(
+    ("platform", "supported", "marker", "expected"),
+    [
+        ("zabun", True, r"\.zabun\.be\b", "Zabun / SkarabeeCMS"),
+        ("houzez", False, "wp-content/themes/houzez", "Houzez (WordPress theme)"),
+        (None, None, None, None),
+    ],
+)
+async def test_website_detail_platform(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    platform: str | None,
+    supported: bool | None,
+    marker: str | None,
+    expected: str | None,
+) -> None:
+    """The detail page shows the platform label, its support and the matched marker."""
+    audit_data = {
+        "score": 50,
+        "platform": platform,
+        "platform_supported": supported,
+        "platform_marker": marker,
+    }
+    website_id = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
+        " last_audited_at) VALUES ($1, $2, 'Platform Agency', 50, $3, 'audited', now())"
+        " RETURNING id",
+        "https://platform-test.example.com",
+        "platform-test.example.com",
+        json.dumps(audit_data),
+    )
+
+    response = await client.get(f"/website/{website_id}")
+
+    assert response.status_code == 200
+    row = response.text.split("<td>Platform</td>")[1].split("</tr>")[0]
+    if expected is None:
+        assert "supported" not in row
+    else:
+        assert expected in row
+        assert ("supported by the scraper" in row) is supported
+        assert ("not supported" in row) is not supported
+        assert f'<small class="text-muted">{marker}</small>' in row
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Discovery per city is gone
 # ──────────────────────────────────────────────────────────────────────

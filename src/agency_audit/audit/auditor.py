@@ -1,13 +1,17 @@
 """Main auditor module — orchestrates all audit checks for a website.
 
-Runs all 7 checks in sequence:
+Runs all 8 checks in sequence:
   1. robots.txt fetch & parse
   2. anti-scraping detection
   3. API detection
   4. property count
   5. listing quality
   6. tech stack detection
-  7. scoring (combines all into 0-100)
+  7. real estate platform detection (homepage and listing page)
+  8. scoring (combines all into 0-100)
+
+The homepage is fetched once and passed to every check; the listing page is
+fetched once and passed to the listing quality and platform checks.
 
 Uses httpx for HTTP requests, selectolax for HTML parsing.
 Playwright is used on-demand only for JS-heavy sites (when anti-scraping
@@ -28,6 +32,7 @@ from agency_audit.audit.anti_scraping import detect_anti_scraping
 from agency_audit.audit.api_detection import detect_api
 from agency_audit.audit.listing_quality import assess_listing_quality
 from agency_audit.audit.models import AuditData
+from agency_audit.audit.platform_detection import detect_platform, platform_label
 from agency_audit.audit.property_count import _find_listing_page_url, count_properties
 from agency_audit.audit.robots import fetch_robots_txt
 from agency_audit.audit.scoring import compute_score, load_scoring_config
@@ -76,6 +81,19 @@ def _detect_language(html_text: str, headers: httpx.Headers) -> str | None:
             return lang.strip().lower()[:2]
 
     return None
+
+
+async def _fetch_listing_page(
+    listing_url: str | None, client: httpx.AsyncClient
+) -> httpx.Response | None:
+    """Fetch the listing page, or return None when there is none or the fetch fails."""
+    if listing_url is None:
+        return None
+    try:
+        return await client.get(listing_url, timeout=settings.audit_http_timeout)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        logger.debug("Listing page fetch failed for %s: %s", listing_url, exc)
+        return None
 
 
 async def audit_website(
@@ -172,14 +190,28 @@ async def audit_website(
         # 9. Listing quality
         logger.info("Auditing %s — listing quality...", url)
         listing_url = _find_listing_page_url(url, response.text)
+        listing_response = await _fetch_listing_page(listing_url, client)
         audit.listing_quality = await assess_listing_quality(
             url,
             homepage_response=response,
-            listing_url=listing_url,
+            listing_response=listing_response,
             client=client,
         )
 
-        # 10. Compute score
+        # 10. Real estate platform detection
+        logger.info("Auditing %s — platform detection...", url)
+        pages = [response.text]
+        if listing_response is not None and listing_response.status_code < 400:
+            pages.append(listing_response.text)
+        platform = detect_platform(pages)
+        audit.platform = platform.platform
+        audit.platform_supported = platform.supported
+        audit.platform_marker = platform.platform_marker
+        label = platform_label(platform.platform)
+        if label and label not in audit.tech_stack.technologies:
+            audit.tech_stack.technologies.append(label)
+
+        # 11. Compute score
         logger.info("Auditing %s — computing score...", url)
         if scoring_config is None:
             scoring_config = load_scoring_config()

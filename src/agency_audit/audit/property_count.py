@@ -69,6 +69,9 @@ LISTING_PATH_PATTERNS = [
     r"/haeuser",
     r"/immobilien",
     r"/nieruchomosci",
+    r"/te-koop",
+    r"/aanbod",
+    r"/a-vendre",
 ]
 
 

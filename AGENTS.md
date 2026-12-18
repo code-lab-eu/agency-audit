@@ -11,7 +11,7 @@ Radar and never of that mechanism. It publishes nothing; audit results stay in
 its database and dashboard.
 
 Core flow: refresh the places of a country from the discovery sources (Overture
-Maps Places, OpenStreetMap) → audit each site with 7 checks → score 0–100 →
+Maps Places, OpenStreetMap) → audit each site with 8 checks → score 0–100 →
 re-audit stale entries. `agency-audit tick`, the tick that a timer starts,
 refreshes one country per new source release, audits, and re-audits with the
 audits left of its limit per run; `agency-audit run` runs the full loop

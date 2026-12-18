@@ -35,6 +35,9 @@ listings_have_images: 5
 listings_have_descriptions: 5
 has_property_map: 5
 
+# real estate platform — bonus for any detected platform, supported or not
+on_known_platform: 10
+
 # performance
 response_time_fast: 5   # < 500ms
 response_time_slow: -5  # > 3000ms
