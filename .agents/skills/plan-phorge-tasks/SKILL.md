@@ -26,6 +26,11 @@ branches, commits and pull requests, and what may happen to stored data ("Data
 is disposable"). Every task you write follows it, and "How tasks are filed"
 below.
 
+Search Phorge, and `docs/planning/initiatives/` of
+`code-lab-eu/real_estate_scraper`, where drafts for agency-audit are planned,
+for work this plan would repeat; a task that files such a draft says so and
+replaces it.
+
 ## How tasks are filed
 
 Work is tracked as Phorge tasks in the project "Real estate scraper" (slug
