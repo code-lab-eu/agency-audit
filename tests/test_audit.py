@@ -2788,9 +2788,7 @@ class TestFullAuditor:
     async def test_audit_ignores_platform_of_listing_page_on_another_host(self):
         """A listing link to another domain does not give its platform to this website."""
         homepage = (
-            "<html><body>"
-            '<a href="https://www.portal.example/nl/te-koop">Te koop</a>'
-            "</body></html>"
+            '<html><body><a href="https://www.portal.example/nl/te-koop">Te koop</a></body></html>'
         )
         listing_page = '<html><body><img src="https://files.zabun.be/1.jpg"></body></html>'
 
