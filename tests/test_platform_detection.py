@@ -60,6 +60,13 @@ def test_zabun_url_encoded_in_next_image() -> None:
     assert detect_platform([html]).platform == "zabun"
 
 
+def test_platform_from_decoded_host_only() -> None:
+    """A host that matches only after URL-decoding, with encoded dots, gives zabun."""
+    html = '<img src="/_next/image?url=https%3A%2F%2Ffiles%2Ezabun%2Ebe%2F1.jpg&amp;w=64">'
+    assert not re.search(r"\.zabun\.be\b", html, re.IGNORECASE)
+    assert detect_platform([html]).platform == "zabun"
+
+
 def test_hosts_are_url_decoded() -> None:
     """_hosts reads every URL of src, href and srcset, also URL-encoded ones."""
     html = (
