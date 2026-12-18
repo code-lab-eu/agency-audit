@@ -140,10 +140,10 @@ class TestSettingsDefaults:
         assert s.audit_concurrency == 5
 
     def test_tick_defaults(self, cd_tmp_path, monkeypatch):
-        for var in ("AGENCY_AUDIT_DAILY_AUDIT_LIMIT", "AGENCY_AUDIT_REAUDIT_DAYS"):
+        for var in ("AGENCY_AUDIT_TICK_AUDIT_LIMIT", "AGENCY_AUDIT_REAUDIT_DAYS"):
             monkeypatch.delenv(var, raising=False)
         s = Settings()
-        assert s.daily_audit_limit == 100
+        assert s.tick_audit_limit == 100
         assert s.reaudit_days == 180
 
     def test_reaudit_days_from_env(self, monkeypatch):
@@ -205,7 +205,7 @@ class TestSettingsEnvFile:
             "AGENCY_AUDIT_PG_HOST",
             "AGENCY_AUDIT_PG_PORT",
             "AGENCY_AUDIT_LOG_LEVEL",
-            "AGENCY_AUDIT_DAILY_AUDIT_LIMIT",
+            "AGENCY_AUDIT_TICK_AUDIT_LIMIT",
         ):
             monkeypatch.delenv(var, raising=False)
         env_file = tmp_path / ".env"
@@ -213,14 +213,14 @@ class TestSettingsEnvFile:
             "AGENCY_AUDIT_PG_HOST=envfilehost\n"
             "AGENCY_AUDIT_PG_PORT=9999\n"
             "AGENCY_AUDIT_LOG_LEVEL=DEBUG\n"
-            "AGENCY_AUDIT_DAILY_AUDIT_LIMIT=42\n"
+            "AGENCY_AUDIT_TICK_AUDIT_LIMIT=42\n"
         )
         monkeypatch.chdir(tmp_path)
         s = Settings(_env_file=env_file)
         assert s.pg_host == "envfilehost"
         assert s.pg_port == 9999
         assert s.log_level == "DEBUG"
-        assert s.daily_audit_limit == 42
+        assert s.tick_audit_limit == 42
 
     def test_env_file_partial_overrides(self, tmp_path, monkeypatch):
         """A .env file with partial settings keeps defaults for unset fields."""

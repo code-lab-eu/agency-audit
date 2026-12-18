@@ -456,13 +456,13 @@ async def test_country_active_switch_activates_and_deactivates_the_country(
     )
     assert _country_rows(activated.text)["DE"] == "4 Germany (DE) — 0 / 0 — —"
     assert _active_switch(activated.text, "DE") == (True, "Deactivate Germany")
-    assert 'if (!confirm("Deactivate Germany? The daily run' in activated.text
+    assert 'if (!confirm("Deactivate Germany? The tick' in activated.text
     assert 'hx-vals=\'{"active": "false"}\'' in activated.text
     assert again.text == activated.text
 
     assert deactivated.status_code == 200
     assert _active_switch(deactivated.text, "DE") == (False, "Activate Germany")
-    assert 'if (!confirm("Activate Germany? The daily run' in deactivated.text
+    assert 'if (!confirm("Activate Germany? The tick' in deactivated.text
     assert 'hx-vals=\'{"active": "true"}\'' in deactivated.text
     assert 'hx-post="/htmx/country/DE/active"' in deactivated.text
     assert await pool_conn.fetchval("SELECT active FROM countries WHERE iso = 'DE'") is False

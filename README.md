@@ -63,8 +63,8 @@ agency-audit application serving the dashboard.
    ```
 
    `import-cities` reads the [cities](#cities) and the areas of the active
-   countries from Overture Maps; the daily run imports them for a country that
-   is activated later.
+   countries from Overture Maps; the tick imports them for a country that is
+   activated later.
 
 4. Verify everything is running:
 
@@ -77,11 +77,11 @@ agency-audit application serving the dashboard.
 
 **Prerequisites:** Linux with systemd and Podman 6.1 or newer.
 
-The unit files are in `quadlet/`: the image build, the application, the daily
-run, the PostgreSQL container with its volume, and their network. The timer of
-the daily run is in `systemd/`, because Quadlet does not generate timers. Only
-the dashboard is published, on `127.0.0.1:8000`; the database is not reachable
-from the host.
+The unit files are in `quadlet/`: the image build, the application, the tick,
+the PostgreSQL container with its volume, and their network. The timer of the
+tick is in `systemd/`, because Quadlet does not generate timers. Only the
+dashboard is published, on `127.0.0.1:8000`; the database is not reachable from
+the host.
 
 1. Create the database password and the Conduit API token of the Phorge bot
    account as podman secrets:
@@ -112,10 +112,10 @@ from the host.
    podman exec agency-audit agency-audit import-cities
    ```
 
-4. Schedule the [daily run](#daily-run). Quadlet generates
-   `agency-audit-tick.service` from `quadlet/agency-audit-tick.container`; the
-   timer `systemd/agency-audit-tick.timer` starts it every night between 03:00
-   and 04:00, and at the next start of your user instance after a missed run.
+4. Schedule the [tick](#tick). Quadlet generates `agency-audit-tick.service`
+   from `quadlet/agency-audit-tick.container`; the timer
+   `systemd/agency-audit-tick.timer` starts it every night between 03:00 and
+   04:00, and at the next start of your user instance after a missed run.
    `systemctl enable` with a full path links the timer into
    `~/.config/systemd/user/` and enables it:
 
@@ -221,11 +221,11 @@ with coordinates get their city again.
 
 ### Discover agencies
 
-Refreshes the places of countries now, as the [daily run](#daily-run) does one
-country at a time: each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` refreshes a
-country from its latest release, unless the country already has that release. A
-refresh that fails changes nothing and is stored, as in the daily run, and the
-command exits with status 1.
+Refreshes the places of countries now, as the [tick](#tick) does one country at
+a time: each source of `AGENCY_AUDIT_DISCOVERY_SOURCES` refreshes a country from
+its latest release, unless the country already has that release. A refresh that
+fails changes nothing and is stored, as in the tick, and the command exits with
+status 1.
 
 ```bash
 # The active countries
@@ -275,9 +275,9 @@ agency-audit run-all
 agency-audit run-all --countries "BG,RO,GR"
 ```
 
-### Daily run
+### Tick
 
-`agency-audit tick` is the command to schedule once a day. It does a bounded
+`agency-audit tick` is the command to schedule on a timer. It does a bounded
 amount of work:
 
 1. Return stale claims: a website whose last 3 audits failed to `failed`, any
@@ -325,8 +325,8 @@ amount of work:
    of the last refresh of each source, and the attempt that failed since, with
    its error. When every active country has the latest release, the run only
    audits.
-3. Audit up to `AGENCY_AUDIT_DAILY_AUDIT_LIMIT` (default 100) pending websites
-   of the active countries, lowest `discovery_rank` first; within a country, the
+3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 100) pending websites of
+   the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.
 4. Re-audit, with the part of that limit that the new audits did not use, the
    websites of the active countries last audited more than
@@ -368,10 +368,10 @@ the target of 20%, and its websites audited of all. A city is covered when it
 has an agency in Real Estate Radar; today, a website with a Phorge task
 (`websites.phorge_task_id`). The next country is activated when the current one
 reaches the target. Its switch sets `active`, after a confirmation: the
-[daily run](#daily-run) refreshes and audits the active countries only.
+[tick](#tick) refreshes and audits the active countries only.
 
 The ↻ button of a website on the page of a country or city audits it again with
-the rules of the daily run: a failed audit of a website audited before keeps its
+the rules of the tick: a failed audit of a website audited before keeps its
 score and status, until the third failure in a row marks it `failed`. A ⚠ next
 to the status of a website, and the line "Last Audit Error" on its page, show
 the error of its last audit when that audit failed; a successful audit removes
@@ -409,7 +409,7 @@ agency-audit qc --action list-review
 
 # The websites due for a re-audit, oldest audit first
 agency-audit reaudit --action queue --country BG
-# Re-audit them now, as the daily run does (--interval overrides
+# Re-audit them now, as the tick does (--interval overrides
 # AGENCY_AUDIT_REAUDIT_DAYS; `run --reaudit-days` and `run-all --reaudit-days`
 # too)
 agency-audit reaudit --action trigger --limit 50

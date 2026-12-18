@@ -497,7 +497,7 @@ def discover(
     Each source of AGENCY_AUDIT_DISCOVERY_SOURCES refreshes the country from its
     latest release, unless the country already has that release; the places it
     does not find any more are deleted and the websites rebuilt. A failed
-    refresh changes nothing and is stored, as in the daily run; the command then
+    refresh changes nothing and is stored, as in the tick; the command then
     exits 1.
     """
     from agency_audit.sources import refresh_country
@@ -720,13 +720,13 @@ def run_all_cmd(
     asyncio.run(_run())
 
 
-# --- tick (daily run) --------------------------------------------------------
+# --- tick --------------------------------------------------------------------
 
 
 @app.command("tick")
 def tick_cmd():
-    """Daily run: refresh the places of one country when a source has a newer release, then
-    audit up to AGENCY_AUDIT_DAILY_AUDIT_LIMIT websites."""
+    """Tick: refresh the places of one country when a source has a newer release, then
+    audit up to AGENCY_AUDIT_TICK_AUDIT_LIMIT websites."""
     settings.ensure_ready_for("db")
     settings.ensure_ready_for("audit")
 

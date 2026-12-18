@@ -90,10 +90,10 @@ class Settings(BaseSettings):
     # 'pending' when it has no previous audit, else to 'audited'.
     claim_timeout_minutes: int = 120
 
-    # -- Daily tick -----------------------------------------------------------
+    # -- Tick -----------------------------------------------------------------
     # Websites audited by one `agency-audit tick` run: new audits first, then
     # re-audits with what the new audits left.
-    daily_audit_limit: int = 100
+    tick_audit_limit: int = 100
     # Age in days of the last audit of a website after which `agency-audit
     # tick`, `run`, `run-all` and `reaudit` re-audit it.
     reaudit_days: int = 180

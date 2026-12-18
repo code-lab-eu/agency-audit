@@ -1,6 +1,6 @@
-"""The daily run: ``agency-audit tick``.
+"""The tick: ``agency-audit tick``.
 
-Each run does a bounded amount of work, so a daily timer keeps the index
+Each run does a bounded amount of work, so a timer keeps the index
 current and grows the audits at a steady pace:
 
 1. Release stale claims: a website whose last 3 audits failed returns to
@@ -14,7 +14,7 @@ current and grows the audits at a steady pace:
    (:mod:`agency_audit.sources`).  A failed refresh changes nothing; it is
    stored, and the country is tried again after ``RETRY_AFTER``, once the
    countries whose refresh did not fail are refreshed.
-3. Audit up to ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT`` pending websites of the
+3. Audit up to ``AGENCY_AUDIT_TICK_AUDIT_LIMIT`` pending websites of the
    active countries, in ``discovery_rank`` order.
 4. Re-audit, with the part of that limit that the new audits did not use, the
    websites of the active countries audited more than
@@ -96,14 +96,14 @@ async def run_tick(audit_limit: int | None = None) -> TickResult:
 
     Args:
         audit_limit: Maximum number of websites to audit and re-audit; defaults
-            to ``AGENCY_AUDIT_DAILY_AUDIT_LIMIT``.
+            to ``AGENCY_AUDIT_TICK_AUDIT_LIMIT``.
 
     Returns:
         The outcome, also written to ``audit_log``.
     """
     started_at = time.monotonic()
     if audit_limit is None:
-        audit_limit = settings.daily_audit_limit
+        audit_limit = settings.tick_audit_limit
     result = TickResult()
 
     result.released_websites = await release_stale_claims()
