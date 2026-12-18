@@ -2152,7 +2152,7 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
 
 
 async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connection) -> None:
-    """A FastMCP client lists the tools at /mcp and calls ``get_stats``.
+    """A FastMCP client lists the tools at /mcp and calls ``get_stats`` and ``get_tick_runs``.
 
     ``httpx.ASGITransport`` sends no lifespan events, so the test runs the
     lifespan of the app, which starts the session manager of the MCP server.
@@ -2165,6 +2165,13 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
         INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
         VALUES ('https://test-mcp-example.com/', 'test-mcp-example.com', 'MCP Agency', 60,
                 'audited', now())
+        """
+    )
+    await pool_conn.execute(
+        """
+        INSERT INTO audit_log (run_type, finished_at, duration_seconds, summary)
+        VALUES ('tick', '2026-12-18T03:30:00Z', 20,
+                '{"audited": 9, "failed": 1, "source": null}'::jsonb)
         """
     )
 
@@ -2193,6 +2200,7 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
     async with app.router.lifespan_context(app), fastmcp.Client(transport) as mcp_client:
         tools = await mcp_client.list_tools()
         result = await mcp_client.call_tool("get_stats")
+        tick_runs = await mcp_client.call_tool("get_tick_runs", {"limit": 5})
 
     assert responses
     for method, path, status, content_type, session_id in responses:
@@ -2203,10 +2211,15 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
             None,
         )
         assert status in (200, 202)
-    assert {tool.name for tool in tools} == {"get_stats"}
+    assert {tool.name for tool in tools} == {"get_stats", "get_tick_runs"}
     assert result.data == {
         "websites_discovered": 1,
         "websites_audited": 1,
         "websites_pending": 0,
         "average_score": 60.0,
     }
+    [tick_run] = tick_runs.data
+    assert (tick_run["started_at"], tick_run["audit_seconds_per_website"]) == (
+        "2026-12-18T03:29:40+00:00",
+        2.0,
+    )

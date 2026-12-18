@@ -386,6 +386,9 @@ read:
 
 - `get_stats`: the websites discovered, audited and pending, and their average
   score
+- `get_tick_runs`: the latest runs of the tick, newest first: their start, end
+  and duration, their audits and refresh, and the seconds per audited website of
+  a run without a refresh
 
 Register it in Claude Code, with the basic-auth password of `agencyaudit.lan` in
 `AGENCYAUDIT_PASSWORD`:
