@@ -197,21 +197,9 @@ def test_status_badge_known() -> None:
     assert "bg-danger" in result
     assert "Failed" in result
 
-    result = str(_status_badge("skipped"))
-    assert "bg-warning" in result
-    assert "Skipped" in result
-
     result = str(_status_badge("auditing"))
     assert "bg-info" in result
     assert "Auditing" in result
-
-    result = str(_status_badge("found"))
-    assert "bg-primary" in result
-    assert "Found" in result
-
-    result = str(_status_badge("searched"))
-    assert "bg-secondary" in result
-    assert "Searched" in result
 
 
 def test_status_badge_unknown() -> None:

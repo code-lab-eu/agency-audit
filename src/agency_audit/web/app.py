@@ -75,9 +75,6 @@ def _status_badge(status: str) -> str:
         "auditing": "bg-info",
         "audited": "bg-success",
         "failed": "bg-danger",
-        "skipped": "bg-warning",
-        "found": "bg-primary",
-        "searched": "bg-secondary",
     }
     css = mapping.get(status, "bg-secondary")
     label = status.replace("_", " ").title()
