@@ -8,7 +8,7 @@ Each test runs in a transaction that the ``pool_conn`` fixture (conftest.py)
 rolls back at teardown: the canonical countries + 20 BG cities seed is present
 and the mutable tables start empty.  ``get_pool()`` returns a pool over the
 test's connection, and the app runs on the test's event loop, so the app sees
-the rows that the test writes.  Tests seed their own websites / discovery_log
+the rows that the test writes.  Tests seed their own websites / places
 rows and query actual city IDs instead of hard-coding primary keys; no manual
 cleanup is needed and exact-count assertions are safe.
 """
@@ -590,9 +590,10 @@ async def test_city_page_unknown_city_404(
 
 
 async def test_website_detail_route_found(client: httpx.AsyncClient, _test_website: int) -> None:
-    """Website detail page for an existing website."""
+    """Website detail page for an existing website, without the old discovery log."""
     response = await client.get(f"/website/{_test_website}")
     assert response.status_code == 200
+    assert "Discovery Log" not in response.text
 
 
 async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
@@ -1251,7 +1252,6 @@ async def _baseline(pool: asyncpg.Pool) -> dict[str, int]:
             "audited_websites": await conn.fetchval(
                 "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
             ),
-            "total_discovery_log": await conn.fetchval("SELECT COUNT(*) FROM discovery_log"),
         }
 
 
@@ -1515,7 +1515,6 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
     assert len(result["cities"]) == 1
     assert result["cities"][0]["label"] == "Sofia"
     assert result["cities"][0]["sources"] == "osm"
-    assert "discovery_logs" in result
 
 
 @pytest.mark.asyncio
@@ -1557,49 +1556,92 @@ async def test_recent_activity_empty(_app_pool: asyncpg.Pool) -> None:
     from agency_audit.web.app import _recent_activity
 
     result = await _recent_activity(_app_pool)
-    # Pristine database: no discovery_log rows exist yet.
+    # Pristine database: no places exist yet.
     assert result == []
 
 
+async def _seed_found_places(conn: asyncpg.Connection) -> int:
+    """Record three BG places found a day apart; return the id of the website of two.
+
+    The OSM place in Sofia is the newest, then the Overture place in Plovdiv of
+    the same website, then an Overture place without a website.
+    """
+    sofia = await _bg_city_id(conn, "sofia")
+    plovdiv = await _bg_city_id(conn, "plovdiv")
+    await record_place(
+        conn,
+        Place(
+            "overture",
+            "ov-plovdiv",
+            "https://found.example.com/plovdiv",
+            "Found Plovdiv",
+            city_id=plovdiv,
+        ),
+    )
+    recorded = await record_place(
+        conn, Place("osm", "node/7", "https://found.example.com", "Found Sofia", city_id=sofia)
+    )
+    assert recorded is not None
+    await conn.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, city_id, country)"
+        " VALUES ('overture', 'ov-no-site', NULL, NULL, 'No Site', $1, 'BG')",
+        sofia,
+    )
+    await conn.execute(
+        """
+        UPDATE places SET first_seen = now() - CASE source_id
+            WHEN 'node/7' THEN interval '1 day'
+            WHEN 'ov-plovdiv' THEN interval '2 days'
+            ELSE interval '3 days' END
+        """
+    )
+    return recorded.website_id
+
+
 @pytest.mark.asyncio
-async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
+async def test_recent_activity_lists_the_places_found_newest_first(
+    _app_pool: asyncpg.Pool,
+) -> None:
     from agency_audit.web.app import _recent_activity
 
     async with _app_pool.acquire() as conn:
-        # Resolve Sofia's actual ID.
-        sofia_id = await conn.fetchval(
-            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
-        )
-        assert sofia_id is not None
-
-        row = await conn.fetchrow(
-            """\
-            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
-            VALUES ('https://test-activity.example.com', 'test-activity.example.com',
-                'Test Activity', 0, 'pending', NULL)
-            RETURNING id\
-            """
-        )
-        website_id = row["id"]
-        await conn.execute(
-            """\
-            INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-            VALUES ($1, $2, 'overture', 'test query sofia', 'found')\
-            """,
-            sofia_id,
+        website_id = await _seed_found_places(conn)
+        website = await conn.fetchrow(
+            "SELECT url, coalesce(wp.name, w.label) AS label FROM websites w"
+            " JOIN website_place wp ON wp.website_id = w.id WHERE w.id = $1",
             website_id,
         )
 
     result = await _recent_activity(_app_pool, limit=50)
-    # Pristine database: our single insert is the only activity row.
-    assert len(result) == 1
-    entry = result[0]
-    assert entry["search_query"] == "test query sofia"
-    assert entry["website_label"] == "Test Activity"
-    assert entry["agent"] == "overture"
-    assert entry["status"] == "found"
-    assert entry["city_label"] == "Sofia"
-    assert entry["website_url"] == "https://test-activity.example.com"
+
+    assert [
+        (r["source"], r["name"], r["city_label"], r["website_id"], r["website_url"]) for r in result
+    ] == [
+        ("osm", "Found Sofia", "Sofia", website_id, website["url"]),
+        ("overture", "Found Plovdiv", "Plovdiv", website_id, website["url"]),
+        ("overture", "No Site", "Sofia", None, None),
+    ]
+    assert [r["website_label"] for r in result] == [website["label"], website["label"], None]
+    assert result[0]["first_seen"] > result[1]["first_seen"] > result[2]["first_seen"]
+
+    assert [r["name"] for r in await _recent_activity(_app_pool, limit=2)] == [
+        "Found Sofia",
+        "Found Plovdiv",
+    ]
+
+
+async def test_overview_shows_the_places_found(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    website_id = await _seed_found_places(pool_conn)
+
+    for url in ("/", "/htmx/recent-activity"):
+        html = (await client.get(url)).text
+        assert "<th>When</th><th>Source</th><th>Place</th><th>City</th>" in html
+        assert f'<a href="/website/{website_id}">Found Sofia</a>' in html
+        assert "OpenStreetMap" in html
+        assert "Plovdiv" in html
+        assert "No Site" in html
 
 
 # ──────────────────────────────────────────────────────────────────────

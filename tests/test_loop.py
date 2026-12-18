@@ -676,7 +676,7 @@ class TestTracking:
 
         The database is seeded with 44 countries (4 active) and 20 BG cities, 18 of
         them at or above a population threshold of 50,000.
-        Mutable tables (websites, places, discovery_log) are empty, so
+        Mutable tables (websites, places) are empty, so
         website counts are exactly zero.
         """
         from agency_audit.loop.tracking import get_progress

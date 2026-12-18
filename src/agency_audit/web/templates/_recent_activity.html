@@ -1,18 +1,21 @@
 {% if activity %}
 <table class="table table-sm table-hover mb-0">
     <thead class="table-light">
-        <tr><th>When</th><th>Agent</th><th>City</th><th>Query</th><th>Status</th></tr>
+        <tr><th>When</th><th>Source</th><th>Place</th><th>City</th></tr>
     </thead>
     <tbody>
         {% for a in activity %}
         <tr>
-            <td class="small text-muted">{{ a.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-            <td><code>{{ a.agent or '—' }}</code></td>
-            <td>{{ a.city_label or '—' }}</td>
-            <td class="small text-truncate" style="max-width:250px;" title="{{ a.search_query }}">
-                {{ a.search_query or '—' }}
+            <td class="small text-muted">{{ a.first_seen.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td><small>{{ a.source | source_name }}</small></td>
+            <td class="small text-truncate" style="max-width:250px;" title="{{ a.website_url or '' }}">
+                {% if a.website_id %}
+                <a href="/website/{{ a.website_id }}">{{ a.name or a.website_label or a.website_url }}</a>
+                {% else %}
+                {{ a.name or '—' }}
+                {% endif %}
             </td>
-            <td>{{ a.status | status_badge }}</td>
+            <td>{{ a.city_label or '—' }}</td>
         </tr>
         {% endfor %}
     </tbody>
