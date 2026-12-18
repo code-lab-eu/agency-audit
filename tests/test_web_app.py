@@ -2205,8 +2205,8 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
     )
     await pool_conn.execute(
         """
-        INSERT INTO audit_log (run_type, finished_at, duration_seconds, summary)
-        VALUES ('tick', '2026-12-18T03:30:00Z', 20,
+        INSERT INTO audit_log (run_type, started_at, finished_at, duration_seconds, summary)
+        VALUES ('tick', '2026-12-18T03:29:40Z', '2026-12-18T03:30:00Z', 20,
                 '{"audited": 9, "failed": 1, "source": null}'::jsonb)
         """
     )

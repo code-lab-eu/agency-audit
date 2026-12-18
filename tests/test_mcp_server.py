@@ -76,7 +76,8 @@ async def _insert_tick(
     await conn.execute(
         "INSERT INTO audit_log (country, run_type, started_at, finished_at, duration_seconds,"
         " summary, error)"
-        " VALUES ($1, 'tick', $2::text::timestamptz, $2::text::timestamptz, $3, $4::jsonb, $5)",
+        " VALUES ($1, 'tick', $2::text::timestamptz - make_interval(secs => $3::numeric(8,2)),"
+        " $2::text::timestamptz, $3, $4::jsonb, $5)",
         country,
         finished_at,
         duration_seconds,
@@ -117,8 +118,8 @@ async def test_get_tick_runs_newest_first_with_seconds_per_audit(
         country="BG",
     )
     await pool_conn.execute(
-        "INSERT INTO audit_log (run_type, finished_at, duration_seconds)"
-        " VALUES ('full_loop', now(), 10)"
+        "INSERT INTO audit_log (run_type, started_at, finished_at, duration_seconds)"
+        " VALUES ('full_loop', now() - interval '10 seconds', now(), 10)"
     )
 
     runs = await get_tick_runs()

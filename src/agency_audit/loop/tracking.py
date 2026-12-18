@@ -65,9 +65,10 @@ async def log_discovery_run(
     async with pool.acquire() as conn:
         log_id = await conn.fetchval(
             """INSERT INTO audit_log
-               (country, run_type, finished_at, duration_seconds,
+               (country, run_type, started_at, finished_at, duration_seconds,
                 items_processed, items_succeeded, items_failed, summary)
-               VALUES ($1, 'discovery', now(), $2, $3, $4, $5, $6::jsonb)
+               VALUES ($1, 'discovery', now() - make_interval(secs => $2::numeric(8,2)), now(),
+                       $2, $3, $4, $5, $6::jsonb)
                RETURNING id""",
             country,
             round(duration_seconds, 2),
@@ -119,9 +120,10 @@ async def log_audit_run(
 
         log_id = await conn.fetchval(
             """INSERT INTO audit_log
-               (country, run_type, finished_at, duration_seconds,
+               (country, run_type, started_at, finished_at, duration_seconds,
                 items_processed, items_succeeded, items_failed, summary, error)
-               VALUES ($1, 'audit', now(), $2, 1, $3, $4, $5::jsonb, $6)
+               VALUES ($1, 'audit', now() - make_interval(secs => $2::numeric(8,2)), now(),
+                       $2, 1, $3, $4, $5::jsonb, $6)
                RETURNING id""",
             country,
             round(duration_seconds, 2),
@@ -157,9 +159,10 @@ async def log_full_loop_run(
     async with pool.acquire() as conn:
         log_id = await conn.fetchval(
             """INSERT INTO audit_log
-               (country, run_type, finished_at, duration_seconds,
+               (country, run_type, started_at, finished_at, duration_seconds,
                 items_processed, items_succeeded, items_failed, summary)
-               VALUES ($1, 'full_loop', now(), $2, $3, $4, $5, $6::jsonb)
+               VALUES ($1, 'full_loop', now() - make_interval(secs => $2::numeric(8,2)), now(),
+                       $2, $3, $4, $5, $6::jsonb)
                RETURNING id""",
             country,
             round(duration_seconds, 2),
@@ -199,9 +202,10 @@ async def log_tick_run(result: TickResult) -> int:
     pool = await get_pool()
     log_id = await pool.fetchval(
         """INSERT INTO audit_log
-           (country, run_type, finished_at, duration_seconds,
+           (country, run_type, started_at, finished_at, duration_seconds,
             items_processed, items_succeeded, items_failed, summary, error)
-           VALUES ($1, 'tick', now(), $2, $3, $4, $5, $6::jsonb, $7)
+           VALUES ($1, 'tick', now() - make_interval(secs => $2::numeric(8,2)), now(),
+                   $2, $3, $4, $5, $6::jsonb, $7)
            RETURNING id""",
         result.country,
         result.duration_seconds,

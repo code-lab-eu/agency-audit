@@ -121,11 +121,8 @@ async def get_country_progress(active_only: bool = True) -> list[dict[str, Any]]
 # Tool: get_tick_runs
 # ---------------------------------------------------------------------------
 
-# A tick writes its audit_log row when it ends (agency_audit.loop.tracking.
-# log_tick_run), so finished_at is its end and finished_at - duration_seconds
-# its start; started_at, the default now() of the insert, is the end as well.
 _TICK_RUNS = """
-    SELECT finished_at - duration_seconds * interval '1 second' AS started_at,
+    SELECT started_at,
            finished_at,
            duration_seconds::float8 AS duration_seconds,
            (summary->>'released_websites')::int AS released_websites,
