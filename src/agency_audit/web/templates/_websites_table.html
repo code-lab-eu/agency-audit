@@ -1,7 +1,9 @@
-{#- Context: iso, websites_page (WebsitesPage) and pager_url (the page that shows this
-    table). -#}
+{#- Context: websites_page (WebsitesPage), pager_url (the page that shows this table)
+    and pager_query (optional: the query parameters, such as a filter, that every
+    link of the pager keeps). -#}
 {%- macro page_href(number) -%}
-{{ pager_url }}{% if number > 1 %}?page={{ number }}{% endif %}
+{%- set query = ((pager_query or {}).items() | list) + ([("page", number)] if number > 1 else []) -%}
+{{ pager_url }}{% if query %}?{{ query | urlencode }}{% endif %}
 {%- endmacro -%}
 <table class="websites-table table table-sm table-hover mb-0">
     <caption class="caption-top px-2">{{ websites_page.total }} website{{ "s" if websites_page.total != 1 }}</caption>

@@ -1,6 +1,10 @@
-<tr class="position-relative"{% if w.audit_status == 'auditing' %} hx-get="/htmx/country/{{ iso }}/websites/{{ w.id }}/row" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+<tr class="position-relative"{% if w.audit_status == 'auditing' %} hx-get="/htmx/website/{{ w.id }}/row" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
     <td>
         <a href="/website/{{ w.id }}" class="stretched-link fw-bold text-reset text-decoration-none">{{ w.label or w.url }}</a>
+        {% if w.platform %}
+        <span class="badge {{ 'bg-success' if w.platform_supported else 'bg-secondary' }} ms-1 position-relative z-2"
+              title="{{ 'Platform supported by the scraper' if w.platform_supported else 'Platform not supported by the scraper' }}">{{ platform_label(w.platform) }}</span>
+        {% endif %}
         <br><small class="text-muted">{{ w.url }}</small>
     </td>
     <td class="text-end">
@@ -19,7 +23,7 @@
         <span class="spinner-border spinner-border-sm text-info" role="status" aria-label="Auditing"></span>
         {% else %}
         <button class="btn btn-sm btn-outline-primary"
-                hx-post="/htmx/country/{{ iso }}/websites/{{ w.id }}/audit"
+                hx-post="/htmx/website/{{ w.id }}/audit"
                 hx-target="closest tr"
                 hx-swap="outerHTML"
                 title="Run audit"
