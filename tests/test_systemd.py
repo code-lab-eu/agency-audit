@@ -9,7 +9,9 @@ TICK_TIMER = Path(__file__).resolve().parent.parent / "systemd" / "agency-audit-
 def _read_unit(path: Path) -> configparser.ConfigParser:
     """Read a systemd unit file: INI sections of `Key=value` lines, `#` comments.
 
-    Keys keep their case (`OnCalendar`, not `oncalendar`).
+    Keys keep their case (`OnCalendar`, not `oncalendar`). A repeated key raises
+    `DuplicateOptionError`: systemd adds every `OnCalendar=` line as one more
+    trigger, which a single value per key cannot represent.
     """
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     parser.optionxform = str  # type: ignore[assignment,method-assign]
