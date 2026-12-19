@@ -187,7 +187,7 @@ def _check_map(html_text: str) -> bool:
 async def assess_listing_quality(
     base_url: str,
     homepage_response: httpx.Response | None = None,
-    listing_url: str | None = None,
+    listing_response: httpx.Response | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> ListingQualityResult:
     """Assess listing quality of a website.
@@ -197,7 +197,8 @@ async def assess_listing_quality(
     Args:
         base_url: Website URL.
         homepage_response: Optional pre-fetched homepage response.
-        listing_url: Optional listing page URL to check additionally.
+        listing_response: Optional pre-fetched listing page response, checked
+            for the indicators the homepage lacks; ignored with an error status.
         client: Optional httpx.AsyncClient.
 
     Returns:
@@ -240,23 +241,18 @@ async def assess_listing_quality(
         result.has_property_map = _check_map(html_text)
 
         # Also check listing page if provided
-        if listing_url and client:
-            try:
-                listing_resp = await client.get(listing_url, timeout=settings.audit_http_timeout)
-                if listing_resp.status_code < 400:
-                    listing_tree = HTMLParser(listing_resp.text)
-                    if not result.has_prices:
-                        result.has_prices = _has_elements(listing_tree, PRICE_SELECTORS)
-                    if not result.has_locations:
-                        result.has_locations = _has_elements(listing_tree, LOCATION_SELECTORS)
-                    if not result.has_images:
-                        result.has_images = _has_elements(listing_tree, IMAGE_SELECTORS)
-                    if not result.has_descriptions:
-                        result.has_descriptions = _has_elements(listing_tree, DESCRIPTION_SELECTORS)
-                    if not result.has_property_map:
-                        result.has_property_map = _check_map(listing_resp.text)
-            except Exception:
-                pass
+        if listing_response is not None and listing_response.status_code < 400:
+            listing_tree = HTMLParser(listing_response.text)
+            if not result.has_prices:
+                result.has_prices = _has_elements(listing_tree, PRICE_SELECTORS)
+            if not result.has_locations:
+                result.has_locations = _has_elements(listing_tree, LOCATION_SELECTORS)
+            if not result.has_images:
+                result.has_images = _has_elements(listing_tree, IMAGE_SELECTORS)
+            if not result.has_descriptions:
+                result.has_descriptions = _has_elements(listing_tree, DESCRIPTION_SELECTORS)
+            if not result.has_property_map:
+                result.has_property_map = _check_map(listing_response.text)
 
         # Compute quality score (0.0 - 1.0)
         checks = [

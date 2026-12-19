@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Websites — Agency Audit{% endblock %}
+{% block content %}
+<h2 class="mb-4">🔗 Websites</h2>
+
+<nav class="mb-3" aria-label="Platform filter">
+    <span class="text-muted small me-2">Platform:</span>
+    <ul class="nav nav-pills d-inline-flex flex-wrap gap-1 align-middle">
+        {% for value, label in platform_filters %}
+        <li class="nav-item">
+            <a class="nav-link py-1 px-2{{ ' active' if value == platform }}"{% if value == platform %} aria-current="page"{% endif %}
+               href="/websites{% if value %}?platform={{ value | urlencode }}{% endif %}">{{ label }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+</nav>
+
+<div class="card">
+    <div class="card-body p-0">
+        {% include "_websites_table.html" %}
+    </div>
+</div>
+{% endblock %}

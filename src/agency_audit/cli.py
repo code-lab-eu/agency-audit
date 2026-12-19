@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import asyncpg
 import typer
@@ -14,6 +15,9 @@ from agency_audit.config import settings
 from agency_audit.db import close_pool, get_pool
 from agency_audit.logging_config import setup_logging
 from agency_audit.migrations import run_migrations
+
+if TYPE_CHECKING:
+    from agency_audit.audit.models import AuditData
 
 console = Console()
 
@@ -240,6 +244,16 @@ def serve(
 # --- audit -------------------------------------------------------------------
 
 
+def _platform_text(result: AuditData) -> str:
+    """Describe the detected real estate platform of an audit for the audit table."""
+    from agency_audit.audit.platform_detection import platform_label
+
+    if result.platform is None:
+        return "None"
+    support = "supported by the scraper" if result.platform_supported else "not supported"
+    return escape(f"{platform_label(result.platform)} ({support}; marker {result.platform_marker})")
+
+
 @app.command("audit")
 def audit(
     website_id: int = typer.Option(
@@ -250,8 +264,8 @@ def audit(
 ):
     """Run a full audit on a website using the complete audit pipeline.
 
-    Uses all 7 audit modules: robots.txt, anti-scraping, API detection,
-    property count, listing quality, tech stack, and scoring.
+    Uses all 8 audit modules: robots.txt, anti-scraping, API detection,
+    property count, listing quality, tech stack, platform detection, and scoring.
 
     With --output db: stores results in the database (requires --website-id).
     With --output table (default): prints results as a table.
@@ -336,6 +350,7 @@ def audit(
             table.add_row("Framework", result.tech_stack.framework or "Unknown")
             table.add_row("CDN", result.tech_stack.cdn or "None")
             table.add_row("Hosting", result.tech_stack.hosting or "Unknown")
+            table.add_row("Platform", _platform_text(result))
             table.add_row(
                 "Technologies",
                 ", ".join(result.tech_stack.technologies)

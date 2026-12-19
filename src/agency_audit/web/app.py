@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from agency_audit import phorge
+from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.config import settings
 from agency_audit.countries import country_list, refreshes
 from agency_audit.db import get_pool
@@ -75,9 +76,6 @@ def _status_badge(status: str) -> str:
         "auditing": "bg-info",
         "audited": "bg-success",
         "failed": "bg-danger",
-        "skipped": "bg-warning",
-        "found": "bg-primary",
-        "searched": "bg-secondary",
     }
     css = mapping.get(status, "bg-secondary")
     label = status.replace("_", " ").title()
@@ -105,6 +103,7 @@ def _source_name(source: str) -> str:
 
 templates.env.filters["source_name"] = _source_name
 templates.env.globals["phorge_task_url"] = phorge.task_url
+templates.env.globals["platform_label"] = platform_label
 
 
 # --- Query helpers -------------------------------------------------------------
@@ -177,6 +176,14 @@ def _country_row_context() -> dict[str, int]:
 
 WEBSITES_PER_PAGE = 50
 
+# The columns of a row of a Websites table (``_website_row.html``), of websites w with
+# their display places wp.
+_WEBSITE_ROW_COLUMNS = """
+    SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status,
+           w.audit_last_error, w.audit_data->>'platform' AS platform,
+           (w.audit_data->>'platform_supported')::boolean AS platform_supported
+"""
+
 # The websites of country $1, with a place there, or of its city with slug $2 when $2
 # is not NULL, with their display places (wp).
 _WEBSITES_OF_PLACE = """
@@ -189,6 +196,29 @@ _WEBSITES_OF_PLACE = """
           AND ($2::text IS NULL OR ci.slug = $2)
     )
 """
+
+#: The value of the platform filter of the Websites page for every website whose
+#: audit found a platform that the scraper supports.
+SUPPORTED_PLATFORMS = "supported"
+
+# The websites of all countries, with their display places (wp): all of them when $1
+# is NULL, those whose audit found a supported platform when $1 is
+# SUPPORTED_PLATFORMS, else those whose audit found the platform with id $1.
+_WEBSITES_OF_PLATFORM = f"""
+    FROM websites w
+    LEFT JOIN website_place wp ON wp.website_id = w.id
+    WHERE $1::text IS NULL
+       OR ($1 = '{SUPPORTED_PLATFORMS}' AND (w.audit_data->>'platform_supported')::boolean)
+       OR w.audit_data->>'platform' = $1
+"""
+
+#: The choices of the platform filter of the Websites page: its value, None for all
+#: websites, and its label.
+PLATFORM_FILTERS: tuple[tuple[str | None, str], ...] = (
+    (None, "All"),
+    (SUPPORTED_PLATFORMS, "Any supported platform"),
+    *((rule.id, rule.label) for rule in PLATFORM_RULES),
+)
 
 
 @dataclass(frozen=True)
@@ -217,28 +247,43 @@ class WebsitesPage:
         return links
 
 
+async def _websites_page(
+    pool: asyncpg.Pool, websites: str, args: tuple[Any, ...], page: int
+) -> WebsitesPage:
+    """One page of the *websites*, a FROM clause on websites w and website_place wp
+    with the parameters *args*, highest score first. A page number out of range gives
+    the nearest valid page."""
+    limit = len(args) + 1
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        total: int = await conn.fetchval("SELECT count(*) " + websites, *args)
+        last_page = max(1, math.ceil(total / WEBSITES_PER_PAGE))
+        page = min(max(page, 1), last_page)
+        rows = await conn.fetch(
+            _WEBSITE_ROW_COLUMNS
+            + websites
+            + f"ORDER BY w.score DESC, label, w.id LIMIT ${limit} OFFSET ${limit + 1}",
+            *args,
+            WEBSITES_PER_PAGE,
+            (page - 1) * WEBSITES_PER_PAGE,
+        )
+    return WebsitesPage([dict(r) for r in rows], total, page, last_page)
+
+
 async def _country_websites(
     pool: asyncpg.Pool, iso: str, city_slug: str | None = None, page: int = 1
 ) -> WebsitesPage:
     """One page of the websites discovered for a country, or for one of its cities,
     highest score first. A page number out of range gives the nearest valid page."""
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        total: int = await conn.fetchval(
-            "SELECT count(*) " + _WEBSITES_OF_PLACE, iso.upper(), city_slug
-        )
-        last_page = max(1, math.ceil(total / WEBSITES_PER_PAGE))
-        page = min(max(page, 1), last_page)
-        rows = await conn.fetch(
-            "SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status, "
-            "w.audit_last_error "
-            + _WEBSITES_OF_PLACE
-            + "ORDER BY w.score DESC, label, w.id LIMIT $3 OFFSET $4",
-            iso.upper(),
-            city_slug,
-            WEBSITES_PER_PAGE,
-            (page - 1) * WEBSITES_PER_PAGE,
-        )
-    return WebsitesPage([dict(r) for r in rows], total, page, last_page)
+    return await _websites_page(pool, _WEBSITES_OF_PLACE, (iso.upper(), city_slug), page)
+
+
+async def _platform_websites(
+    pool: asyncpg.Pool, platform: str | None = None, page: int = 1
+) -> WebsitesPage:
+    """One page of the websites of all countries, highest score first: all of them when
+    *platform* is None, those on a supported platform when it is
+    ``SUPPORTED_PLATFORMS``, else those on the platform with this id."""
+    return await _websites_page(pool, _WEBSITES_OF_PLATFORM, (platform,), page)
 
 
 async def _city(pool: asyncpg.Pool, country_slug: str, city_slug: str) -> dict[str, Any] | None:
@@ -258,24 +303,17 @@ async def _city(pool: asyncpg.Pool, country_slug: str, city_slug: str) -> dict[s
     return dict(row) if row else None
 
 
-async def _website_row_data(pool: asyncpg.Pool, website_id: int, iso: str) -> dict[str, Any] | None:
-    """One row of a country's Websites table, or None if the website is not in that country."""
+async def _website_row_data(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
+    """One row of a Websites table, or None if no website has this id."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            """
-            SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status,
-                   w.audit_last_error
+            _WEBSITE_ROW_COLUMNS
+            + """
             FROM websites w
             LEFT JOIN website_place wp ON wp.website_id = w.id
             WHERE w.id = $1
-              AND EXISTS (
-                  SELECT 1 FROM places p
-                  LEFT JOIN cities ci ON ci.id = p.city_id
-                  WHERE p.url_key = w.url_key AND coalesce(p.country, ci.country) = $2
-              )
             """,
             website_id,
-            iso.upper(),
         )
     return dict(row) if row else None
 
@@ -392,16 +430,6 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
             website_id,
         )
 
-        discovery_logs = await conn.fetch(
-            """
-            SELECT id, agent, search_query, status, created_at
-            FROM discovery_log
-            WHERE website_id = $1
-            ORDER BY created_at DESC
-            """,
-            website_id,
-        )
-
     import json
 
     audit_data = row["audit_data"]
@@ -413,23 +441,27 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "cities": [dict(c) for c in cities],
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
-        "discovery_logs": [dict(d) for d in discovery_logs],
     }
 
 
 async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str, Any]]:
+    """The places found most recently, newest ``first_seen`` first.
+
+    Each place comes with its source, name, city and website: the website
+    whose ``url_key`` it has, ``None`` for a place without a website.
+    """
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT dl.id, dl.city_id, dl.website_id, dl.agent, dl.search_query,
-                   dl.status, dl.created_at,
+            SELECT p.id, p.source, p.name, p.first_seen, p.city_id,
                    ci.label AS city_label,
+                   w.id AS website_id,
                    coalesce(wp.name, w.label) AS website_label, w.url AS website_url
-            FROM discovery_log dl
-            LEFT JOIN cities ci ON ci.id = dl.city_id
-            LEFT JOIN websites w ON w.id = dl.website_id
+            FROM places p
+            LEFT JOIN cities ci ON ci.id = p.city_id
+            LEFT JOIN websites w ON w.url_key = p.url_key
             LEFT JOIN website_place wp ON wp.website_id = w.id
-            ORDER BY dl.created_at DESC
+            ORDER BY p.first_seen DESC, p.id DESC
             LIMIT $1
             """,
             limit,
@@ -532,10 +564,36 @@ async def city_detail(request: Request, country_slug: str, city_slug: str, page:
         "city_detail.html",
         {
             "city": city,
-            "iso": iso,
             "page": "countries",
             "websites_page": await _country_websites(pool, iso, city_slug, page),
             "pager_url": f"/countries/{country_slug}/{city_slug}",
+        },
+    )
+
+
+@app.get("/websites", response_class=HTMLResponse)
+async def websites(request: Request, platform: str | None = None, page: int = 1):
+    """The websites of all countries, filtered by platform; an unknown platform shows all."""
+    if platform not in {value for value, _ in PLATFORM_FILTERS}:
+        platform = None
+    if platform is None:
+        empty_message = None
+    elif platform == SUPPORTED_PLATFORMS:
+        empty_message = "No website on a supported platform"
+    else:
+        empty_message = "No website on this platform"
+    pool = await get_pool()
+    return templates.TemplateResponse(
+        request,
+        "websites.html",
+        {
+            "page": "websites",
+            "platform": platform,
+            "platform_filters": PLATFORM_FILTERS,
+            "websites_page": await _platform_websites(pool, platform, page),
+            "pager_url": "/websites",
+            "pager_query": {"platform": platform} if platform else {},
+            "empty_message": empty_message,
         },
     )
 
@@ -604,19 +662,11 @@ async def htmx_country_active(request: Request, iso: str, active: bool = Form(..
     )
 
 
-@app.post(
-    "/htmx/country/{iso}/websites/{website_id}/audit",
-    response_class=HTMLResponse,
-)
-async def htmx_audit_website(
-    request: Request,
-    iso: str,
-    website_id: int,
-    background_tasks: BackgroundTasks,
-):
+@app.post("/htmx/website/{website_id}/audit", response_class=HTMLResponse)
+async def htmx_audit_website(request: Request, website_id: int, background_tasks: BackgroundTasks):
     """Trigger an audit for a single website in the background and return its row."""
     pool = await get_pool()
-    website = await _website_row_data(pool, website_id, iso)
+    website = await _website_row_data(pool, website_id)
     if website is None:
         return HTMLResponse("Not found", status_code=404)
 
@@ -632,28 +682,17 @@ async def htmx_audit_website(
         background_tasks.add_task(_run_website_audit, website_id, website["url"])
 
     website["audit_status"] = "auditing"
-    return templates.TemplateResponse(
-        request,
-        "_website_row.html",
-        {"w": website, "iso": iso},
-    )
+    return templates.TemplateResponse(request, "_website_row.html", {"w": website})
 
 
-@app.get(
-    "/htmx/country/{iso}/websites/{website_id}/row",
-    response_class=HTMLResponse,
-)
-async def htmx_website_row(request: Request, iso: str, website_id: int):
+@app.get("/htmx/website/{website_id}/row", response_class=HTMLResponse)
+async def htmx_website_row(request: Request, website_id: int):
     """Re-render a single website row. Auditing rows poll this until the audit ends."""
     pool = await get_pool()
-    website = await _website_row_data(pool, website_id, iso)
+    website = await _website_row_data(pool, website_id)
     if website is None:
         return HTMLResponse("Not found", status_code=404)
-    return templates.TemplateResponse(
-        request,
-        "_website_row.html",
-        {"w": website, "iso": iso},
-    )
+    return templates.TemplateResponse(request, "_website_row.html", {"w": website})
 
 
 @app.post("/htmx/website/{website_id}/phorge-task", response_class=HTMLResponse)

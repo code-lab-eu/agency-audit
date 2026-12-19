@@ -1381,6 +1381,15 @@ class TestPropertyCount:
         url = _find_listing_page_url("https://example.com", html)
         assert url == "https://example.com/search"
 
+    @pytest.mark.parametrize("path", ["/nl/te-koop", "/aanbod/123/", "/fr/a-vendre"])
+    def test_find_listing_page_url_dutch_and_french(self, path: str):
+        """Finds the Dutch and French listing pages of Belgian sites."""
+        from agency_audit.audit.property_count import _find_listing_page_url
+
+        html = f'<a href="/nl/contact">Contact</a><a href="{path}">Te koop</a>'
+        url = _find_listing_page_url("https://example.be", html)
+        assert url == f"https://example.be{path}"
+
 
 # ---------------------------------------------------------------------------
 # Listing quality
@@ -1682,6 +1691,18 @@ class TestScoring:
         rest_score, _ = compute_score(rest_audit)
         graphql_score, _ = compute_score(graphql_audit)
         assert graphql_score > rest_score
+
+    def test_score_on_known_platform(self, base_audit: AuditData, default_config: dict):
+        """A detected platform, supported or not, adds on_known_platform; none adds nothing."""
+        _, without = compute_score(base_audit, default_config)
+        assert "on_known_platform" not in without
+
+        for platform, supported in (("zabun", True), ("houzez", False)):
+            base_audit.platform = platform
+            base_audit.platform_supported = supported
+            score, breakdown = compute_score(base_audit, default_config)
+            assert breakdown["on_known_platform"] == default_config["on_known_platform"] == 10
+            assert score == sum(breakdown.values())
 
     def test_score_listing_api_bonus(self):
         """Structured listing API should add extra points on top of generic API."""
@@ -2233,6 +2254,24 @@ class TestAuditDataSerialization:
         assert data["technology_stack"] == ["WordPress"]
         assert data["score"] == 55
 
+    def test_to_dict_platform(self):
+        """The platform fields are always written, as None when no platform is detected."""
+        data = AuditData(url="https://example.com").to_dict()
+        assert data["platform"] is None
+        assert data["platform_supported"] is None
+        assert data["platform_marker"] is None
+
+        audit = AuditData(
+            url="https://example.com",
+            platform="zabun",
+            platform_supported=True,
+            platform_marker=r"\.zabun\.be\b",
+        )
+        data = audit.to_dict()
+        assert data["platform"] == "zabun"
+        assert data["platform_supported"] is True
+        assert data["platform_marker"] == r"\.zabun\.be\b"
+
     def test_to_dict_jsonable(self):
         audit = AuditData(url="https://example.com", score=42)
         data = audit.to_dict()
@@ -2479,6 +2518,9 @@ class TestAuditDataToDictContract:
             "framework",
             "hosting",
             "cdn",
+            "platform",
+            "platform_supported",
+            "platform_marker",
             "response_time_ms",
             "ssl_valid",
             "language",
@@ -2546,6 +2588,9 @@ class TestAuditDataToDictContract:
             "framework",
             "hosting",
             "cdn",
+            "platform",
+            "platform_supported",
+            "platform_marker",
             "response_time_ms",
             "ssl_valid",
             "language",
@@ -2702,6 +2747,90 @@ class TestFullAuditor:
 
         finally:
             await client.aclose()
+
+    @pytest.mark.usefixtures("fake_ssl_check")
+    async def test_audit_detects_platform_on_listing_page(self):
+        """The listing page, fetched once, gives the platform, its label and its bonus."""
+        homepage = '<html><body><a href="/nl/te-koop">Te koop</a></body></html>'
+        listing_page = (
+            '<html><body><div class="property">'
+            '<img srcset="https://files.zabun.be/1.jpg 1x, https://files.zabun.be/1@2x.jpg 2x">'
+            "</div></body></html>"
+        )
+        listing_fetches = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal listing_fetches
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404, request=request)
+            if request.url.path == "/nl/te-koop":
+                listing_fetches += 1
+                return httpx.Response(200, text=listing_page, request=request)
+            return httpx.Response(200, text=homepage, request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        ) as client:
+            result = await audit_website("https://example.be", client=client)
+
+        assert result.notes == ""
+        assert result.platform == "zabun"
+        assert result.platform_supported is True
+        assert result.platform_marker == r"\.zabun\.be\b"
+        assert "Zabun / SkarabeeCMS" in result.tech_stack.technologies
+        assert result.score_breakdown["on_known_platform"] == 10
+        assert result.listing_quality.has_images is True
+        # One fetch for listing quality and platform detection, one by count_properties,
+        # which fetches the listing page itself when the homepage gives no count.
+        assert listing_fetches == 2
+
+    @pytest.mark.usefixtures("fake_ssl_check")
+    async def test_audit_ignores_platform_of_listing_page_on_another_host(self):
+        """A listing link to another domain does not give its platform to this website."""
+        homepage = (
+            '<html><body><a href="https://www.portal.example/nl/te-koop">Te koop</a></body></html>'
+        )
+        listing_page = '<html><body><img src="https://files.zabun.be/1.jpg"></body></html>'
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404, request=request)
+            if request.url.host == "www.portal.example":
+                return httpx.Response(200, text=listing_page, request=request)
+            return httpx.Response(200, text=homepage, request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        ) as client:
+            result = await audit_website("https://example.be", client=client)
+
+        assert result.notes == ""
+        assert result.platform is None
+        assert result.platform_supported is None
+        assert result.platform_marker is None
+        assert "on_known_platform" not in result.score_breakdown
+        assert "Zabun / SkarabeeCMS" not in result.tech_stack.technologies
+
+    @pytest.mark.usefixtures("fake_ssl_check")
+    async def test_audit_reads_listing_page_on_www_host(self):
+        """A listing page on the www. host of the homepage still counts for the platform."""
+        homepage = '<html><body><a href="https://www.example.be/aanbod">Aanbod</a></body></html>'
+        listing_page = '<html><body><img src="https://files.zabun.be/1.jpg"></body></html>'
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404, request=request)
+            if request.url.path == "/aanbod":
+                return httpx.Response(200, text=listing_page, request=request)
+            return httpx.Response(200, text=homepage, request=request)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        ) as client:
+            result = await audit_website("https://example.be", client=client)
+
+        assert result.notes == ""
+        assert result.platform == "zabun"
 
     async def test_audit_returns_error_notes_on_failure(self):
         """Audit should still return an AuditData with notes on connection error."""

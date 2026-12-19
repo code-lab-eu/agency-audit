@@ -210,6 +210,13 @@ def _make_client(handler):
     return httpx.AsyncClient(transport=transport)
 
 
+def _listing_page(html: str, status: int = 200) -> httpx.Response:
+    """A fetched listing page at https://example.com/properties."""
+    return httpx.Response(
+        status, text=html, request=httpx.Request("GET", "https://example.com/properties")
+    )
+
+
 class TestAssessListingQuality:
     @pytest.mark.asyncio
     async def test_all_indicators_present(self):
@@ -329,16 +336,13 @@ class TestAssessListingQuality:
         )
 
         def handler(request):
-            url = str(request.url)
-            if "/properties" in url:
-                return httpx.Response(200, text=listing_html, request=request)
             return httpx.Response(200, text=homepage_html, request=request)
 
         client = _make_client(handler)
         try:
             result = await assess_listing_quality(
                 "https://example.com",
-                listing_url="https://example.com/properties",
+                listing_response=_listing_page(listing_html),
                 client=client,
             )
             assert result.has_prices is True
@@ -360,16 +364,13 @@ class TestAssessListingQuality:
         listing_html = "<html><body></body></html>"
 
         def handler(request):
-            url = str(request.url)
-            if "/properties" in url:
-                return httpx.Response(200, text=listing_html, request=request)
             return httpx.Response(200, text=homepage_html, request=request)
 
         client = _make_client(handler)
         try:
             result = await assess_listing_quality(
                 "https://example.com",
-                listing_url="https://example.com/properties",
+                listing_response=_listing_page(listing_html),
                 client=client,
             )
             assert result.has_prices is True
@@ -424,16 +425,15 @@ class TestAssessListingQuality:
         homepage_html = "<html><body><span class='price'>100k</span></body></html>"
 
         def handler(request):
-            url = str(request.url)
-            if "/properties" in url:
-                return httpx.Response(404, text="Not Found", request=request)
             return httpx.Response(200, text=homepage_html, request=request)
 
         client = _make_client(handler)
         try:
             result = await assess_listing_quality(
                 "https://example.com",
-                listing_url="https://example.com/properties",
+                listing_response=_listing_page(
+                    "<html><body><span class='location'>Sofia</span></body></html>", status=404
+                ),
                 client=client,
             )
             assert result.has_prices is True

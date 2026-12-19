@@ -8,7 +8,7 @@ Each test runs in a transaction that the ``pool_conn`` fixture (conftest.py)
 rolls back at teardown: the canonical countries + 20 BG cities seed is present
 and the mutable tables start empty.  ``get_pool()`` returns a pool over the
 test's connection, and the app runs on the test's event loop, so the app sees
-the rows that the test writes.  Tests seed their own websites / discovery_log
+the rows that the test writes.  Tests seed their own websites / places
 rows and query actual city IDs instead of hard-coding primary keys; no manual
 cleanup is needed and exact-count assertions are safe.
 """
@@ -29,6 +29,7 @@ import httpx
 import pytest
 from fastmcp.client.transports import StreamableHttpTransport
 
+from agency_audit.audit.platform_detection import platform_label
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place, refresh_places
@@ -197,21 +198,9 @@ def test_status_badge_known() -> None:
     assert "bg-danger" in result
     assert "Failed" in result
 
-    result = str(_status_badge("skipped"))
-    assert "bg-warning" in result
-    assert "Skipped" in result
-
     result = str(_status_badge("auditing"))
     assert "bg-info" in result
     assert "Auditing" in result
-
-    result = str(_status_badge("found"))
-    assert "bg-primary" in result
-    assert "Found" in result
-
-    result = str(_status_badge("searched"))
-    assert "bg-secondary" in result
-    assert "Searched" in result
 
 
 def test_status_badge_unknown() -> None:
@@ -552,7 +541,7 @@ async def test_city_page_lists_only_its_websites(
     assert 'href="/countries/bulgaria"' in response.text
     assert f'href="/website/{_seed_bg_website}"' in response.text
     assert f'href="/website/{_seed_plovdiv_website}"' not in response.text
-    assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in response.text
+    assert f"/htmx/website/{_seed_bg_website}/audit" in response.text
 
 
 async def test_city_page_shows_website_of_several_cities_on_each(
@@ -590,9 +579,10 @@ async def test_city_page_unknown_city_404(
 
 
 async def test_website_detail_route_found(client: httpx.AsyncClient, _test_website: int) -> None:
-    """Website detail page for an existing website."""
+    """Website detail page for an existing website, without the old discovery log."""
     response = await client.get(f"/website/{_test_website}")
     assert response.status_code == 200
+    assert "Discovery Log" not in response.text
 
 
 async def _add_places_to_bg_website(conn: asyncpg.Connection) -> None:
@@ -767,6 +757,51 @@ async def test_website_detail_listings_price_location_yes(
     assert re.search(r"Listings Have Location.*?✓ Yes.*?Listings Have Images", html, re.DOTALL)
 
 
+@pytest.mark.parametrize(
+    ("platform", "supported", "marker", "expected"),
+    [
+        ("zabun", True, r"\.zabun\.be\b", "Zabun / SkarabeeCMS"),
+        ("houzez", False, "wp-content/themes/houzez", "Houzez (WordPress theme)"),
+        (None, None, None, None),
+    ],
+)
+async def test_website_detail_platform(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    platform: str | None,
+    supported: bool | None,
+    marker: str | None,
+    expected: str | None,
+) -> None:
+    """The detail page shows the platform label, its support and the matched marker."""
+    audit_data = {
+        "score": 50,
+        "platform": platform,
+        "platform_supported": supported,
+        "platform_marker": marker,
+    }
+    website_id = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
+        " last_audited_at) VALUES ($1, $2, 'Platform Agency', 50, $3, 'audited', now())"
+        " RETURNING id",
+        "https://platform-test.example.com",
+        "platform-test.example.com",
+        json.dumps(audit_data),
+    )
+
+    response = await client.get(f"/website/{website_id}")
+
+    assert response.status_code == 200
+    row = response.text.split("<td>Platform</td>")[1].split("</tr>")[0]
+    if expected is None:
+        assert "supported" not in row
+    else:
+        assert expected in row
+        assert ("supported by the scraper" in row) is supported
+        assert ("not supported" in row) is not supported
+        assert f'<small class="text-muted">{marker}</small>' in row
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Discovery per city is gone
 # ──────────────────────────────────────────────────────────────────────
@@ -835,7 +870,7 @@ async def test_country_websites_table(client: httpx.AsyncClient, _seed_bg_websit
     assert response.status_code == 200
     assert "Example BG Agency" in response.text
     assert "Actions</th>" in response.text
-    assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in response.text
+    assert f"/htmx/website/{_seed_bg_website}/audit" in response.text
     assert f'<a href="/website/{_seed_bg_website}"' in response.text
     assert "onclick" not in response.text
 
@@ -1022,7 +1057,7 @@ async def test_htmx_audit_website_success(
         new_callable=AsyncMock,
         return_value=_fake_audit_result(77),
     ) as mock_retry:
-        response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        response = await client.post(f"/htmx/website/{_seed_bg_website}/audit")
 
     assert response.status_code == 200
     assert "Auditing" in response.text
@@ -1032,11 +1067,11 @@ async def test_htmx_audit_website_success(
     assert mock_retry.await_args.args[1] == "https://test-bg.example.com"
 
     # Polling the row after the audit shows the new score and stops polling.
-    row_response = await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
+    row_response = await client.get(f"/htmx/website/{_seed_bg_website}/row")
     assert row_response.status_code == 200
     assert ">77<" in row_response.text
     assert "every 3s" not in row_response.text
-    assert f"/htmx/country/BG/websites/{_seed_bg_website}/audit" in row_response.text
+    assert f"/htmx/website/{_seed_bg_website}/audit" in row_response.text
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert row["audit_status"] == "audited"
@@ -1057,7 +1092,7 @@ async def test_htmx_audit_website_failure_marks_failed(
         new_callable=AsyncMock,
         side_effect=RuntimeError("Server disconnected"),
     ):
-        response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        response = await client.post(f"/htmx/website/{_seed_bg_website}/audit")
     assert response.status_code == 200
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
@@ -1079,12 +1114,12 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
         new_callable=AsyncMock,
         side_effect=RuntimeError("Server <disconnected>"),
     ):
-        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        await client.post(f"/htmx/website/{_seed_bg_website}/audit")
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert (row["audit_status"], row["score"]) == ("audited", 42)
 
-    row_html = (await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")).text
+    row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert 'title="Last audit failed: Server &lt;disconnected&gt;"' in row_html
     detail_html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert "Last Audit Error" in detail_html
@@ -1092,7 +1127,7 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
 
     # While the next audit runs, the row shows the spinner, not the old error.
     await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
-    row_html = (await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")).text
+    row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert "Last audit failed" not in row_html
     await _set_audit_status(pool_conn, _seed_bg_website, "audited")
 
@@ -1102,9 +1137,9 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
         new_callable=AsyncMock,
         return_value=_fake_audit_result(77),
     ):
-        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        await client.post(f"/htmx/website/{_seed_bg_website}/audit")
 
-    row_html = (await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")).text
+    row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert ">77<" in row_html
     assert "Last audit failed" not in row_html
     assert "Last Audit Error" not in (await client.get(f"/website/{_seed_bg_website}")).text
@@ -1124,7 +1159,7 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
         new_callable=AsyncMock,
         side_effect=RuntimeError("db gone"),
     ):
-        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        await client.post(f"/htmx/website/{_seed_bg_website}/audit")
         row = await _fetch_website(pool_conn, _seed_bg_website)
         assert (row["audit_status"], row["score"], row["audit_last_error"]) == (
             "audited",
@@ -1137,7 +1172,7 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
             " audit_last_error = NULL WHERE id = $1",
             _seed_bg_website,
         )
-        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        await client.post(f"/htmx/website/{_seed_bg_website}/audit")
         row = await _fetch_website(pool_conn, _seed_bg_website)
         assert (row["audit_status"], row["audit_last_error"]) == ("failed", "db gone")
 
@@ -1146,7 +1181,7 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
             " audit_attempts = 0, audit_last_error = NULL WHERE id = $1",
             _seed_bg_website,
         )
-        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        await client.post(f"/htmx/website/{_seed_bg_website}/audit")
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert (row["audit_status"], row["audit_last_error"]) == ("failed", "db gone")
@@ -1157,35 +1192,245 @@ async def test_htmx_audit_website_already_auditing_does_not_start_second_audit(
 ) -> None:
     await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
     with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
-        response = await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+        response = await client.post(f"/htmx/website/{_seed_bg_website}/audit")
     assert response.status_code == 200
     assert "Auditing" in response.text
     mock_retry.assert_not_awaited()
 
 
-async def test_htmx_audit_website_wrong_country_or_missing_is_404(
+async def test_htmx_audit_website_unknown_id_is_404(client: httpx.AsyncClient) -> None:
+    with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
+        assert (await client.post("/htmx/website/999999/audit")).status_code == 404
+        assert (await client.get("/htmx/website/999999/row")).status_code == 404
+    mock_retry.assert_not_awaited()
+
+
+async def test_htmx_country_website_routes_are_gone(
     client: httpx.AsyncClient, _seed_bg_website: int
 ) -> None:
-    with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
-        assert (
-            await client.post(f"/htmx/country/BE/websites/{_seed_bg_website}/audit")
-        ).status_code == 404
-        assert (await client.post("/htmx/country/BG/websites/999999/audit")).status_code == 404
-        assert (
-            await client.get(f"/htmx/country/BE/websites/{_seed_bg_website}/row")
-        ).status_code == 404
-    mock_retry.assert_not_awaited()
+    """The audit button and the polling row use the website routes, without a country."""
+    assert (
+        await client.post(f"/htmx/country/BG/websites/{_seed_bg_website}/audit")
+    ).status_code == 404
+    assert (
+        await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
+    ).status_code == 404
 
 
 async def test_htmx_website_row_polls_while_auditing(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
 ) -> None:
     await _set_audit_status(pool_conn, _seed_bg_website, "auditing")
-    response = await client.get(f"/htmx/country/BG/websites/{_seed_bg_website}/row")
+    response = await client.get(f"/htmx/website/{_seed_bg_website}/row")
     assert response.status_code == 200
     assert 'hx-trigger="every 3s"' in response.text
     assert "spinner-border" in response.text
     assert "/audit" not in response.text
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Route: /websites, and the platform badge of a website row
+# ──────────────────────────────────────────────────────────────────────
+
+
+async def _insert_platform_website(
+    conn: asyncpg.Connection,
+    name: str,
+    platform: str | None,
+    supported: bool | None,
+    *,
+    score: int = 50,
+) -> int:
+    """Insert the website https://{name}-test.example.com whose audit found *platform*,
+    with no place, and return its id."""
+    audit_data = {"score": score, "platform": platform, "platform_supported": supported}
+    website_id: int = await conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
+        " last_audited_at) VALUES ($1, $2, $3, $4, $5, 'audited', now()) RETURNING id",
+        f"https://{name}-test.example.com",
+        f"{name}-test.example.com",
+        f"Agency {name}",
+        score,
+        json.dumps(audit_data),
+    )
+    return website_id
+
+
+def _listed(html: str) -> set[int]:
+    """The ids of the websites that the rows of a Websites table link to."""
+    return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
+
+
+async def test_sidebar_links_to_websites_after_countries(client: httpx.AsyncClient) -> None:
+    html = (await client.get("/")).text
+    sidebar = html.split('<nav class="sidebar')[1].split("</ul>")[0]
+    links = re.findall(r'href="([^"]*)"', sidebar)
+    assert links[links.index("/countries") + 1] == "/websites"
+    assert "🔗 Websites" in sidebar
+
+
+async def test_websites_page_filters_by_platform(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    """A platform id lists the websites on that platform; ``supported`` lists those on
+    any platform that the scraper supports."""
+    zabun = await _insert_platform_website(pool_conn, "zabun", "zabun", True)
+    omnicasa = await _insert_platform_website(pool_conn, "omnicasa", "omnicasa", True)
+    houzez = await _insert_platform_website(pool_conn, "houzez", "houzez", False)
+
+    on_zabun = await client.get("/websites?platform=zabun")
+    supported = await client.get("/websites?platform=supported")
+    on_houzez = await client.get("/websites?platform=houzez")
+
+    assert on_zabun.status_code == 200
+    assert _listed(on_zabun.text) == {zabun}
+    assert _listed(supported.text) == {zabun, omnicasa}
+    assert houzez not in _listed(supported.text)
+    assert _listed(on_houzez.text) == {houzez}
+    assert '<a class="nav-link py-1 px-2 active" aria-current="page"' in on_zabun.text
+    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_zabun.text)
+    assert active is not None
+    assert active.groups() == ("/websites?platform=zabun", "Zabun / SkarabeeCMS")
+
+
+@pytest.mark.parametrize("path", ["/websites", "/websites?platform=", "/websites?platform=wix"])
+async def test_websites_page_without_a_known_platform_lists_all_websites(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int, path: str
+) -> None:
+    """All websites of all countries, audited or not; an unknown platform shows "All"."""
+    zabun = await _insert_platform_website(pool_conn, "zabun", "zabun", True)
+    pending = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key) VALUES ('https://pending-test.example.com',"
+        " 'pending-test.example.com') RETURNING id"
+    )
+    be_website = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label) VALUES ('https://be-test.example.com',"
+        " 'be-test.example.com', 'BE Agency') RETURNING id"
+    )
+    await pool_conn.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, country)"
+        " VALUES ('overture', 'ov-be', 'https://be-test.example.com', 'be-test.example.com',"
+        " 'BE Agency', 'BE')"
+    )
+
+    html = (await client.get(path)).text
+
+    assert _listed(html) == {_seed_bg_website, zabun, pending, be_website}
+    assert "4 websites</caption>" in html
+    assert re.search(r'aria-current="page"\s+href="/websites">All</a>', html)
+    assert "wix" not in html
+
+
+@pytest.mark.parametrize(
+    ("platform", "message"),
+    [
+        ("whise", "No website on this platform"),
+        ("supported", "No website on a supported platform"),
+    ],
+)
+async def test_websites_page_with_no_website_on_the_platform(
+    client: httpx.AsyncClient, _seed_bg_website: int, platform: str, message: str
+) -> None:
+    """A filter that matches no website says so, not that no website was discovered."""
+    html = (await client.get(f"/websites?platform={platform}")).text
+
+    assert "0 websites</caption>" in html
+    assert f">{message}</td>" in html
+    assert "No websites discovered yet" not in html
+
+
+async def test_websites_page_is_sorted_by_score(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    low = await _insert_platform_website(pool_conn, "low", "zabun", True, score=10)
+    high = await _insert_platform_website(pool_conn, "high", "zabun", True, score=90)
+
+    html = (await client.get("/websites?platform=zabun")).text
+
+    assert html.index(f'href="/website/{high}"') < html.index(f'href="/website/{low}"')
+
+
+async def test_websites_page_pager_keeps_the_platform_filter(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The pager of a filtered page links to the pages of the same filter."""
+    await pool_conn.execute(
+        """\
+        INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,
+                              last_audited_at)
+        SELECT 'https://agency-' || n || '.example.com', 'agency-' || n || '.example.com',
+               'Agency ' || lpad(n::text, 3, '0'), 50,
+               '{"platform": "zabun", "platform_supported": true}', 'audited', now()
+        FROM generate_series(1, 60) AS n\
+        """
+    )
+    await _insert_platform_website(pool_conn, "other", "houzez", False)
+
+    first = await client.get("/websites?platform=zabun")
+    second = await client.get("/websites?platform=zabun&page=2")
+
+    assert "60 websites</caption>" in first.text
+    assert _agencies(first.text) == [f"Agency {n:03d}" for n in range(1, 51)]
+    assert _pager_links(first.text) == [
+        "/websites?platform=zabun&amp;page=2",
+        "/websites?platform=zabun&amp;page=2",
+    ]
+    assert _agencies(second.text) == [f"Agency {n:03d}" for n in range(51, 61)]
+    assert _pager_links(second.text) == [
+        "/websites?platform=zabun",
+        "/websites?platform=zabun",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("platform", "supported", "badge"),
+    [
+        ("zabun", True, '<span class="badge bg-success'),
+        ("houzez", False, '<span class="badge bg-secondary'),
+        (None, None, None),
+    ],
+)
+async def test_website_row_shows_the_platform_badge(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    platform: str | None,
+    supported: bool | None,
+    badge: str | None,
+) -> None:
+    """The row shows the platform label in a green badge when the scraper supports the
+    platform, grey when not, and no badge without a platform."""
+    website_id = await _insert_platform_website(pool_conn, "badge", platform, supported)
+
+    for html in (
+        (await client.get("/websites")).text,
+        (await client.get(f"/htmx/website/{website_id}/row")).text,
+    ):
+        name = html.split(">Agency badge</a>")[1].split("<br>")[0]
+        if badge is None:
+            assert "badge" not in name
+        else:
+            assert badge in name
+            assert f">{platform_label(platform)}</span>" in name
+
+
+async def test_websites_page_audits_a_website_without_a_country(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The audit button of the Websites page works for a website that has no place."""
+    website_id = await _insert_platform_website(pool_conn, "nowhere", None, None)
+    html = (await client.get("/websites")).text
+    assert f'hx-post="/htmx/website/{website_id}/audit"' in html
+
+    with patch(
+        "agency_audit.loop.audits.retry",
+        new_callable=AsyncMock,
+        return_value=_fake_audit_result(66),
+    ):
+        response = await client.post(f"/htmx/website/{website_id}/audit")
+
+    assert response.status_code == 200
+    row = await _fetch_website(pool_conn, website_id)
+    assert (row["audit_status"], row["score"]) == ("audited", 66)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1251,7 +1496,6 @@ async def _baseline(pool: asyncpg.Pool) -> dict[str, int]:
             "audited_websites": await conn.fetchval(
                 "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
             ),
-            "total_discovery_log": await conn.fetchval("SELECT COUNT(*) FROM discovery_log"),
         }
 
 
@@ -1515,7 +1759,6 @@ async def test_website_detail(_app_pool: asyncpg.Pool) -> None:
     assert len(result["cities"]) == 1
     assert result["cities"][0]["label"] == "Sofia"
     assert result["cities"][0]["sources"] == "osm"
-    assert "discovery_logs" in result
 
 
 @pytest.mark.asyncio
@@ -1557,49 +1800,92 @@ async def test_recent_activity_empty(_app_pool: asyncpg.Pool) -> None:
     from agency_audit.web.app import _recent_activity
 
     result = await _recent_activity(_app_pool)
-    # Pristine database: no discovery_log rows exist yet.
+    # Pristine database: no places exist yet.
     assert result == []
 
 
+async def _seed_found_places(conn: asyncpg.Connection) -> int:
+    """Record three BG places found a day apart; return the id of the website of two.
+
+    The OSM place in Sofia is the newest, then the Overture place in Plovdiv of
+    the same website, then an Overture place without a website.
+    """
+    sofia = await _bg_city_id(conn, "sofia")
+    plovdiv = await _bg_city_id(conn, "plovdiv")
+    await record_place(
+        conn,
+        Place(
+            "overture",
+            "ov-plovdiv",
+            "https://found.example.com/plovdiv",
+            "Found Plovdiv",
+            city_id=plovdiv,
+        ),
+    )
+    recorded = await record_place(
+        conn, Place("osm", "node/7", "https://found.example.com", "Found Sofia", city_id=sofia)
+    )
+    assert recorded is not None
+    await conn.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, city_id, country)"
+        " VALUES ('overture', 'ov-no-site', NULL, NULL, 'No Site', $1, 'BG')",
+        sofia,
+    )
+    await conn.execute(
+        """
+        UPDATE places SET first_seen = now() - CASE source_id
+            WHEN 'node/7' THEN interval '1 day'
+            WHEN 'ov-plovdiv' THEN interval '2 days'
+            ELSE interval '3 days' END
+        """
+    )
+    return recorded.website_id
+
+
 @pytest.mark.asyncio
-async def test_recent_activity_with_data(_app_pool: asyncpg.Pool) -> None:
+async def test_recent_activity_lists_the_places_found_newest_first(
+    _app_pool: asyncpg.Pool,
+) -> None:
     from agency_audit.web.app import _recent_activity
 
     async with _app_pool.acquire() as conn:
-        # Resolve Sofia's actual ID.
-        sofia_id = await conn.fetchval(
-            "SELECT id FROM cities WHERE country = 'BG' AND slug = 'sofia'"
-        )
-        assert sofia_id is not None
-
-        row = await conn.fetchrow(
-            """\
-            INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
-            VALUES ('https://test-activity.example.com', 'test-activity.example.com',
-                'Test Activity', 0, 'pending', NULL)
-            RETURNING id\
-            """
-        )
-        website_id = row["id"]
-        await conn.execute(
-            """\
-            INSERT INTO discovery_log (city_id, website_id, agent, search_query, status)
-            VALUES ($1, $2, 'overture', 'test query sofia', 'found')\
-            """,
-            sofia_id,
+        website_id = await _seed_found_places(conn)
+        website = await conn.fetchrow(
+            "SELECT url, coalesce(wp.name, w.label) AS label FROM websites w"
+            " JOIN website_place wp ON wp.website_id = w.id WHERE w.id = $1",
             website_id,
         )
 
     result = await _recent_activity(_app_pool, limit=50)
-    # Pristine database: our single insert is the only activity row.
-    assert len(result) == 1
-    entry = result[0]
-    assert entry["search_query"] == "test query sofia"
-    assert entry["website_label"] == "Test Activity"
-    assert entry["agent"] == "overture"
-    assert entry["status"] == "found"
-    assert entry["city_label"] == "Sofia"
-    assert entry["website_url"] == "https://test-activity.example.com"
+
+    assert [
+        (r["source"], r["name"], r["city_label"], r["website_id"], r["website_url"]) for r in result
+    ] == [
+        ("osm", "Found Sofia", "Sofia", website_id, website["url"]),
+        ("overture", "Found Plovdiv", "Plovdiv", website_id, website["url"]),
+        ("overture", "No Site", "Sofia", None, None),
+    ]
+    assert [r["website_label"] for r in result] == [website["label"], website["label"], None]
+    assert result[0]["first_seen"] > result[1]["first_seen"] > result[2]["first_seen"]
+
+    assert [r["name"] for r in await _recent_activity(_app_pool, limit=2)] == [
+        "Found Sofia",
+        "Found Plovdiv",
+    ]
+
+
+async def test_overview_shows_the_places_found(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    website_id = await _seed_found_places(pool_conn)
+
+    for url in ("/", "/htmx/recent-activity"):
+        html = (await client.get(url)).text
+        assert "<th>When</th><th>Source</th><th>Place</th><th>City</th>" in html
+        assert f'<a href="/website/{website_id}">Found Sofia</a>' in html
+        assert "OpenStreetMap" in html
+        assert "Plovdiv" in html
+        assert "No Site" in html
 
 
 # ──────────────────────────────────────────────────────────────────────

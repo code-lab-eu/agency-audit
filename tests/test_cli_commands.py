@@ -813,3 +813,20 @@ def test_log_level_option_overrides_setting(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert result.exit_code == 0
     assert logging.getLogger().level == logging.WARNING
+
+
+def test_audit_table_platform_text() -> None:
+    """The Platform row of the audit table names the label, its support and the marker."""
+    from rich.text import Text
+
+    from agency_audit.audit.models import AuditData
+    from agency_audit.cli import _platform_text
+
+    assert _platform_text(AuditData()) == "None"
+    zabun = AuditData(platform="zabun", platform_supported=True, platform_marker="files")
+    assert _platform_text(zabun) == "Zabun / SkarabeeCMS (supported by the scraper; marker files)"
+    marker = r"/wp-json/wp/v2/property(?![\w-])"
+    realhomes = AuditData(platform="realhomes", platform_supported=False, platform_marker=marker)
+    assert Text.from_markup(_platform_text(realhomes)).plain == (
+        f"RealHomes (WordPress theme) (not supported; marker {marker})"
+    )

@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ data.country.label }} — Agency Audit{% endblock %}
 {% block content %}
-{% set iso = data.country.iso %}
 {% set country_slug = data.country.slug %}
 <div class="d-flex align-items-center mb-4">
     <a href="/countries" class="btn btn-outline-secondary btn-sm me-3">← Back</a>
