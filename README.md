@@ -114,8 +114,9 @@ the host.
 
 4. Schedule the [tick](#tick). Quadlet generates `agency-audit-tick.service`
    from `quadlet/agency-audit-tick.container`; the timer
-   `systemd/agency-audit-tick.timer` starts it every night between 03:00 and
-   04:00, and at the next start of your user instance after a missed run.
+   `systemd/agency-audit-tick.timer` starts it every 4 hours, from 03:00 on,
+   within 10 minutes after the hour, and at the next start of your user
+   instance after a missed run.
    `systemctl enable` with a full path links the timer into
    `~/.config/systemd/user/` and enables it:
 
@@ -325,7 +326,7 @@ amount of work:
    of the last refresh of each source, and the attempt that failed since, with
    its error. When every active country has the latest release, the run only
    audits.
-3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 100) pending websites of
+3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 250) pending websites of
    the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.
 4. Re-audit, with the part of that limit that the new audits did not use, the

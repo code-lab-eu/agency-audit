@@ -143,7 +143,7 @@ class TestSettingsDefaults:
         for var in ("AGENCY_AUDIT_TICK_AUDIT_LIMIT", "AGENCY_AUDIT_REAUDIT_DAYS"):
             monkeypatch.delenv(var, raising=False)
         s = Settings()
-        assert s.tick_audit_limit == 100
+        assert s.tick_audit_limit == 250
         assert s.reaudit_days == 180
 
     def test_reaudit_days_from_env(self, monkeypatch):

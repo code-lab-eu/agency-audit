@@ -13,7 +13,7 @@ def _read_unit(path: Path) -> configparser.ConfigParser:
     `DuplicateOptionError`: systemd adds every `OnCalendar=` line as one more
     trigger, which a single value per key cannot represent.
     """
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser = configparser.ConfigParser(interpolation=None)
     parser.optionxform = str  # type: ignore[assignment,method-assign]
     parser.read_string(path.read_text())
     return parser
@@ -24,8 +24,8 @@ class TestTickTimer:
 
     def test_on_calendar_interval(self):
         timer = _read_unit(TICK_TIMER)["Timer"]
-        assert timer["OnCalendar"] == "*-*-* 03:00:00"
-        assert timer["RandomizedDelaySec"] == "1h"
+        assert timer["OnCalendar"] == "*-*-* 03/4:00:00"
+        assert timer["RandomizedDelaySec"] == "10min"
 
     def test_persistent(self):
         assert _read_unit(TICK_TIMER)["Timer"]["Persistent"] == "true"
