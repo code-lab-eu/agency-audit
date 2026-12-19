@@ -1321,6 +1321,24 @@ async def test_websites_page_without_a_known_platform_lists_all_websites(
     assert "wix" not in html
 
 
+@pytest.mark.parametrize(
+    ("platform", "message"),
+    [
+        ("whise", "No website on this platform"),
+        ("supported", "No website on a supported platform"),
+    ],
+)
+async def test_websites_page_with_no_website_on_the_platform(
+    client: httpx.AsyncClient, _seed_bg_website: int, platform: str, message: str
+) -> None:
+    """A filter that matches no website says so, not that no website was discovered."""
+    html = (await client.get(f"/websites?platform={platform}")).text
+
+    assert "0 websites</caption>" in html
+    assert f">{message}</td>" in html
+    assert "No websites discovered yet" not in html
+
+
 async def test_websites_page_is_sorted_by_score(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:

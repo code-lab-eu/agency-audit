@@ -576,6 +576,12 @@ async def websites(request: Request, platform: str | None = None, page: int = 1)
     """The websites of all countries, filtered by platform; an unknown platform shows all."""
     if platform not in {value for value, _ in PLATFORM_FILTERS}:
         platform = None
+    if platform is None:
+        empty_message = None
+    elif platform == SUPPORTED_PLATFORMS:
+        empty_message = "No website on a supported platform"
+    else:
+        empty_message = "No website on this platform"
     pool = await get_pool()
     return templates.TemplateResponse(
         request,
@@ -587,6 +593,7 @@ async def websites(request: Request, platform: str | None = None, page: int = 1)
             "websites_page": await _platform_websites(pool, platform, page),
             "pager_url": "/websites",
             "pager_query": {"platform": platform} if platform else {},
+            "empty_message": empty_message,
         },
     )
 

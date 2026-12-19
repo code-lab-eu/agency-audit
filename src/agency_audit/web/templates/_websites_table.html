@@ -1,6 +1,7 @@
 {#- Context: websites_page (WebsitesPage), pager_url (the page that shows this table)
     and pager_query (optional: the query parameters, such as a filter, that every
-    link of the pager keeps). -#}
+    link of the pager keeps), empty_message (optional: the text of a table with no
+    rows, "No websites discovered yet" by default). -#}
 {%- macro page_href(number) -%}
 {%- set query = ((pager_query or {}).items() | list) + ([("page", number)] if number > 1 else []) -%}
 {{ pager_url }}{% if query %}?{{ query | urlencode }}{% endif %}
@@ -19,7 +20,7 @@
         {% for w in websites_page.rows %}
         {% include "_website_row.html" %}
         {% else %}
-        <tr><td colspan="4" class="text-muted text-center py-3">No websites discovered yet</td></tr>
+        <tr><td colspan="4" class="text-muted text-center py-3">{{ empty_message or "No websites discovered yet" }}</td></tr>
         {% endfor %}
     </tbody>
 </table>
