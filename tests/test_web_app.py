@@ -1288,7 +1288,7 @@ async def test_websites_page_filters_by_platform(
     assert houzez not in _listed(supported.text)
     assert _listed(on_houzez.text) == {houzez}
     assert '<a class="nav-link py-1 px-2 active" aria-current="page"' in on_zabun.text
-    active = re.search(r'aria-current="page" href="([^"]*)">([^<]*)</a>', on_zabun.text)
+    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_zabun.text)
     assert active is not None
     assert active.groups() == ("/websites?platform=zabun", "Zabun / SkarabeeCMS")
 
@@ -1317,7 +1317,7 @@ async def test_websites_page_without_a_known_platform_lists_all_websites(
 
     assert _listed(html) == {_seed_bg_website, zabun, pending, be_website}
     assert "4 websites</caption>" in html
-    assert re.search(r'aria-current="page" href="/websites">All</a>', html)
+    assert re.search(r'aria-current="page"\s+href="/websites">All</a>', html)
     assert "wix" not in html
 
 

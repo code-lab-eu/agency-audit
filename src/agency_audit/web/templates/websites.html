@@ -8,11 +8,8 @@
     <ul class="nav nav-pills d-inline-flex flex-wrap gap-1 align-middle">
         {% for value, label in platform_filters %}
         <li class="nav-item">
-            {% if value == platform %}
-            <a class="nav-link py-1 px-2 active" aria-current="page" href="/websites{% if value %}?platform={{ value | urlencode }}{% endif %}">{{ label }}</a>
-            {% else %}
-            <a class="nav-link py-1 px-2" href="/websites{% if value %}?platform={{ value | urlencode }}{% endif %}">{{ label }}</a>
-            {% endif %}
+            <a class="nav-link py-1 px-2{{ ' active' if value == platform }}"{% if value == platform %} aria-current="page"{% endif %}
+               href="/websites{% if value %}?platform={{ value | urlencode }}{% endif %}">{{ label }}</a>
         </li>
         {% endfor %}
     </ul>
