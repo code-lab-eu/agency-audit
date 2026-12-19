@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from agency_audit import phorge
+from agency_audit.audit.platform_detection import platform_label
 from agency_audit.config import settings
 from agency_audit.countries import country_list, refreshes
 from agency_audit.db import get_pool
@@ -102,6 +103,7 @@ def _source_name(source: str) -> str:
 
 templates.env.filters["source_name"] = _source_name
 templates.env.globals["phorge_task_url"] = phorge.task_url
+templates.env.globals["platform_label"] = platform_label
 
 
 # --- Query helpers -------------------------------------------------------------

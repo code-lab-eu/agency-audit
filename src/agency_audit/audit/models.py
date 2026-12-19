@@ -73,6 +73,18 @@ class TechStackResult:
 
 
 @dataclass
+class PlatformResult:
+    """Result of real estate platform detection.
+
+    All fields are None when no platform is detected.
+    """
+
+    platform: str | None = None  # id of the matched PlatformRule, e.g. "zabun"
+    supported: bool | None = None  # the scraper has code shared across the platform's sites
+    platform_marker: str | None = None  # the marker regex that matched
+
+
+@dataclass
 class AuditData:
     """Complete audit result combining all checks."""
 
@@ -83,6 +95,9 @@ class AuditData:
     property_count: PropertyCountResult = field(default_factory=PropertyCountResult)
     listing_quality: ListingQualityResult = field(default_factory=ListingQualityResult)
     tech_stack: TechStackResult = field(default_factory=TechStackResult)
+    platform: str | None = None
+    platform_supported: bool | None = None
+    platform_marker: str | None = None
     response_time_ms: float | None = None
     ssl_valid: bool = True
     language: str | None = None
@@ -121,6 +136,9 @@ class AuditData:
             "framework": self.tech_stack.framework,
             "hosting": self.tech_stack.hosting,
             "cdn": self.tech_stack.cdn,
+            "platform": self.platform,
+            "platform_supported": self.platform_supported,
+            "platform_marker": self.platform_marker,
             "response_time_ms": self.response_time_ms,
             "ssl_valid": self.ssl_valid,
             "language": self.language,

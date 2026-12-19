@@ -31,6 +31,7 @@ from agency_audit.audit.api_detection import (
 from agency_audit.audit.auditor import (
     _check_ssl_valid,
     _detect_language,
+    _fetch_listing_page,
     audit_website,
     audit_websites,
 )
@@ -540,15 +541,16 @@ class TestListingQualityCoverage:
         )
 
         async def handler(req: httpx.Request) -> httpx.Response:
-            if "/listings" in str(req.url):
-                return httpx.Response(200, text=lp_html, request=req)
             return httpx.Response(200, text=hp_html, request=req)
 
+        listing_response = httpx.Response(
+            200, text=lp_html, request=httpx.Request("GET", "https://example.com/listings")
+        )
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             result = await assess_listing_quality(
                 "https://example.com",
                 client=client,
-                listing_url="https://example.com/listings",
+                listing_response=listing_response,
             )
         assert result.has_prices is True
         assert result.has_locations is True
@@ -570,22 +572,15 @@ class TestListingQualityCoverage:
         # has_prices=True, has_locations=True, others False → 2/6
         assert result.quality_score == pytest.approx(2 / 6)
 
-    async def test_assess_listing_quality_listing_url_error(self):
-        """assess_listing_quality handles listing URL fetch errors gracefully."""
-        hp_html = "<html><body><p>No prices</p></body></html>"
+    async def test_fetch_listing_page_error(self):
+        """The auditor's listing page fetch returns None when the fetch fails."""
 
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda req: httpx.Response(200, text=hp_html, request=req)
-            )
-        ) as client:
-            result = await assess_listing_quality(
-                "https://example.com",
-                client=client,
-                listing_url="https://example.com/broken",
-            )
-        # Should not crash, just have defaults
-        assert isinstance(result, ListingQualityResult)
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("Connection refused")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            assert await _fetch_listing_page("https://example.com/broken", client) is None
+            assert await _fetch_listing_page(None, client) is None
 
     async def test_assess_listing_quality_with_homepage_response(self):
         """assess_listing_quality with pre-fetched response."""

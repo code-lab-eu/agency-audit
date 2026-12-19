@@ -53,6 +53,8 @@ DEFAULT_CONFIG: dict = {
     "listings_have_images": 5,
     "listings_have_descriptions": 5,
     "has_property_map": 5,
+    # real estate platform (any detected platform, supported or not)
+    "on_known_platform": 10,
     # performance
     "response_time_fast": 5,  # < 500ms
     "response_time_slow": -5,  # > 3000ms
@@ -225,6 +227,11 @@ def compute_score(audit: AuditData, config: dict | None = None) -> tuple[int, di
     if audit.listing_quality.has_property_map:
         breakdown["has_property_map"] = config["has_property_map"]
         score += config["has_property_map"]
+
+    # real estate platform
+    if audit.platform is not None:
+        breakdown["on_known_platform"] = config["on_known_platform"]
+        score += config["on_known_platform"]
 
     # performance
     if audit.response_time_ms is not None:

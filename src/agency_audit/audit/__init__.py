@@ -8,6 +8,7 @@ Modules:
   property_count   — listing count estimation
   listing_quality  — structured data, images, prices, etc.
   tech_stack       — framework/hosting/CDN identification
+  platform_detection — real estate platform identification (Zabun, Omnicasa, etc.)
   scoring          — configurable scoring formula (0-100)
   auditor          — main orchestrator combining all checks
   playwright_fetch — on-demand JS rendering for JS-heavy sites

@@ -1,6 +1,6 @@
 """End-to-end integration tests for the agency-audit pipeline.
 
-Exercises the full flow from URL ingestion through all 7 audit checks
+Exercises the full flow from URL ingestion through all 8 audit checks
 to final JSON report generation. All external HTTP calls are mocked so
 these tests run offline and reliably in CI.
 """

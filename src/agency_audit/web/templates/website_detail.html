@@ -150,6 +150,22 @@
                             </td>
                         </tr>
                         <tr>
+                            <td>Platform</td>
+                            <td>
+                                {% if ad.get('platform') %}
+                                {{ platform_label(ad.platform) }}
+                                {% if ad.get('platform_supported') %}
+                                <span class="text-success">— supported by the scraper</span>
+                                {% else %}
+                                <span class="text-muted">— not supported</span>
+                                {% endif %}
+                                {% if ad.get('platform_marker') %}<br><small class="text-muted">{{ ad.platform_marker }}</small>{% endif %}
+                                {% else %}
+                                <span class="text-muted">—</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        <tr>
                             <td>Response Time</td>
                             <td>{{ ad.get('response_time_ms', '—') }} ms</td>
                         </tr>
