@@ -75,9 +75,6 @@ def _status_badge(status: str) -> str:
         "auditing": "bg-info",
         "audited": "bg-success",
         "failed": "bg-danger",
-        "skipped": "bg-warning",
-        "found": "bg-primary",
-        "searched": "bg-secondary",
     }
     css = mapping.get(status, "bg-secondary")
     label = status.replace("_", " ").title()
@@ -392,16 +389,6 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
             website_id,
         )
 
-        discovery_logs = await conn.fetch(
-            """
-            SELECT id, agent, search_query, status, created_at
-            FROM discovery_log
-            WHERE website_id = $1
-            ORDER BY created_at DESC
-            """,
-            website_id,
-        )
-
     import json
 
     audit_data = row["audit_data"]
@@ -413,23 +400,27 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "cities": [dict(c) for c in cities],
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
-        "discovery_logs": [dict(d) for d in discovery_logs],
     }
 
 
 async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str, Any]]:
+    """The places found most recently, newest ``first_seen`` first.
+
+    Each place comes with its source, name, city and website: the website
+    whose ``url_key`` it has, ``None`` for a place without a website.
+    """
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT dl.id, dl.city_id, dl.website_id, dl.agent, dl.search_query,
-                   dl.status, dl.created_at,
+            SELECT p.id, p.source, p.name, p.first_seen, p.city_id,
                    ci.label AS city_label,
+                   w.id AS website_id,
                    coalesce(wp.name, w.label) AS website_label, w.url AS website_url
-            FROM discovery_log dl
-            LEFT JOIN cities ci ON ci.id = dl.city_id
-            LEFT JOIN websites w ON w.id = dl.website_id
+            FROM places p
+            LEFT JOIN cities ci ON ci.id = p.city_id
+            LEFT JOIN websites w ON w.url_key = p.url_key
             LEFT JOIN website_place wp ON wp.website_id = w.id
-            ORDER BY dl.created_at DESC
+            ORDER BY p.first_seen DESC, p.id DESC
             LIMIT $1
             """,
             limit,

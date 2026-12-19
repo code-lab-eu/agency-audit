@@ -6,9 +6,9 @@ reaudit (non-empty results), retry (mark_failed_*), tracking (log_* functions).
 Each test that hits the database runs in a transaction that the ``pool_conn``
 fixture (conftest.py) rolls back at teardown, and ``get_pool()`` returns a pool
 over the test's connection: the canonical countries + 20 BG cities seed is
-present and the mutable tables start empty.  Tests seed their own websites / discovery_log rows
-and query actual city IDs instead of hard-coding primary keys; no manual
-cleanup is needed and exact-count assertions are safe.
+present and the mutable tables start empty.  Tests seed their own websites /
+places rows and query actual city IDs instead of hard-coding primary keys; no
+manual cleanup is needed and exact-count assertions are safe.
 
 Non-database mocks (helper-function patches for run_qc_checks, mark_failed
 routing) remain intact.
