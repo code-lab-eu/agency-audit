@@ -40,9 +40,11 @@ and forbids one on a `pending` website.
 - **Header:** `-- 024_name.sql — <purpose in one line>`, then the meaning of
   each new table, column or constraint and the code that reads it, by module
   name.
-- **Existing rows:** rows that break a new rule are reset or deleted in the same
-  migration, before the `ADD CONSTRAINT`, as "Data is disposable" in `AGENTS.md`
-  prescribes. A reset keeps `phorge_task_id` and `phorge_task_phid`.
+- **Existing rows:** rows that earlier code left and that break a new rule
+  (`git log -G'INSERT INTO <table>' -- src` lists every writer) are reset or
+  deleted in the same migration, before the `ADD CONSTRAINT`, as "Data is
+  disposable" in `AGENTS.md` prescribes. A reset keeps `phorge_task_id` and
+  `phorge_task_phid`.
 - **Test:** `tests/test_migration_<number>.py` builds a private database at the
   previous migration, inserts the rows that earlier code left, applies the
   migration, and checks the rows and every state the constraint rejects
