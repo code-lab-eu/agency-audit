@@ -114,9 +114,9 @@ the host.
 
 4. Schedule the [tick](#tick). Quadlet generates `agency-audit-tick.service`
    from `quadlet/agency-audit-tick.container`; the timer
-   `systemd/agency-audit-tick.timer` starts it every night between 03:00 and
-   04:00, and at the next start of your user instance after a missed run.
-   `systemctl enable` with a full path links the timer into
+   `systemd/agency-audit-tick.timer` starts it every hour, within 150 seconds
+   after the hour, and at the next start of your user instance after a missed
+   run. `systemctl enable` with a full path links the timer into
    `~/.config/systemd/user/` and enables it:
 
    ```bash
