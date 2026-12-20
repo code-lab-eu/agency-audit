@@ -400,14 +400,14 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         cities = await conn.fetch(
             """
             SELECT c.id, c.label, c.slug, c.country, c.population,
-                   co.label AS country_label,
+                   co.label AS country_label, co.slug AS country_slug,
                    string_agg(DISTINCT p.source, ', ' ORDER BY p.source) AS sources
             FROM websites w
             JOIN places p ON p.url_key = w.url_key
             JOIN cities c ON c.id = p.city_id
             JOIN countries co ON co.iso = c.country
             WHERE w.id = $1
-            GROUP BY c.id, co.label
+            GROUP BY c.id, co.iso
             ORDER BY c.population DESC NULLS LAST, c.label
             """,
             website_id,
@@ -416,11 +416,13 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         places = await conn.fetch(
             """
             SELECT p.id, p.source, p.source_id, p.url, p.name, p.address, p.phone,
-                   p.confidence, p.last_seen, c.label AS city_label,
+                   p.confidence, p.last_seen, c.label AS city_label, c.slug AS city_slug,
+                   co.slug AS country_slug,
                    coalesce(p.last_seen < r.refreshed_at, false) AS not_found
             FROM websites w
             JOIN places p ON p.url_key = w.url_key
             LEFT JOIN cities c ON c.id = p.city_id
+            LEFT JOIN countries co ON co.iso = c.country
             -- A place older than the refresh of its source and country was not
             -- found by it: the refresh kept it for a website with a Phorge task.
             LEFT JOIN place_refreshes r ON r.source = p.source AND r.country = p.country
@@ -447,18 +449,20 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
 async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str, Any]]:
     """The places found most recently, newest ``first_seen`` first.
 
-    Each place comes with its source, name, city and website: the website
+    Each place comes with its source, name, city with the slugs of its page, and
+    website: the website
     whose ``url_key`` it has, ``None`` for a place without a website.
     """
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
             SELECT p.id, p.source, p.name, p.first_seen, p.city_id,
-                   ci.label AS city_label,
+                   ci.label AS city_label, ci.slug AS city_slug, co.slug AS country_slug,
                    w.id AS website_id,
                    coalesce(wp.name, w.label) AS website_label, w.url AS website_url
             FROM places p
             LEFT JOIN cities ci ON ci.id = p.city_id
+            LEFT JOIN countries co ON co.iso = ci.country
             LEFT JOIN websites w ON w.url_key = p.url_key
             LEFT JOIN website_place wp ON wp.website_id = w.id
             ORDER BY p.first_seen DESC, p.id DESC

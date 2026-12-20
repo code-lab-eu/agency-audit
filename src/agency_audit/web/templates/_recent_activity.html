@@ -15,7 +15,7 @@
                 {{ a.name or '—' }}
                 {% endif %}
             </td>
-            <td>{{ a.city_label or '—' }}</td>
+            <td>{% if a.city_label %}<a href="/countries/{{ a.country_slug }}/{{ a.city_slug }}">{{ a.city_label }}</a>{% else %}—{% endif %}</td>
         </tr>
         {% endfor %}
     </tbody>
