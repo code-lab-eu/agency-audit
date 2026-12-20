@@ -24,8 +24,8 @@ class TestTickTimer:
 
     def test_on_calendar_interval(self):
         timer = _read_unit(TICK_TIMER)["Timer"]
-        assert timer["OnCalendar"] == "*-*-* 03/4:00:00"
-        assert timer["RandomizedDelaySec"] == "10min"
+        assert timer["OnCalendar"] == "*-*-* *:00:00"
+        assert timer["RandomizedDelaySec"] == "150s"
 
     def test_persistent(self):
         assert _read_unit(TICK_TIMER)["Timer"]["Persistent"] == "true"
