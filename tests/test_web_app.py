@@ -478,7 +478,7 @@ async def test_country_detail_route_found(client: httpx.AsyncClient) -> None:
     """Country detail page for a seeded country (BG)."""
     response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
-    assert '<h2 class="mb-0">🌍 Bulgaria' in response.text
+    assert '<h1 class="page-title">Bulgaria</h1>' in response.text
     assert "0 websites</caption>" in response.text
 
 
@@ -609,7 +609,7 @@ async def test_website_page_shows_name_and_phone_of_most_confident_place(
 
     html = (await client.get(f"/website/{_seed_bg_website}")).text
 
-    assert '<h2 class="mb-0">🌐 Agencia Retiro</h2>' in html
+    assert '<h1 class="page-title">Agencia Retiro</h1>' in html
     assert "<td>+34 91 000</td>" in html
     assert "<td>Calle Retiro 1</td>" in html
     for listed in ("OSM Name", "node/42", "Low Name", "Example BG Agency"):
@@ -839,7 +839,7 @@ async def test_discovery_queue_and_websites_table_refresh_are_gone(
     assert (await client.get(path)).status_code == 404
 
 
-async def test_sidebar_has_no_discovery_queue(client: httpx.AsyncClient) -> None:
+async def test_top_bar_has_no_discovery_queue(client: httpx.AsyncClient) -> None:
     assert 'href="/discovery"' not in (await client.get("/")).text
 
 
@@ -852,6 +852,119 @@ async def test_city_row_has_no_discovery_status(client: httpx.AsyncClient) -> No
     )
     assert "<th>Status</th>" not in cities
     assert "hx-get" not in cities
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Top bar, page header and the stylesheet of the theme
+# ──────────────────────────────────────────────────────────────────────
+
+
+class _PageFrame(HTMLParser):
+    """The frame of a page: the links of the top bar as ``(href, text, current)``,
+    where *current* tells whether the link has ``aria-current="page"``; the classes of
+    its ``nav`` elements; the text of its page title and page subtitle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tabs: list[tuple[str, str, bool]] = []
+        self.nav_classes: list[str] = []
+        self.title: list[str] = []
+        self.subtitle: list[str] = []
+        self._open: tuple[str, list[str]] | None = None
+        self._tab: tuple[str, bool] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr = dict(attrs)
+        classes = (attr.get("class") or "").split()
+        if tag == "nav":
+            self.nav_classes.append(attr.get("class") or "")
+        if tag == "a" and "topbar-tab" in classes:
+            self._tab = (attr.get("href") or "", attr.get("aria-current") == "page")
+            self._open = ("a", [])
+        elif tag == "h1" and "page-title" in classes:
+            self._open = ("h1", self.title)
+        elif tag == "p" and "page-subtitle" in classes:
+            self._open = ("p", self.subtitle)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._open is None or tag != self._open[0]:
+            return
+        if self._tab is not None:
+            href, current = self._tab
+            self.tabs.append((href, " ".join("".join(self._open[1]).split()), current))
+            self._tab = None
+        self._open = None
+
+    def handle_data(self, data: str) -> None:
+        if self._open is not None:
+            self._open[1].append(data)
+
+
+def _page_frame(html: str) -> _PageFrame:
+    parser = _PageFrame()
+    parser.feed(html)
+    parser.close()
+    return parser
+
+
+def _top_bar_tabs(html: str) -> list[tuple[str, str, bool]]:
+    """The links of the top bar of *html* as ``(href, text, current)``."""
+    return _page_frame(html).tabs
+
+
+# Pictographs and dingbats, which render as empty boxes without an emoji font.
+_EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\ufe0f]")
+
+
+@pytest.mark.parametrize(
+    ("path", "tab"),
+    [
+        ("/", "/"),
+        ("/countries", "/countries"),
+        ("/countries/bulgaria", "/countries"),
+        ("/countries/bulgaria/sofia", "/countries"),
+        ("/websites", "/websites"),
+        ("/website/{website_id}", "/websites"),
+        ("/identity", "/identity"),
+    ],
+)
+async def test_every_page_has_the_top_bar_and_a_page_header(
+    client: httpx.AsyncClient, _seed_bg_website: int, path: str, tab: str
+) -> None:
+    """The top bar has the four tabs, the tab of the page current, and the API docs;
+    the page starts with a title and a subtitle without emoji; no sidebar is left."""
+    response = await client.get(path.format(website_id=_seed_bg_website))
+    assert response.status_code == 200
+    frame = _page_frame(response.text)
+
+    tabs = [
+        ("/", "Overview"),
+        ("/countries", "Countries"),
+        ("/websites", "Websites"),
+        ("/identity", "Website identity"),
+        ("/api/docs", "API docs"),
+    ]
+    assert frame.tabs == [(href, text, href == tab) for href, text in tabs]
+    assert not [c for c in frame.nav_classes if "sidebar" in c.split()]
+    assert 'href="/api/stats"' not in response.text
+    title = "".join(frame.title).strip()
+    assert title
+    assert "".join(frame.subtitle).strip()
+    assert not _EMOJI.search(title)
+
+
+async def test_pages_load_the_stylesheet_of_the_theme(client: httpx.AsyncClient) -> None:
+    """The colours and text styles live in the stylesheet, not in an inline style."""
+    html = (await client.get("/")).text
+    assert '<link rel="stylesheet" href="/static/dashboard.css">' in html
+    assert '<link rel="stylesheet" href="https://rsms.me/inter/inter.css">' in html
+    assert "<style>" not in html
+
+    css = await client.get("/static/dashboard.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert "--aa-bg-canvas: #f6f7f9;" in css.text
+    assert "--bs-primary: var(--aa-accent-default);" in css.text
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1277,12 +1390,11 @@ def _listed(html: str) -> set[int]:
     return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
 
 
-async def test_sidebar_links_to_websites_after_countries(client: httpx.AsyncClient) -> None:
-    html = (await client.get("/")).text
-    sidebar = html.split('<nav class="sidebar')[1].split("</ul>")[0]
-    links = re.findall(r'href="([^"]*)"', sidebar)
-    assert links[links.index("/countries") + 1] == "/websites"
-    assert "🔗 Websites" in sidebar
+async def test_top_bar_links_to_websites_after_countries(client: httpx.AsyncClient) -> None:
+    tabs = _top_bar_tabs((await client.get("/")).text)
+    hrefs = [href for href, _, _ in tabs]
+    assert hrefs[hrefs.index("/countries") + 1] == "/websites"
+    assert ("/websites", "Websites", False) in tabs
 
 
 async def test_websites_page_filters_by_platform(

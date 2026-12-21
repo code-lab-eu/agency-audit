@@ -1,8 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Overview — Agency Audit{% endblock %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-4">
-    <h2>📊 Overview</h2>
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Overview</h1>
+        <p class="page-subtitle">The websites discovered and audited in all countries, and the latest audits.</p>
+    </div>
     <div>
         <button class="btn btn-sm btn-outline-primary"
                 hx-get="/htmx/stats" hx-target="#stats-container" hx-indicator="#refresh-ind">
@@ -20,7 +23,7 @@
     <div class="col-md-7">
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">
-                <span>📋 Recent Activity</span>
+                <span>Recent activity</span>
                 <div>
                     <button class="btn btn-sm btn-outline-secondary"
                             hx-get="/htmx/recent-activity" hx-target="#activity-container" hx-indicator="#act-ind">
@@ -36,7 +39,7 @@
     </div>
     <div class="col-md-5">
         <div class="card">
-            <div class="card-header">📈 Score Distribution</div>
+            <div class="card-header">Score distribution</div>
             <div class="card-body">
                 <canvas id="scoreChart" style="max-height:250px;"></canvas>
             </div>

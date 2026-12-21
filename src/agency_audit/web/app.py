@@ -12,6 +12,7 @@ import asyncpg
 import httpx
 from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
@@ -50,6 +51,8 @@ app = FastAPI(
     lifespan=mcp_app.lifespan,
 )
 app.add_route("/mcp", mcp_app, include_in_schema=False)
+# The stylesheet of the dashboard; the libraries and the font come from CDNs.
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
 # --- Template helpers ----------------------------------------------------------
