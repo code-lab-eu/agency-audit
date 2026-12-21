@@ -327,8 +327,7 @@ amount of work:
    the date of the next automatic try. Its button "Retry at the next tick" (an
    active country only) makes that refresh due before every other, so the next
    run, within the hour, tries it again; a retry that fails again waits 7 days
-   again. When every active country has the latest release, the run only
-   audits.
+   again. When every active country has the latest release, the run only audits.
 3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 100) pending websites of
    the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.
