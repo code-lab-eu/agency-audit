@@ -12,7 +12,10 @@ country whose stored release is older than the latest, the one refreshed the
 longest ago first (:func:`due_refresh`).  A failed refresh is stored in
 ``place_refresh_failures``: a country whose refresh of a release failed is
 tried again only after :data:`RETRY_AFTER`, and after the countries that did
-not fail, so it holds up no other country.  :func:`run_refresh` runs a refresh
+not fail, so it holds up no other country.  A person can ask on the dashboard
+to retry a failed refresh at the next tick (``retry_requested_at``): the
+failure is then due before every other refresh, and a new failure waits
+:data:`RETRY_AFTER` again.  :func:`run_refresh` runs a refresh
 and stores its failure; :func:`refresh_country` refreshes one country by every
 source whose latest release it does not have yet (``agency-audit discover`` and
 the discovery phase of ``agency-audit run``).
@@ -197,15 +200,20 @@ async def store_refresh(
 async def store_failure(
     conn: asyncpg.Connection, source: str, country: str, release: str, error: str
 ) -> None:
-    """Store that the refresh of *release* by *source* in *country* failed, now, with *error*."""
+    """Store that the refresh of *release* by *source* in *country* failed, now, with *error*.
+
+    A retry requested before (``retry_requested_at``) is forgotten: the next
+    try waits :data:`RETRY_AFTER` again, unless a person asks again.
+    """
     await conn.execute(
         """
         INSERT INTO place_refresh_failures (source, country, release, error)
         VALUES ($1, $2, $3, $4)
         ON CONFLICT (source, country) DO UPDATE SET
-            release   = EXCLUDED.release,
-            error     = EXCLUDED.error,
-            failed_at = now()
+            release            = EXCLUDED.release,
+            error              = EXCLUDED.error,
+            failed_at          = now(),
+            retry_requested_at = NULL
         """,
         source,
         country.upper(),
@@ -230,7 +238,10 @@ async def due_refresh(
     the others forever.  The order of *countries*, then that of *releases*,
     decides between equals.  A country whose refresh of the release failed less
     than :data:`RETRY_AFTER` ago is not due; one whose refresh failed longer
-    ago is due after every refresh that did not fail.
+    ago is due after every refresh that did not fail.  A failure whose retry a
+    person requested (``retry_requested_at``) is due at once, before every
+    other refresh, the one requested first first; when the source has a newer
+    release since, the retry refreshes that release.
     """
     row = await conn.fetchrow(
         """
@@ -238,11 +249,15 @@ async def due_refresh(
         FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS s(source, release, position)
         CROSS JOIN unnest($3::text[]) WITH ORDINALITY AS c(country, rank)
         LEFT JOIN place_refreshes r ON r.source = s.source AND r.country = c.country
-        LEFT JOIN place_refresh_failures f
-            ON f.source = s.source AND f.country = c.country AND f.release = s.release
+        LEFT JOIN place_refresh_failures f ON f.source = s.source AND f.country = c.country
         WHERE (r.release IS NULL OR r.release < s.release COLLATE "C")
-          AND (f.failed_at IS NULL OR f.failed_at <= now() - $4::interval)
-        ORDER BY f.failed_at IS NOT NULL, r.refreshed_at NULLS FIRST, c.rank, s.position
+          -- A failure of an older release does not count.
+          AND (f.release IS DISTINCT FROM s.release
+               OR f.retry_requested_at IS NOT NULL
+               OR f.failed_at <= now() - $4::interval)
+        ORDER BY f.retry_requested_at NULLS LAST,
+                 f.release IS NOT DISTINCT FROM s.release,
+                 r.refreshed_at NULLS FIRST, c.rank, s.position
         LIMIT 1
         """,
         list(releases),

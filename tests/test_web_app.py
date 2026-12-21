@@ -33,7 +33,7 @@ from agency_audit.audit.platform_detection import platform_label
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place, refresh_places
-from agency_audit.sources import store_failure, store_refresh
+from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
 from tests.db_helpers import insert_city, link_city
 
@@ -272,6 +272,108 @@ async def test_countries_show_the_refresh_of_each_source(
     )
     assert "refreshed" not in be
     assert "failed" not in be
+
+
+def _alert(html: str, source: str, iso: str) -> tuple[str, str]:
+    """The colour and the text, without tags, of the alert of a failed refresh in *html*."""
+    match = re.search(
+        rf'<div class="alert (alert-\w+)[^"]*" role="alert"\s+id="refresh-failure-{source}-{iso}">'
+        r"(.*?</div>\s*</div>\s*(?:<button.*?</button>\s*)?)</div>",
+        html,
+        re.DOTALL,
+    )
+    assert match is not None, html
+    return match[1], " ".join(re.sub(r"<[^>]+>", " ", match[2]).split())
+
+
+async def test_a_failed_refresh_offers_a_retry_at_the_next_tick(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The alert gives the error and the next automatic try, with the button of an active
+    country; an inactive country has no button."""
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await store_failure(pool_conn, "osm", "DE", "2026-12", "no extract")
+    await pool_conn.execute("UPDATE place_refresh_failures SET failed_at = '2026-12-20 10:00+00'")
+
+    bg = (await client.get("/countries/bulgaria")).text
+    de = (await client.get("/countries/germany")).text
+
+    assert _alert(bg, "overture", "BG") == (
+        "alert-danger",
+        "The refresh from Overture Maps release 2026-11-18.0 failed on 2026-12-20: IO Error"
+        " Next automatic try from 2026-12-27. Retry at the next tick",
+    )
+    assert 'hx-post="/htmx/refresh-failure/overture/BG/retry"' in bg
+    assert _alert(de, "osm", "DE") == (
+        "alert-danger",
+        "The refresh from OpenStreetMap release 2026-12 failed on 2026-12-20: no extract"
+        " The tick tries again once the country is active.",
+    )
+    assert "/retry" not in de
+
+
+async def test_the_retry_route_queues_the_retry(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The route sets retry_requested_at and returns the alert in its queued state; a
+    repeated request keeps the time of the first."""
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await pool_conn.execute("UPDATE place_refresh_failures SET failed_at = '2026-12-20 10:00+00'")
+
+    response = await client.post("/htmx/refresh-failure/overture/bg/retry")
+
+    assert response.status_code == 200
+    assert _alert(response.text, "overture", "BG") == (
+        "alert-primary",
+        "The refresh from Overture Maps release 2026-11-18.0 failed on 2026-12-20: IO Error"
+        " Retry queued for the next tick, within the hour.",
+    )
+    assert "<button" not in response.text
+    page = (await client.get("/countries/bulgaria")).text
+    assert _alert(page, "overture", "BG") == _alert(response.text, "overture", "BG")
+
+    await pool_conn.execute(
+        "UPDATE place_refresh_failures SET retry_requested_at = '2026-12-20 11:00+00'"
+    )
+    again = await client.post("/htmx/refresh-failure/overture/BG/retry")
+    assert again.status_code == 200
+    assert (
+        str(await pool_conn.fetchval("SELECT retry_requested_at FROM place_refresh_failures"))
+        == "2026-12-20 11:00:00+00:00"
+    )
+
+
+async def test_the_retry_route_refuses_an_unknown_failure_and_an_inactive_country(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    await store_failure(pool_conn, "osm", "DE", "2026-12", "no extract")
+
+    assert (await client.post("/htmx/refresh-failure/overture/BG/retry")).status_code == 404
+    assert (await client.post("/htmx/refresh-failure/overture/DE/retry")).status_code == 404
+    assert (await client.post("/htmx/refresh-failure/osm/DE/retry")).status_code == 409
+    assert await pool_conn.fetchval("SELECT retry_requested_at FROM place_refresh_failures") is None
+
+
+async def test_a_retried_failure_is_due_at_the_next_tick_until_it_fails_again(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A country whose refresh failed an hour ago is not due; once the retry route has been
+    called for it, it is due before a country never refreshed; a new failure makes it wait
+    again."""
+    overture = {"overture": "2026-11-18.0"}
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await pool_conn.execute(
+        "UPDATE place_refresh_failures SET failed_at = now() - interval '1 hour'"
+    )
+    assert await due_refresh(pool_conn, overture, ["BG"]) is None
+    assert await due_refresh(pool_conn, overture, ["BG", "BE"]) == ("overture", "BE")
+
+    assert (await client.post("/htmx/refresh-failure/overture/BG/retry")).status_code == 200
+    assert await due_refresh(pool_conn, overture, ["BE", "BG"]) == ("overture", "BG")
+
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error again")
+    assert await due_refresh(pool_conn, overture, ["BG"]) is None
+    assert await due_refresh(pool_conn, overture, ["BE", "BG"]) == ("overture", "BE")
 
 
 async def test_countries_rows_link_to_country(client: httpx.AsyncClient) -> None:

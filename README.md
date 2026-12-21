@@ -321,10 +321,13 @@ amount of work:
    error (`place_refresh_failures`), and the country is tried again after 7
    days, once the countries whose refresh did not fail have the release, so the
    next run refreshes the next due country. The dashboard shows both per
-   country, on `/countries` and on the page of the country: the release and date
-   of the last refresh of each source, and the attempt that failed since, with
-   its error. When every active country has the latest release, the run only
-   audits.
+   country. `/countries` shows the date of the last refresh and a "Refresh
+   failed" badge. The page of the country shows the release and date of the last
+   refresh of each source, and the attempt that failed since, with its error and
+   the date of the next automatic try. Its button "Retry at the next tick" (an
+   active country only) makes that refresh due before every other, so the next
+   run, within the hour, tries it again; a retry that fails again waits 7 days
+   again. When every active country has the latest release, the run only audits.
 3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 100) pending websites of
    the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.
