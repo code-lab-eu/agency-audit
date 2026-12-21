@@ -101,7 +101,10 @@
     --bs-border-radius-lg: 8px;
 }
 
-/* Bootstrap's components set some colours as literals: map them too. */
+/* Bootstrap's components set some colours as literals: map them too.  Some
+ * take --bs-body-bg, which is the canvas grey here, as their fill: the controls
+ * below get the surface colour, so that an enabled control is not as grey as a
+ * disabled one (--bs-secondary-bg). */
 
 .card {
     --bs-card-bg: var(--aa-bg-surface);
@@ -187,6 +190,7 @@
 }
 
 .pagination {
+    --bs-pagination-bg: var(--aa-bg-surface);
     --bs-pagination-color: var(--aa-accent-default);
     --bs-pagination-hover-color: var(--aa-accent-hover);
     --bs-pagination-focus-color: var(--aa-accent-hover);
@@ -196,7 +200,12 @@
 
 .form-control,
 .form-select {
+    background-color: var(--aa-bg-surface);
     border-color: var(--aa-border-strong);
+}
+
+.form-check-input {
+    --bs-form-check-bg: var(--aa-bg-surface);
 }
 
 .form-control:focus,

@@ -967,6 +967,20 @@ async def test_pages_load_the_stylesheet_of_the_theme(client: httpx.AsyncClient)
     assert "--bs-primary: var(--aa-accent-default);" in css.text
 
 
+async def test_controls_of_the_theme_are_white_on_the_grey_canvas(
+    client: httpx.AsyncClient,
+) -> None:
+    """Bootstrap fills its fields, switches and page links with --bs-body-bg, the
+    canvas grey here: the stylesheet gives them the surface colour, so that an
+    enabled control does not look like a disabled one."""
+    css = (await client.get("/static/dashboard.css")).text
+    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    assert "--bs-body-bg: var(--aa-bg-canvas);" in css
+    assert "background-color: var(--aa-bg-surface);" in rules[".form-control,\n.form-select"]
+    assert "--bs-form-check-bg: var(--aa-bg-surface);" in rules[".form-check-input"]
+    assert "--bs-pagination-bg: var(--aa-bg-surface);" in rules[".pagination"]
+
+
 # ──────────────────────────────────────────────────────────────────────
 # HTMX partials
 # ──────────────────────────────────────────────────────────────────────
