@@ -1,0 +1,429 @@
+/*
+ * The theme of the dashboard, after the design in docs/design/README.md.
+ *
+ * Bootstrap 5.3 stays the framework: this sheet names each colour of the
+ * design as a custom property (--aa-*), maps Bootstrap's own custom properties
+ * onto them, and sets the text styles of the design.  Templates use the
+ * Bootstrap classes and the few classes defined here; a colour is changed here,
+ * never in a template.
+ */
+
+/* --- Colours of the design ------------------------------------------------ */
+
+:root {
+    --aa-bg-canvas: #f6f7f9;
+    --aa-bg-surface: #ffffff;
+    --aa-bg-sunken: #f1f3f5;
+    --aa-bg-hover: #f3f5f7;
+    --aa-border-default: #e3e6ea;
+    --aa-border-strong: #cdd2d8;
+    --aa-text-primary: #111827;
+    --aa-text-secondary: #4b5563;
+    --aa-text-muted: #5f6673;
+    --aa-text-on-accent: #ffffff;
+    --aa-accent-default: #0f766e;
+    --aa-accent-hover: #115e59;
+    --aa-accent-soft: #e6f4f2;
+    --aa-score-high: #157a3b;
+    --aa-score-high-soft: #e7f6ec;
+    --aa-score-mid: #b45309;
+    --aa-score-mid-soft: #fef3e2;
+    --aa-score-low: #b91c1c;
+    --aa-score-low-soft: #fdecec;
+    --aa-status-info: #1d4ed8;
+    --aa-status-info-soft: #e8effd;
+    --aa-nav-bg: #ffffff;
+    --aa-nav-text: #4b5563;
+    --aa-nav-active-bg: #eef1f4;
+
+    --aa-font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* --- Bootstrap's properties, mapped onto the colours ------------------------
+ * Bootstrap needs the RGB triplet of a colour (--bs-*-rgb) for its utilities
+ * with an opacity, such as .text-success; each triplet is the colour above it. */
+
+:root {
+    --bs-body-font-family: var(--aa-font-family);
+    --bs-body-font-size: 0.875rem;
+    --bs-body-line-height: 1.4286;
+    --bs-body-bg: var(--aa-bg-canvas);
+    --bs-body-bg-rgb: 246, 247, 249;
+    --bs-body-color: var(--aa-text-primary);
+    --bs-body-color-rgb: 17, 24, 39;
+    --bs-emphasis-color: var(--aa-text-primary);
+    --bs-emphasis-color-rgb: 17, 24, 39;
+    --bs-heading-color: var(--aa-text-primary);
+    --bs-secondary-color: var(--aa-text-secondary);
+    --bs-secondary-color-rgb: 75, 85, 99;
+    --bs-tertiary-color: var(--aa-text-muted);
+    --bs-secondary-bg: var(--aa-bg-sunken);
+    --bs-tertiary-bg: var(--aa-bg-hover);
+    --bs-border-color: var(--aa-border-default);
+    --bs-border-color-translucent: var(--aa-border-default);
+    --bs-link-color: var(--aa-accent-default);
+    --bs-link-color-rgb: 15, 118, 110;
+    --bs-link-hover-color: var(--aa-accent-hover);
+    --bs-link-hover-color-rgb: 17, 94, 89;
+    --bs-focus-ring-color: rgba(15, 118, 110, 0.25);
+
+    --bs-primary: var(--aa-accent-default);
+    --bs-primary-rgb: 15, 118, 110;
+    --bs-primary-text-emphasis: var(--aa-accent-hover);
+    --bs-primary-bg-subtle: var(--aa-accent-soft);
+    --bs-secondary: var(--aa-text-secondary);
+    --bs-secondary-rgb: 75, 85, 99;
+    --bs-success: var(--aa-score-high);
+    --bs-success-rgb: 21, 122, 59;
+    --bs-success-text-emphasis: var(--aa-score-high);
+    --bs-success-bg-subtle: var(--aa-score-high-soft);
+    --bs-success-border-subtle: var(--aa-score-high);
+    --bs-warning: var(--aa-score-mid);
+    --bs-warning-rgb: 180, 83, 9;
+    --bs-warning-text-emphasis: var(--aa-score-mid);
+    --bs-warning-bg-subtle: var(--aa-score-mid-soft);
+    --bs-warning-border-subtle: var(--aa-score-mid);
+    --bs-danger: var(--aa-score-low);
+    --bs-danger-rgb: 185, 28, 28;
+    --bs-danger-text-emphasis: var(--aa-score-low);
+    --bs-danger-bg-subtle: var(--aa-score-low-soft);
+    --bs-danger-border-subtle: var(--aa-score-low);
+    --bs-info: var(--aa-status-info);
+    --bs-info-rgb: 29, 78, 216;
+    --bs-info-text-emphasis: var(--aa-status-info);
+    --bs-info-bg-subtle: var(--aa-status-info-soft);
+    --bs-info-border-subtle: var(--aa-status-info);
+    --bs-light: var(--aa-bg-sunken);
+    --bs-light-rgb: 241, 243, 245;
+
+    --bs-border-radius: 6px;
+    --bs-border-radius-sm: 4px;
+    --bs-border-radius-lg: 8px;
+}
+
+/* Bootstrap's components set some colours as literals: map them too.  Some
+ * take --bs-body-bg, which is the canvas grey here, as their fill: the controls
+ * below get the surface colour, so that an enabled control is not as grey as a
+ * disabled one (--bs-secondary-bg). */
+
+.card {
+    --bs-card-bg: var(--aa-bg-surface);
+    --bs-card-border-color: var(--aa-border-default);
+    --bs-card-cap-bg: var(--aa-bg-surface);
+    --bs-card-border-radius: 8px;
+    --bs-card-inner-border-radius: 7px;
+}
+
+.card-header {
+    font-size: 1rem;
+    line-height: 1.5rem;
+    font-weight: 600;
+}
+
+.table {
+    --bs-table-bg: var(--aa-bg-surface);
+    --bs-table-hover-bg: var(--aa-bg-hover);
+}
+
+.table-light {
+    --bs-table-color: var(--aa-text-muted);
+    --bs-table-bg: var(--aa-bg-sunken);
+    --bs-table-border-color: var(--aa-border-default);
+}
+
+.table-light th {
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    font-weight: 600;
+}
+
+.list-group {
+    --bs-list-group-bg: var(--aa-bg-surface);
+    --bs-list-group-border-color: var(--aa-border-default);
+}
+
+.btn-primary {
+    --bs-btn-color: var(--aa-text-on-accent);
+    --bs-btn-bg: var(--aa-accent-default);
+    --bs-btn-border-color: var(--aa-accent-default);
+    --bs-btn-hover-color: var(--aa-text-on-accent);
+    --bs-btn-hover-bg: var(--aa-accent-hover);
+    --bs-btn-hover-border-color: var(--aa-accent-hover);
+    --bs-btn-active-color: var(--aa-text-on-accent);
+    --bs-btn-active-bg: var(--aa-accent-hover);
+    --bs-btn-active-border-color: var(--aa-accent-hover);
+    --bs-btn-disabled-color: var(--aa-text-on-accent);
+    --bs-btn-disabled-bg: var(--aa-accent-default);
+    --bs-btn-disabled-border-color: var(--aa-accent-default);
+}
+
+.btn-outline-primary {
+    --bs-btn-color: var(--aa-accent-default);
+    --bs-btn-border-color: var(--aa-accent-default);
+    --bs-btn-hover-color: var(--aa-text-on-accent);
+    --bs-btn-hover-bg: var(--aa-accent-default);
+    --bs-btn-hover-border-color: var(--aa-accent-default);
+    --bs-btn-active-color: var(--aa-text-on-accent);
+    --bs-btn-active-bg: var(--aa-accent-hover);
+    --bs-btn-active-border-color: var(--aa-accent-hover);
+    --bs-btn-disabled-color: var(--aa-accent-default);
+    --bs-btn-disabled-border-color: var(--aa-accent-default);
+}
+
+/* The focus ring of a button is --bs-btn-focus-shadow-rgb at half opacity;
+ * Bootstrap sets it to its blue. */
+.btn-primary,
+.btn-outline-primary {
+    --bs-btn-focus-shadow-rgb: 15, 118, 110;
+}
+
+/* Errors take score/low, like .alert-danger. */
+.btn-outline-danger {
+    --bs-btn-color: var(--aa-score-low);
+    --bs-btn-border-color: var(--aa-score-low);
+    --bs-btn-hover-bg: var(--aa-score-low);
+    --bs-btn-hover-border-color: var(--aa-score-low);
+    --bs-btn-active-bg: var(--aa-score-low);
+    --bs-btn-active-border-color: var(--aa-score-low);
+    --bs-btn-disabled-color: var(--aa-score-low);
+    --bs-btn-disabled-border-color: var(--aa-score-low);
+    --bs-btn-focus-shadow-rgb: 185, 28, 28;
+}
+
+.btn-outline-secondary {
+    --bs-btn-color: var(--aa-text-primary);
+    --bs-btn-bg: var(--aa-bg-surface);
+    --bs-btn-border-color: var(--aa-border-strong);
+    --bs-btn-hover-color: var(--aa-text-primary);
+    --bs-btn-hover-bg: var(--aa-bg-hover);
+    --bs-btn-hover-border-color: var(--aa-border-strong);
+    --bs-btn-active-color: var(--aa-text-primary);
+    --bs-btn-active-bg: var(--aa-bg-sunken);
+    --bs-btn-active-border-color: var(--aa-border-strong);
+}
+
+.nav-pills {
+    --bs-nav-pills-link-active-color: var(--aa-text-on-accent);
+    --bs-nav-pills-link-active-bg: var(--aa-accent-default);
+}
+
+/* Bootstrap's .nav-link:focus-visible draws a literal blue ring. */
+.nav-link:focus-visible {
+    box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
+}
+
+.pagination {
+    --bs-pagination-bg: var(--aa-bg-surface);
+    --bs-pagination-color: var(--aa-accent-default);
+    --bs-pagination-hover-color: var(--aa-accent-hover);
+    --bs-pagination-focus-color: var(--aa-accent-hover);
+    --bs-pagination-active-bg: var(--aa-accent-default);
+    --bs-pagination-active-border-color: var(--aa-accent-default);
+    --bs-pagination-focus-box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
+}
+
+.form-control,
+.form-select {
+    background-color: var(--aa-bg-surface);
+    border-color: var(--aa-border-strong);
+}
+
+.form-check-input {
+    --bs-form-check-bg: var(--aa-bg-surface);
+}
+
+.form-control:focus,
+.form-select:focus,
+.form-check-input:focus {
+    border-color: var(--aa-accent-default);
+    box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
+}
+
+/* Bootstrap's .form-control:focus sets --bs-body-bg again. */
+.form-control:focus {
+    background-color: var(--aa-bg-surface);
+}
+
+/* Bootstrap draws the knob of a focused, unchecked switch in its own focus blue
+ * (#86b7fe); draw it in the accent. A checked switch keeps its white knob. */
+.form-switch .form-check-input:focus:not(:checked) {
+    --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%230f766e'/%3e%3c/svg%3e");
+}
+
+.form-check-input:checked {
+    background-color: var(--aa-accent-default);
+    border-color: var(--aa-accent-default);
+}
+
+/* --- Text styles of the design ---------------------------------------------
+ * Body/Default is the body text above (14/20 px); Label/Caps is the header row
+ * of a table (.table-light th) and Title/Section the header of a card. */
+
+/* Title/Page */
+.page-title {
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 2rem;
+    letter-spacing: -0.2px;
+    font-weight: 600;
+}
+
+/* Body/Default in text/secondary */
+.page-subtitle {
+    margin: 0.25rem 0 0;
+    color: var(--aa-text-secondary);
+}
+
+/* Title/Section */
+.section-title {
+    margin-bottom: 0.5rem;
+    font-size: 1rem;
+    line-height: 1.5rem;
+    font-weight: 600;
+}
+
+/* --- Top bar --------------------------------------------------------------- */
+
+.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 1020;
+    background: var(--aa-nav-bg);
+    border-bottom: 1px solid var(--aa-border-default);
+}
+
+.topbar-inner {
+    display: flex;
+    align-items: stretch;
+    gap: 2rem;
+    min-height: 56px;
+    padding: 0 1.5rem;
+}
+
+.topbar-mark {
+    display: flex;
+    align-items: center;
+    color: var(--aa-text-primary);
+    font-size: 1rem;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.topbar-mark:hover {
+    color: var(--aa-text-primary);
+}
+
+.topbar-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.topbar-tabs li {
+    display: flex;
+}
+
+.topbar-tab {
+    display: flex;
+    align-items: center;
+    padding: 0 0.75rem;
+    color: var(--aa-nav-text);
+    text-decoration: none;
+    white-space: nowrap;
+    border-bottom: 2px solid transparent;
+}
+
+.topbar-tab:hover {
+    color: var(--aa-text-primary);
+    background: var(--aa-nav-active-bg);
+}
+
+.topbar-tab[aria-current="page"] {
+    color: var(--aa-accent-default);
+    font-weight: 700;
+    border-bottom-color: var(--aa-accent-default);
+}
+
+.topbar-api {
+    margin-left: auto;
+}
+
+/* --- Page ------------------------------------------------------------------ */
+
+.page {
+    padding: 1.5rem;
+}
+
+.page-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.page-back {
+    display: inline-block;
+    margin-bottom: 0.25rem;
+    color: var(--aa-text-secondary);
+    text-decoration: none;
+}
+
+.page-back:hover {
+    color: var(--aa-accent-hover);
+}
+
+/* Long, unbroken URLs (e.g. percent-encoded links) must wrap so they
+   don't force a table wider than its grid column. */
+.page td {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.stat-card {
+    transition: transform 0.15s;
+}
+
+.stat-card:hover {
+    transform: translateY(-2px);
+}
+
+.progress {
+    height: 8px;
+    --bs-progress-bg: var(--aa-bg-sunken);
+}
+
+/* The city coverage bar of the Countries page, with a line at the target. */
+.coverage {
+    position: relative;
+    overflow: visible;
+}
+
+.coverage-target {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    background: var(--bs-body-color);
+}
+
+/* A fixed width, so that the bars of all rows have the same length. */
+.coverage-label {
+    min-width: 4.5rem;
+}
+
+.htmx-indicator {
+    display: none;
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+    display: inline-block;
+}

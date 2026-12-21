@@ -1,12 +1,15 @@
 {% extends "base.html" %}
 {% block title %}{{ city.label }}, {{ city.country_label }} — Agency Audit{% endblock %}
 {% block content %}
-<div class="d-flex align-items-center mb-4">
-    <a href="/countries/{{ city.country_slug }}" class="btn btn-outline-secondary btn-sm me-3">← {{ city.country_label }}</a>
-    <h2 class="mb-0">🏙️ {{ city.label }} <small class="text-muted">({{ city.country_label }})</small></h2>
+<div class="page-header">
+    <div>
+        <a href="/countries/{{ city.country_slug }}" class="page-back">← {{ city.country_label }}</a>
+        <h1 class="page-title">{{ city.label }}</h1>
+        <p class="page-subtitle">The agency websites of the city, in {{ city.country_label }}.</p>
+    </div>
 </div>
 
-<h5>🌐 Websites</h5>
+<h5 class="section-title">Websites</h5>
 <div class="card">
     <div class="card-body p-0">
         {% include "_websites_table.html" %}

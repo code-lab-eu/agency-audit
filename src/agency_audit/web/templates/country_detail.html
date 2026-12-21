@@ -2,15 +2,18 @@
 {% block title %}{{ data.country.label }} — Agency Audit{% endblock %}
 {% block content %}
 {% set country_slug = data.country.slug %}
-<div class="d-flex align-items-center mb-4">
-    <a href="/countries" class="btn btn-outline-secondary btn-sm me-3">← Back</a>
-    <h2 class="mb-0">🌍 {{ data.country.label }} <small class="text-muted">({{ data.country.iso }})</small></h2>
+<div class="page-header">
+    <div>
+        <a href="/countries" class="page-back">← Countries</a>
+        <h1 class="page-title">{{ data.country.label }}</h1>
+        <p class="page-subtitle">{{ data.country.iso }} · The places refreshes, the cities and the agency websites of the country.</p>
+    </div>
 </div>
 {% with refreshes = data.refreshes %}{% include "_refreshes.html" %}{% endwith %}
 
 <div class="row">
     <div class="col-md-7">
-        <h5>🏙️ Cities <small class="text-muted">of at least {{ "{:,}".format(data.min_population) }} inhabitants</small></h5>
+        <h5 class="section-title">Cities <small class="text-muted">of at least {{ "{:,}".format(data.min_population) }} inhabitants</small></h5>
         <div class="card mb-4">
             <div class="card-body p-0">
                 <table id="cities-table" class="cities-table table table-sm table-hover mb-0">
@@ -34,7 +37,7 @@
         </div>
     </div>
     <div class="col-md-5">
-        <h5>🌐 Websites</h5>
+        <h5 class="section-title">Websites</h5>
         <div class="card">
             <div class="card-body p-0">
                 {% include "_websites_table.html" %}
