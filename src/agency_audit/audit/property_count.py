@@ -20,6 +20,11 @@ from agency_audit.config import settings
 
 logger = logging.getLogger(__name__)
 
+# The highest property count that an agency website can list. An estimate: a
+# large agency lists a few thousand properties; a higher count comes from a
+# portal, a phone number or another figure.
+MAX_PROPERTY_COUNT = 100_000
+
 # Patterns for counting properties on listing pages
 LISTING_COUNT_PATTERNS = [
     # Text patterns with comma-formatted numbers (e.g. "1,250 properties")
@@ -79,12 +84,16 @@ def _parse_count(raw: str) -> int | None:
     """Parse a matched count string into an int, tolerating comma separators.
 
     Returns None if the string contains no digits (e.g. a lone comma matched by
-    the ``[\\d,]+`` patterns).
+    the ``[\\d,]+`` patterns), or if the count exceeds ``MAX_PROPERTY_COUNT``
+    (e.g. a phone number).
     """
     digits = raw.replace(",", "")
     if not digits.isdigit():
         return None
-    return int(digits)
+    count = int(digits)
+    if count > MAX_PROPERTY_COUNT:
+        return None
+    return count
 
 
 def _count_from_html(html_text: str) -> tuple[int, float]:
@@ -112,8 +121,7 @@ def _count_from_html(html_text: str) -> tuple[int, float]:
     # Text patterns (high confidence)
     text_patterns = [p for p in LISTING_COUNT_PATTERNS if not p.startswith('"')]
     for pattern in text_patterns:
-        match = re.search(pattern, visible_text, re.IGNORECASE)
-        if match:
+        for match in re.finditer(pattern, visible_text, re.IGNORECASE):
             count = _parse_count(match.group(1))
             if count and count > 0:
                 return count, 0.7
@@ -139,8 +147,7 @@ def _count_from_html(html_text: str) -> tuple[int, float]:
         if not text:
             continue
         for pattern in json_patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
+            for match in re.finditer(pattern, text, re.IGNORECASE):
                 count = _parse_count(match.group(1))
                 if count and count > 0:
                     return count, 0.5

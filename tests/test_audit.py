@@ -1312,6 +1312,22 @@ class TestPropertyCount:
         assert count == 0
         assert conf == 0.0
 
+    def test_count_from_html_rejects_count_above_maximum(self):
+        """A phone number is no property count; a later valid count still is."""
+        from agency_audit.audit.property_count import _count_from_html
+
+        text = "<html><body><p>Call 359877667532 properties for sale</p></body></html>"
+        assert _count_from_html(text) == (0, 0.0)
+
+        script = '<html><body><script>var x={"count":359877667532}</script></body></html>'
+        assert _count_from_html(script) == (0, 0.0)
+
+        later = (
+            "<html><body><p>Call 359877667532 properties for sale. "
+            "1,250 properties</p></body></html>"
+        )
+        assert _count_from_html(later) == (1250, 0.7)
+
     # ------------------------------------------------------------------
     # _find_listing_page_url — URL discovery edge cases
     # ------------------------------------------------------------------
