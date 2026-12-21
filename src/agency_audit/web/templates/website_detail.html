@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 {% block title %}{{ data.website.label or data.website.url }} — Agency Audit{% endblock %}
 {% block content %}
-<div class="d-flex align-items-center mb-4">
-    <a href="javascript:history.back()" class="btn btn-outline-secondary btn-sm me-3">← Back</a>
-    <h2 class="mb-0">🌐 {{ data.website.label or data.website.url }}</h2>
+<div class="page-header">
+    <div>
+        <a href="javascript:history.back()" class="page-back">← Back</a>
+        <h1 class="page-title">{{ data.website.label or data.website.url }}</h1>
+        <p class="page-subtitle">The audit of the agency website, its cities and its places.</p>
+    </div>
 </div>
 
 <div class="row">
     <div class="col-md-8">
         <div class="card mb-3">
-            <div class="card-header">📋 Website Info</div>
+            <div class="card-header">Website info</div>
             <div class="card-body">
                 <table class="table table-borderless table-sm">
                     <tr>
@@ -66,7 +69,7 @@
 
         {% if data.website.audit_data and data.website.audit_data != {} %}
         <div class="card mb-3">
-            <div class="card-header">🔍 Audit Results</div>
+            <div class="card-header">Audit results</div>
             <div class="card-body">
                 <table class="table table-sm">
                     <thead class="table-light">
@@ -201,7 +204,7 @@
 
         {% if data.website.audit_data and data.website.audit_data.get('technology_stack') %}
         <div class="card mb-3">
-            <div class="card-header">🛠️ Technology Stack</div>
+            <div class="card-header">Technology stack</div>
             <div class="card-body">
                 {% for tech in data.website.audit_data.technology_stack %}
                 <span class="badge bg-primary me-1 mb-1">{{ tech }}</span>
@@ -213,7 +216,7 @@
 
     <div class="col-md-4">
         <div class="card mb-3">
-            <div class="card-header">📍 Cities</div>
+            <div class="card-header">Cities</div>
             <div class="card-body p-0">
                 <table class="table table-sm mb-0">
                     <thead class="table-light">
@@ -237,7 +240,7 @@
         </div>
 
         <div class="card mb-3">
-            <div class="card-header">📌 Places</div>
+            <div class="card-header">Places</div>
             <div class="card-body p-0">
                 <table class="table table-sm mb-0">
                     <thead class="table-light">

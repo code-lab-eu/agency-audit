@@ -262,6 +262,51 @@ async def test_due_refresh_puts_a_failed_country_last(db_conn: asyncpg.Connectio
     assert await due_refresh(db_conn, overture, countries) == ("overture", "ES")
 
 
+async def _request_retry(conn: asyncpg.Connection, country: str) -> None:
+    """Request a retry of the failed overture refresh of *country*, as the dashboard does."""
+    await conn.execute(
+        "UPDATE place_refresh_failures SET retry_requested_at = now()"
+        " WHERE source = 'overture' AND country = $1",
+        country,
+    )
+
+
+async def test_due_refresh_puts_a_requested_retry_first(db_conn: asyncpg.Connection) -> None:
+    countries = ["ES", "BE", "BG"]
+    overture = {"overture": RELEASE}
+    await _refreshed(db_conn, "overture", "BG", OLD, days_ago=30)
+    await store_failure(db_conn, "overture", "BG", RELEASE, "first")
+    await store_failure(db_conn, "overture", "ES", RELEASE, "second")
+    await db_conn.execute("UPDATE place_refresh_failures SET failed_at = now() - interval '1 hour'")
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "BE")
+
+    # Before a country never refreshed, the first requested first.
+    await _request_retry(db_conn, "ES")
+    await db_conn.execute(
+        "UPDATE place_refresh_failures SET retry_requested_at = now() - interval '30 minutes'"
+        " WHERE country = 'ES'"
+    )
+    await _request_retry(db_conn, "BG")
+    assert await due_refresh(db_conn, overture, countries) == ("overture", "ES")
+    assert await due_refresh(db_conn, overture, ["BG", "BE"]) == ("overture", "BG")
+    # Of an older release, the retry refreshes the latest.
+    assert await due_refresh(db_conn, {"overture": NEXT}, ["BE", "BG"]) == ("overture", "BG")
+    # A country that has the release since is not due.
+    await _refreshed(db_conn, "overture", "BG", NEXT)
+    assert await due_refresh(db_conn, {"overture": NEXT}, ["BE", "BG"]) == ("overture", "BE")
+
+    # A new failure forgets the request: the retry waits RETRY_AFTER again.
+    await store_failure(db_conn, "overture", "ES", RELEASE, "third")
+    assert (
+        await db_conn.fetchval(
+            "SELECT retry_requested_at FROM place_refresh_failures WHERE country = 'ES'"
+        )
+        is None
+    )
+    assert await due_refresh(db_conn, overture, ["ES", "BE"]) == ("overture", "BE")
+    assert await due_refresh(db_conn, overture, ["ES"]) is None
+
+
 async def test_store_refresh_forgets_the_failure(db_conn: asyncpg.Connection) -> None:
     await store_failure(db_conn, "overture", "es", "2026-10-21.0", "first")
     await store_failure(db_conn, "overture", "ES", RELEASE, "second")

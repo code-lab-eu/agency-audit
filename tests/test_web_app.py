@@ -35,7 +35,7 @@ from agency_audit.audit.platform_detection import platform_label
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place, refresh_places
-from agency_audit.sources import store_failure, store_refresh
+from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
     WebsitesPage,
@@ -283,6 +283,108 @@ async def test_countries_show_the_refresh_of_each_source(
     assert "failed" not in be
 
 
+def _alert(html: str, source: str, iso: str) -> tuple[str, str]:
+    """The colour and the text, without tags, of the alert of a failed refresh in *html*."""
+    match = re.search(
+        rf'<div class="alert (alert-\w+)[^"]*" role="alert"\s+id="refresh-failure-{source}-{iso}">'
+        r"(.*?</div>\s*</div>\s*(?:<button.*?</button>\s*)?)</div>",
+        html,
+        re.DOTALL,
+    )
+    assert match is not None, html
+    return match[1], " ".join(re.sub(r"<[^>]+>", " ", match[2]).split())
+
+
+async def test_a_failed_refresh_offers_a_retry_at_the_next_tick(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The alert gives the error and the next automatic try, with the button of an active
+    country; an inactive country has no button."""
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await store_failure(pool_conn, "osm", "DE", "2026-12", "no extract")
+    await pool_conn.execute("UPDATE place_refresh_failures SET failed_at = '2026-12-20 10:00+00'")
+
+    bg = (await client.get("/countries/bulgaria")).text
+    de = (await client.get("/countries/germany")).text
+
+    assert _alert(bg, "overture", "BG") == (
+        "alert-danger",
+        "The refresh from Overture Maps release 2026-11-18.0 failed on 2026-12-20: IO Error"
+        " Next automatic try from 2026-12-27. Retry at the next tick",
+    )
+    assert 'hx-post="/htmx/refresh-failure/overture/BG/retry"' in bg
+    assert _alert(de, "osm", "DE") == (
+        "alert-danger",
+        "The refresh from OpenStreetMap release 2026-12 failed on 2026-12-20: no extract"
+        " The tick tries again once the country is active.",
+    )
+    assert "/retry" not in de
+
+
+async def test_the_retry_route_queues_the_retry(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The route sets retry_requested_at and returns the alert in its queued state; a
+    repeated request keeps the time of the first."""
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await pool_conn.execute("UPDATE place_refresh_failures SET failed_at = '2026-12-20 10:00+00'")
+
+    response = await client.post("/htmx/refresh-failure/overture/bg/retry")
+
+    assert response.status_code == 200
+    assert _alert(response.text, "overture", "BG") == (
+        "alert-primary",
+        "The refresh from Overture Maps release 2026-11-18.0 failed on 2026-12-20: IO Error"
+        " Retry queued for the next tick, within the hour.",
+    )
+    assert "<button" not in response.text
+    page = (await client.get("/countries/bulgaria")).text
+    assert _alert(page, "overture", "BG") == _alert(response.text, "overture", "BG")
+
+    await pool_conn.execute(
+        "UPDATE place_refresh_failures SET retry_requested_at = '2026-12-20 11:00+00'"
+    )
+    again = await client.post("/htmx/refresh-failure/overture/BG/retry")
+    assert again.status_code == 200
+    assert (
+        str(await pool_conn.fetchval("SELECT retry_requested_at FROM place_refresh_failures"))
+        == "2026-12-20 11:00:00+00:00"
+    )
+
+
+async def test_the_retry_route_refuses_an_unknown_failure_and_an_inactive_country(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    await store_failure(pool_conn, "osm", "DE", "2026-12", "no extract")
+
+    assert (await client.post("/htmx/refresh-failure/overture/BG/retry")).status_code == 404
+    assert (await client.post("/htmx/refresh-failure/overture/DE/retry")).status_code == 404
+    assert (await client.post("/htmx/refresh-failure/osm/DE/retry")).status_code == 409
+    assert await pool_conn.fetchval("SELECT retry_requested_at FROM place_refresh_failures") is None
+
+
+async def test_a_retried_failure_is_due_at_the_next_tick_until_it_fails_again(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A country whose refresh failed an hour ago is not due; once the retry route has been
+    called for it, it is due before a country never refreshed; a new failure makes it wait
+    again."""
+    overture = {"overture": "2026-11-18.0"}
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await pool_conn.execute(
+        "UPDATE place_refresh_failures SET failed_at = now() - interval '1 hour'"
+    )
+    assert await due_refresh(pool_conn, overture, ["BG"]) is None
+    assert await due_refresh(pool_conn, overture, ["BG", "BE"]) == ("overture", "BE")
+
+    assert (await client.post("/htmx/refresh-failure/overture/BG/retry")).status_code == 200
+    assert await due_refresh(pool_conn, overture, ["BE", "BG"]) == ("overture", "BG")
+
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error again")
+    assert await due_refresh(pool_conn, overture, ["BG"]) is None
+    assert await due_refresh(pool_conn, overture, ["BE", "BG"]) == ("overture", "BE")
+
+
 async def test_countries_rows_link_to_country(client: httpx.AsyncClient) -> None:
     """Each country row has a real link to its page by its slug, not a script handler."""
     response = await client.get("/countries")
@@ -487,7 +589,7 @@ async def test_country_detail_route_found(client: httpx.AsyncClient) -> None:
     """Country detail page for a seeded country (BG)."""
     response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
-    assert '<h2 class="mb-0">🌍 Bulgaria' in response.text
+    assert '<h1 class="page-title">Bulgaria</h1>' in response.text
     assert "0 websites</caption>" in response.text
 
 
@@ -618,7 +720,7 @@ async def test_website_page_shows_name_and_phone_of_most_confident_place(
 
     html = (await client.get(f"/website/{_seed_bg_website}")).text
 
-    assert '<h2 class="mb-0">🌐 Agencia Retiro</h2>' in html
+    assert '<h1 class="page-title">Agencia Retiro</h1>' in html
     assert "<td>+34 91 000</td>" in html
     assert "<td>Calle Retiro 1</td>" in html
     for listed in ("OSM Name", "node/42", "Low Name", "Example BG Agency"):
@@ -848,7 +950,7 @@ async def test_discovery_queue_and_websites_table_refresh_are_gone(
     assert (await client.get(path)).status_code == 404
 
 
-async def test_sidebar_has_no_discovery_queue(client: httpx.AsyncClient) -> None:
+async def test_top_bar_has_no_discovery_queue(client: httpx.AsyncClient) -> None:
     assert 'href="/discovery"' not in (await client.get("/")).text
 
 
@@ -861,6 +963,172 @@ async def test_city_row_has_no_discovery_status(client: httpx.AsyncClient) -> No
     )
     assert "<th>Status</th>" not in cities
     assert "hx-get" not in cities
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Top bar, page header and the stylesheet of the theme
+# ──────────────────────────────────────────────────────────────────────
+
+
+class _PageFrame(HTMLParser):
+    """The frame of a page: the links of the top bar as ``(href, text, current)``,
+    where *current* tells whether the link has ``aria-current="page"``; the classes of
+    its ``nav`` elements; the text of its page title and page subtitle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tabs: list[tuple[str, str, bool]] = []
+        self.nav_classes: list[str] = []
+        self.title: list[str] = []
+        self.subtitle: list[str] = []
+        self._open: tuple[str, list[str]] | None = None
+        self._tab: tuple[str, bool] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr = dict(attrs)
+        classes = (attr.get("class") or "").split()
+        if tag == "nav":
+            self.nav_classes.append(attr.get("class") or "")
+        if tag == "a" and "topbar-tab" in classes:
+            self._tab = (attr.get("href") or "", attr.get("aria-current") == "page")
+            self._open = ("a", [])
+        elif tag == "h1" and "page-title" in classes:
+            self._open = ("h1", self.title)
+        elif tag == "p" and "page-subtitle" in classes:
+            self._open = ("p", self.subtitle)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._open is None or tag != self._open[0]:
+            return
+        if self._tab is not None:
+            href, current = self._tab
+            self.tabs.append((href, " ".join("".join(self._open[1]).split()), current))
+            self._tab = None
+        self._open = None
+
+    def handle_data(self, data: str) -> None:
+        if self._open is not None:
+            self._open[1].append(data)
+
+
+def _page_frame(html: str) -> _PageFrame:
+    parser = _PageFrame()
+    parser.feed(html)
+    parser.close()
+    return parser
+
+
+# Pictographs and dingbats, which render as empty boxes without an emoji font.
+_EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\ufe0f]")
+
+
+@pytest.mark.parametrize(
+    ("path", "tab"),
+    [
+        ("/", "/"),
+        ("/countries", "/countries"),
+        ("/countries/bulgaria", "/countries"),
+        ("/countries/bulgaria/sofia", "/countries"),
+        ("/websites", "/websites"),
+        ("/website/{website_id}", "/websites"),
+        ("/identity", "/identity"),
+    ],
+)
+async def test_every_page_has_the_top_bar_and_a_page_header(
+    client: httpx.AsyncClient, _seed_bg_website: int, path: str, tab: str
+) -> None:
+    """The top bar has the four tabs, the tab of the page current, and the API docs;
+    the page starts with a title and a subtitle without emoji; no sidebar is left."""
+    response = await client.get(path.format(website_id=_seed_bg_website))
+    assert response.status_code == 200
+    frame = _page_frame(response.text)
+
+    tabs = [
+        ("/", "Overview"),
+        ("/countries", "Countries"),
+        ("/websites", "Websites"),
+        ("/identity", "Website identity"),
+        ("/api/docs", "API docs"),
+    ]
+    assert frame.tabs == [(href, text, href == tab) for href, text in tabs]
+    assert not [c for c in frame.nav_classes if "sidebar" in c.split()]
+    assert 'href="/api/stats"' not in response.text
+    title = "".join(frame.title).strip()
+    assert title
+    assert "".join(frame.subtitle).strip()
+    assert not _EMOJI.search(title)
+
+
+async def test_pages_load_the_stylesheet_of_the_theme(client: httpx.AsyncClient) -> None:
+    """The colours and text styles live in the stylesheet, not in an inline style."""
+    html = (await client.get("/")).text
+    assert '<link rel="stylesheet" href="/static/dashboard.css">' in html
+    assert '<link rel="stylesheet" href="https://rsms.me/inter/inter.css">' in html
+    assert "<style>" not in html
+
+    css = await client.get("/static/dashboard.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert "--aa-bg-canvas: #f6f7f9;" in css.text
+    assert "--bs-primary: var(--aa-accent-default);" in css.text
+
+
+async def _stylesheet_rules(client: httpx.AsyncClient) -> tuple[str, dict[str, str]]:
+    """The text of dashboard.css and its rules as ``{selector: body}``.
+
+    A selector holds no ``/``, so the comments between the rules are skipped; a
+    selector keeps its whitespace inside, so a selector list reads
+    ``".a,\\n.b"``; and a repeated selector keeps only its last body.
+    """
+    css = (await client.get("/static/dashboard.css")).text
+    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    return css, rules
+
+
+async def test_controls_of_the_theme_are_white_on_the_grey_canvas(
+    client: httpx.AsyncClient,
+) -> None:
+    """Bootstrap fills its fields, switches and page links with --bs-body-bg, the
+    canvas grey here, and a focused field too: the stylesheet gives them the
+    surface colour, so that an enabled control does not look like a disabled one."""
+    css, rules = await _stylesheet_rules(client)
+    assert "--bs-body-bg: var(--aa-bg-canvas);" in css
+    assert "background-color: var(--aa-bg-surface);" in rules[".form-control,\n.form-select"]
+    assert "background-color: var(--aa-bg-surface);" in rules[".form-control:focus"]
+    assert "--bs-form-check-bg: var(--aa-bg-surface);" in rules[".form-check-input"]
+    assert "--bs-pagination-bg: var(--aa-bg-surface);" in rules[".pagination"]
+
+
+async def test_focused_switch_has_a_knob_in_the_accent_colour(
+    client: httpx.AsyncClient,
+) -> None:
+    """Bootstrap draws the knob of a focused, unchecked switch in its focus blue
+    #86b7fe; inside the teal focus ring of the theme it is drawn in the accent."""
+    css, rules = await _stylesheet_rules(client)
+    knob = rules[".form-switch .form-check-input:focus:not(:checked)"]
+    assert "--bs-form-switch-bg:" in knob
+    assert "fill='%230f766e'" in knob
+    assert "--aa-accent-default: #0f766e;" in css
+
+
+async def test_buttons_links_and_pills_have_the_focus_ring_of_the_theme(
+    client: httpx.AsyncClient,
+) -> None:
+    """Bootstrap compiles its blue into the focus rings of buttons, page links and
+    nav pills, and its red into .btn-outline-danger: the stylesheet maps them onto
+    the accent and onto score/low."""
+    css, rules = await _stylesheet_rules(client)
+    ring = "0 0 0 0.25rem var(--bs-focus-ring-color);"
+    primary = rules[".btn-primary,\n.btn-outline-primary"]
+    assert "--bs-btn-focus-shadow-rgb: 15, 118, 110;" in primary
+    assert f"--bs-pagination-focus-box-shadow: {ring}" in rules[".pagination"]
+    assert f"box-shadow: {ring}" in rules[".nav-link:focus-visible"]
+    danger = rules[".btn-outline-danger"]
+    assert "--bs-btn-color: var(--aa-score-low);" in danger
+    assert "--bs-btn-hover-bg: var(--aa-score-low);" in danger
+    assert "--bs-btn-focus-shadow-rgb: 185, 28, 28;" in danger
+    assert "--aa-score-low: #b91c1c;" in css
+    assert "--bs-focus-ring-color: rgba(15, 118, 110, 0.25);" in css
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1284,14 +1552,6 @@ async def _insert_platform_website(
 def _listed(html: str) -> set[int]:
     """The ids of the websites that the rows of a Websites table link to."""
     return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
-
-
-async def test_sidebar_links_to_websites_after_countries(client: httpx.AsyncClient) -> None:
-    html = (await client.get("/")).text
-    sidebar = html.split('<nav class="sidebar')[1].split("</ul>")[0]
-    links = re.findall(r'href="([^"]*)"', sidebar)
-    assert links[links.index("/countries") + 1] == "/websites"
-    assert "🔗 Websites" in sidebar
 
 
 async def test_websites_page_platform_links(

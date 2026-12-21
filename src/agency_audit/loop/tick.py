@@ -13,7 +13,8 @@ current and grows the audits at a steady pace:
    a country never refreshed first and ``discovery_rank`` between equals
    (:mod:`agency_audit.sources`).  A failed refresh changes nothing; it is
    stored, and the country is tried again after ``RETRY_AFTER``, once the
-   countries whose refresh did not fail are refreshed.
+   countries whose refresh did not fail are refreshed, or at the next run
+   when a person asked on the dashboard to retry it, before every other.
 3. Audit up to ``AGENCY_AUDIT_TICK_AUDIT_LIMIT`` pending websites of the
    active countries, in ``discovery_rank`` order.
 4. Re-audit, with the part of that limit that the new audits did not use, the

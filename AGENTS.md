@@ -70,9 +70,10 @@ syntax errors on PEP 695 generics.
   has another form.
 - Publish with `scripts/open-pr.sh --title "..." --body "..."`: it merges
   `origin/master`, runs `scripts/qa.sh`, pushes, opens the pull request against
-  `master` unless the branch has one, and watches CI. Run it again after new
-  commits and when the pull request reports conflicts; when its merge reports
-  conflicts, resolve them, commit, and run it again.
+  `master` unless the branch has one, and watches CI. Run it again, without
+  `--title` and `--body` unless they change, after new commits and when the pull
+  request reports conflicts; when its merge reports conflicts, resolve them,
+  commit, and run it again.
 - The work is complete when its pull request exists and all required CI checks
   pass: work on a branch without a pull request is never reviewed or merged. A
   human reviews and merges the pull request; never merge it yourself.

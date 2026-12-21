@@ -13,6 +13,7 @@ import asyncpg
 import httpx
 from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.datastructures import QueryParams
@@ -52,6 +53,8 @@ app = FastAPI(
     lifespan=mcp_app.lifespan,
 )
 app.add_route("/mcp", mcp_app, include_in_schema=False)
+# The stylesheet of the dashboard; the libraries and the font come from CDNs.
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
 # --- Template helpers ----------------------------------------------------------
@@ -780,6 +783,47 @@ async def htmx_country_active(request: Request, iso: str, active: bool = Form(..
     return templates.TemplateResponse(
         request, "_country_row.html", {"c": country, **_country_row_context()}
     )
+
+
+@app.post("/htmx/refresh-failure/{source}/{iso}/retry", response_class=HTMLResponse)
+async def htmx_retry_refresh(request: Request, source: str, iso: str):
+    """Ask the next tick to retry the failed refresh of *source* in *iso*; return its alert.
+
+    The tick runs the refresh, never the web app: a failure with
+    ``retry_requested_at`` set is due before every other refresh
+    (:func:`agency_audit.sources.due_refresh`).  A repeated request keeps the
+    time of the first.  An unknown failure is 404; a failure of an inactive
+    country, which the tick does not refresh, is 409.
+    """
+    iso = iso.upper()
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        requested = await conn.fetchval(
+            """
+            UPDATE place_refresh_failures f
+            SET retry_requested_at = coalesce(f.retry_requested_at, now())
+            FROM countries c
+            WHERE c.iso = f.country AND c.active AND f.source = $1 AND f.country = $2
+            RETURNING f.country
+            """,
+            source,
+            iso,
+        )
+        if requested is None:
+            known = await conn.fetchval(
+                "SELECT 1 FROM place_refresh_failures WHERE source = $1 AND country = $2",
+                source,
+                iso,
+            )
+            if known is None:
+                return HTMLResponse("Not found", status_code=404)
+            return HTMLResponse(
+                "The country is inactive: the tick does not refresh it", status_code=409
+            )
+        of_country = (await refreshes(conn, iso))[iso]
+    logger.info("Retry of the %s refresh of %s requested on the dashboard", source, iso)
+    (failure,) = [r for r in of_country if r["source"] == source]
+    return templates.TemplateResponse(request, "_refresh_failure.html", {"r": failure})
 
 
 @app.post("/htmx/website/{website_id}/audit", response_class=HTMLResponse)

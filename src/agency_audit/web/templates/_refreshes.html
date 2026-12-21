@@ -1,14 +1,10 @@
 {# The refresh state of a country: the last refresh of each discovery source, and the
-   attempt that failed since, with its error. #}
+   attempt that failed since (_refresh_failure.html). #}
 {% for r in refreshes %}
 {% if r.refreshed_at %}
 <p class="small text-muted mb-2">
     Places last refreshed on {{ r.refreshed_at.strftime('%Y-%m-%d') }} from {{ r.source | source_name }} release {{ r.release }}.
 </p>
 {% endif %}
-{% if r.failed_at %}
-<div class="alert alert-danger" role="alert">
-    The refresh from {{ r.source | source_name }} release {{ r.failed_release }} failed on {{ r.failed_at.strftime('%Y-%m-%d') }}: {{ r.error }}
-</div>
-{% endif %}
+{% if r.failed_at %}{% include "_refresh_failure.html" %}{% endif %}
 {% endfor %}
