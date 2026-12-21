@@ -6,7 +6,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +63,13 @@ app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), na
 # The markers of the design (docs/design/components.png); dashboard.css styles them.
 
 
+def _rounded(score: float | Decimal) -> int:
+    """The score as the badge shows it: a whole number, with a half rounded up, as
+    PostgreSQL's ``round`` does. Python's ``round`` rounds a half to the even number,
+    so 48.50 would show as 48 and 49.50 as 50."""
+    return int(Decimal(str(score)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
 def _score_level(score: float | Decimal, last_audited_at: datetime | bool | None) -> str:
     """The level of a score: ``High`` from 50, ``Mid`` from 20, ``Low`` below 20, and
     ``None`` without an audit (*last_audited_at* None or False), whatever the score:
@@ -70,9 +77,10 @@ def _score_level(score: float | Decimal, last_audited_at: datetime | bool | None
     badge shows it."""
     if not last_audited_at:
         return "None"
-    if round(score) >= 50:
+    rounded = _rounded(score)
+    if rounded >= 50:
         return "High"
-    if round(score) >= 20:
+    if rounded >= 20:
         return "Mid"
     return "Low"
 
@@ -85,7 +93,7 @@ def _score_badge(score: float | Decimal, last_audited_at: datetime | bool | None
     if level == "None":
         return Markup('<span class="score-badge score-none" title="Not audited yet">—</span>')
     return Markup('<span class="score-badge score-{}" title="{} score">{}</span>').format(
-        level.lower(), level, round(score)
+        level.lower(), level, _rounded(score)
     )
 
 

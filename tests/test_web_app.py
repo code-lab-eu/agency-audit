@@ -198,6 +198,9 @@ def test_score_badge_level(score: int, last_audited_at: datetime | None, level: 
     ("average", "audited", "level", "text"),
     [
         (Decimal("49.50"), True, "high", "50"),
+        # A half rounds up, not to the even number: 48.50 shows as 49 and 18.50 as 19.
+        (Decimal("48.50"), True, "mid", "49"),
+        (Decimal("18.50"), True, "low", "19"),
         (Decimal("19.40"), True, "low", "19"),
         (Decimal("0.00"), False, "none", "—"),
     ],
