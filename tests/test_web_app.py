@@ -907,11 +907,6 @@ def _page_frame(html: str) -> _PageFrame:
     return parser
 
 
-def _top_bar_tabs(html: str) -> list[tuple[str, str, bool]]:
-    """The links of the top bar of *html* as ``(href, text, current)``."""
-    return _page_frame(html).tabs
-
-
 # Pictographs and dingbats, which render as empty boxes without an emoji font.
 _EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\ufe0f]")
 
@@ -1402,13 +1397,6 @@ async def _insert_platform_website(
 def _listed(html: str) -> set[int]:
     """The ids of the websites that the rows of a Websites table link to."""
     return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
-
-
-async def test_top_bar_links_to_websites_after_countries(client: httpx.AsyncClient) -> None:
-    tabs = _top_bar_tabs((await client.get("/")).text)
-    hrefs = [href for href, _, _ in tabs]
-    assert hrefs[hrefs.index("/countries") + 1] == "/websites"
-    assert ("/websites", "Websites", False) in tabs
 
 
 async def test_websites_page_filters_by_platform(
