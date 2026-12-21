@@ -19,6 +19,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -28,13 +29,21 @@ import fastmcp
 import httpx
 import pytest
 from fastmcp.client.transports import StreamableHttpTransport
+from starlette.datastructures import QueryParams
 
 from agency_audit.audit.platform_detection import platform_label
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place, refresh_places
 from agency_audit.sources import due_refresh, store_failure, store_refresh
-from agency_audit.web.app import WebsitesPage, _population, _score_color, _status_badge, app
+from agency_audit.web.app import (
+    WebsiteFilters,
+    WebsitesPage,
+    _population,
+    _score_color,
+    _status_badge,
+    app,
+)
 from tests.db_helpers import insert_city, link_city
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1545,31 +1554,36 @@ def _listed(html: str) -> set[int]:
     return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
 
 
-async def test_websites_page_filters_by_platform(
-    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+async def test_websites_page_platform_links(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
-    """A platform id lists the websites on that platform; ``supported`` lists those on
-    any platform that the scraper supports."""
+    """The platform links filter by one platform, or by every supported platform, and
+    mark the link of the current platforms."""
     zabun = await _insert_platform_website(pool_conn, "zabun", "zabun", True)
     omnicasa = await _insert_platform_website(pool_conn, "omnicasa", "omnicasa", True)
     houzez = await _insert_platform_website(pool_conn, "houzez", "houzez", False)
+    supported = "/websites?platform=zabun&amp;platform=omnicasa&amp;platform=realhomes"
 
-    on_zabun = await client.get("/websites?platform=zabun")
-    supported = await client.get("/websites?platform=supported")
-    on_houzez = await client.get("/websites?platform=houzez")
+    on_zabun = (await client.get("/websites?platform=zabun")).text
+    on_supported = (
+        await client.get("/websites?platform=realhomes&platform=zabun&platform=omnicasa")
+    ).text
 
-    assert on_zabun.status_code == 200
-    assert _listed(on_zabun.text) == {zabun}
-    assert _listed(supported.text) == {zabun, omnicasa}
-    assert houzez not in _listed(supported.text)
-    assert _listed(on_houzez.text) == {houzez}
-    assert '<a class="nav-link py-1 px-2 active" aria-current="page"' in on_zabun.text
-    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_zabun.text)
+    assert _listed(on_zabun) == {zabun}
+    assert _listed(on_supported) == {zabun, omnicasa}
+    assert houzez not in _listed(on_supported)
+    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_zabun)
     assert active is not None
     assert active.groups() == ("/websites?platform=zabun", "Zabun / SkarabeeCMS")
+    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_supported)
+    assert active is not None
+    assert active.groups() == (supported, "Any supported platform")
 
 
-@pytest.mark.parametrize("path", ["/websites", "/websites?platform=", "/websites?platform=wix"])
+@pytest.mark.parametrize(
+    "path",
+    ["/websites", "/websites?platform=", "/websites?platform=wix", "/websites?platform=supported"],
+)
 async def test_websites_page_without_a_known_platform_lists_all_websites(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int, path: str
 ) -> None:
@@ -1595,24 +1609,177 @@ async def test_websites_page_without_a_known_platform_lists_all_websites(
     assert "4 websites</caption>" in html
     assert re.search(r'aria-current="page"\s+href="/websites">All</a>', html)
     assert "wix" not in html
+    assert "No website matches" not in html
 
 
 @pytest.mark.parametrize(
-    ("platform", "message"),
-    [
-        ("whise", "No website on this platform"),
-        ("supported", "No website on a supported platform"),
-    ],
+    "query", ["platform=whise", "radar=in", "q=nowhere", "country=ES&status=failed"]
 )
-async def test_websites_page_with_no_website_on_the_platform(
-    client: httpx.AsyncClient, _seed_bg_website: int, platform: str, message: str
+async def test_websites_page_with_no_website_matching_the_filters(
+    client: httpx.AsyncClient, _seed_bg_website: int, query: str
 ) -> None:
-    """A filter that matches no website says so, not that no website was discovered."""
-    html = (await client.get(f"/websites?platform={platform}")).text
+    """Filters that match no website say so, not that no website was discovered."""
+    html = (await client.get(f"/websites?{query}")).text
 
     assert "0 websites</caption>" in html
-    assert f">{message}</td>" in html
+    assert ">No website matches these filters</td>" in html
     assert "No websites discovered yet" not in html
+
+
+async def _insert_filter_case(
+    conn: asyncpg.Connection,
+    name: str,
+    *,
+    status: str = "audited",
+    score: int = 0,
+    platform: str | None = None,
+    radar: bool = False,
+    country: str | None = None,
+    place_name: str | None = None,
+) -> int:
+    """Insert the website https://{name}-test.example.com labelled "Agency {name}", in
+    *status* with *score* and the *platform* of its audit (no audit when pending or
+    auditing), with a Phorge task when *radar*, and with a place named *place_name* in
+    *country* when it is given; return its id."""
+    audited = status in ("audited", "failed")
+    supported = None if platform is None else platform != "houzez"
+    website_id: int = await conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
+        " last_audited_at, audit_attempts, phorge_task_id)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        f"https://{name}-test.example.com",
+        f"{name}-test.example.com",
+        f"Agency {name}",
+        score,
+        json.dumps({"score": score, "platform": platform, "platform_supported": supported})
+        if audited
+        else None,
+        status,
+        datetime.now(UTC) if audited else None,
+        1 if status == "failed" else 0,
+        5000 + len(name) if radar else None,
+    )
+    if country is not None:
+        await conn.execute(
+            "INSERT INTO places (source, source_id, url, url_key, name, country)"
+            " VALUES ('overture', $1, $2, $3, $4, $5)",
+            f"ov-{name}",
+            f"https://{name}-test.example.com",
+            f"{name}-test.example.com",
+            place_name or f"Agency {name}",
+            country,
+        )
+    return website_id
+
+
+@pytest.fixture
+async def _filter_cases(pool_conn: asyncpg.Connection, sofia_city_id: int) -> dict[str, int]:
+    """One website per case of the filters of the Websites page, by name:
+
+    - antwerp: in Belgium, on Zabun (supported), audited with score 80, in Radar;
+    - sofia: in Sofia (Bulgaria, through its city), on Houzez (not supported), audited
+      with score 30;
+    - paris: in France, whose place is named "Maison Parisienne", audited with score 10
+      and no platform;
+    - lyon: in France, on Omnicasa (supported), failed after an audit with score 55;
+    - queued: no place, pending without an audit, in Radar;
+    - running: no place, auditing without an audit.
+    """
+    cases = {
+        "antwerp": await _insert_filter_case(
+            pool_conn, "antwerp", score=80, platform="zabun", radar=True, country="BE"
+        ),
+        "sofia": await _insert_filter_case(pool_conn, "sofia", score=30, platform="houzez"),
+        "paris": await _insert_filter_case(
+            pool_conn, "paris", score=10, country="FR", place_name="Maison Parisienne"
+        ),
+        "lyon": await _insert_filter_case(
+            pool_conn, "lyon", status="failed", score=55, platform="omnicasa", country="FR"
+        ),
+        "queued": await _insert_filter_case(pool_conn, "queued", status="pending", radar=True),
+        "running": await _insert_filter_case(pool_conn, "running", status="auditing"),
+    }
+    await link_city(pool_conn, cases["sofia"], sofia_city_id)
+    return cases
+
+
+@pytest.mark.parametrize(
+    ("query", "listed"),
+    [
+        ("", {"antwerp", "sofia", "paris", "lyon", "queued", "running"}),
+        # q: the name of the display place, else the label, and the URL, in any case.
+        ("q=maison", {"paris"}),
+        ("q=AGENCY+L", {"lyon"}),
+        ("q=Sofia-Test.Example", {"sofia"}),
+        ("q=++", {"antwerp", "sofia", "paris", "lyon", "queued", "running"}),
+        # country: a place in one of the countries, by its own country or its city's.
+        ("country=BE", {"antwerp"}),
+        ("country=fr&country=BG", {"sofia", "paris", "lyon"}),
+        ("country=XX", {"antwerp", "sofia", "paris", "lyon", "queued", "running"}),
+        # platform: the platforms, and none for no platform, without an audit too.
+        ("platform=zabun", {"antwerp"}),
+        ("platform=zabun&platform=omnicasa&platform=realhomes", {"antwerp", "lyon"}),
+        ("platform=none", {"paris", "queued", "running"}),
+        ("platform=houzez&platform=none", {"sofia", "paris", "queued", "running"}),
+        # radar: in or out of Real Estate Radar.
+        ("radar=in", {"antwerp", "queued"}),
+        ("radar=out", {"sofia", "paris", "lyon", "running"}),
+        ("radar=maybe", {"antwerp", "sofia", "paris", "lyon", "queued", "running"}),
+        # score: the band of an audited website, none without an audit.
+        ("score=high", {"antwerp", "lyon"}),
+        ("score=mid", {"sofia"}),
+        ("score=low", {"paris"}),
+        ("score=none", {"queued", "running"}),
+        ("score=mid&score=low", {"sofia", "paris"}),
+        # status: the audit status.
+        ("status=pending", {"queued"}),
+        ("status=audited", {"antwerp", "sofia", "paris"}),
+        ("status=auditing&status=failed", {"running", "lyon"}),
+        # Two filters combined: AND between names.
+        ("country=FR&score=high", {"lyon"}),
+        ("radar=in&platform=none", {"queued"}),
+        ("q=agency&status=audited&score=high&score=mid", {"antwerp", "sofia"}),
+    ],
+)
+async def test_websites_page_filters(
+    client: httpx.AsyncClient, _filter_cases: dict[str, int], query: str, listed: set[str]
+) -> None:
+    """Each filter lists its websites; filters of different names combine with AND, the
+    values of one name with OR, and an unknown value is dropped."""
+    response = await client.get(f"/websites?{query}")
+
+    assert response.status_code == 200
+    assert _listed(response.text) == {_filter_cases[name] for name in listed}
+
+
+def test_website_filters_drop_unknown_values_and_keep_the_order_of_their_choices() -> None:
+    query = QueryParams(
+        "q=+Immo+&country=fr&country=ZZ&country=be&platform=none&platform=zabun"
+        "&platform=wix&radar=out&score=low&score=high&score=top&status=failed&status=done"
+    )
+
+    filters = WebsiteFilters.parse(query, ["BE", "BG", "FR"])
+
+    assert filters == WebsiteFilters(
+        q="Immo",
+        countries=("BE", "FR"),
+        platforms=("zabun", "none"),
+        radar="out",
+        scores=("high", "low"),
+        statuses=("failed",),
+    )
+    assert filters.query() == [
+        ("q", "Immo"),
+        ("country", "BE"),
+        ("country", "FR"),
+        ("platform", "zabun"),
+        ("platform", "none"),
+        ("radar", "out"),
+        ("score", "high"),
+        ("score", "low"),
+        ("status", "failed"),
+    ]
+    assert not WebsiteFilters.parse(QueryParams("platform=supported&radar=&page=2"), ["BE"])
 
 
 async def test_websites_page_is_sorted_by_score(
@@ -1626,10 +1793,10 @@ async def test_websites_page_is_sorted_by_score(
     assert html.index(f'href="/website/{high}"') < html.index(f'href="/website/{low}"')
 
 
-async def test_websites_page_pager_keeps_the_platform_filter(
+async def test_websites_page_pager_keeps_the_filters(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
-    """The pager of a filtered page links to the pages of the same filter."""
+    """The pager of a filtered page links to the pages of the same filters."""
     await pool_conn.execute(
         """\
         INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,
@@ -1641,21 +1808,17 @@ async def test_websites_page_pager_keeps_the_platform_filter(
         """
     )
     await _insert_platform_website(pool_conn, "other", "houzez", False)
+    await _insert_platform_website(pool_conn, "low", "zabun", True, score=10)
+    filtered = "/websites?q=agency&amp;platform=zabun&amp;platform=none&amp;score=high"
 
-    first = await client.get("/websites?platform=zabun")
-    second = await client.get("/websites?platform=zabun&page=2")
+    first = await client.get("/websites?score=high&platform=none&platform=zabun&q=agency")
+    second = await client.get("/websites?score=high&platform=none&platform=zabun&q=agency&page=2")
 
     assert "60 websites</caption>" in first.text
     assert _agencies(first.text) == [f"Agency {n:03d}" for n in range(1, 51)]
-    assert _pager_links(first.text) == [
-        "/websites?platform=zabun&amp;page=2",
-        "/websites?platform=zabun&amp;page=2",
-    ]
+    assert _pager_links(first.text) == [f"{filtered}&amp;page=2", f"{filtered}&amp;page=2"]
     assert _agencies(second.text) == [f"Agency {n:03d}" for n in range(51, 61)]
-    assert _pager_links(second.text) == [
-        "/websites?platform=zabun",
-        "/websites?platform=zabun",
-    ]
+    assert _pager_links(second.text) == [filtered, filtered]
 
 
 @pytest.mark.parametrize(
