@@ -75,11 +75,13 @@ the task as unblocked: a symbol or file existing is not proof the change landed.
 
 When the developer approves the plan, create the tasks with the Phorge (conduit)
 tools: the parent first, then one task per section with its priority, as a
-subtask of the parent. Replace the task titles in "Part of" and "Blocked by"
-with the T numbers as they are created.
+subtask of the parent. As each task is created, replace its title in the "Part
+of" and "Blocked by" lines of the plan file with its T number, so every later
+section is sent as it stands.
 
-- Remarkup renders each newline as a line break: join the wrapped lines of each
-  paragraph and list item before you send a description.
+- Send a section, from below its `Priority:` line, as it stands in the plan
+  file, with `format="markdown"`: conduit joins the wrapped lines, which
+  Remarkup would render as line breaks.
 - `pha_task_create` sets the repository
   (`custom_fields={"custom.repository": "code-lab-eu/agency-audit"}`) but not
   the priority or the project: set both with `pha_task_update`.
