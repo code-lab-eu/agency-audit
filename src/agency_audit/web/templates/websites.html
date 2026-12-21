@@ -6,10 +6,10 @@
 <nav class="mb-3" aria-label="Platform filter">
     <span class="text-muted small me-2">Platform:</span>
     <ul class="nav nav-pills d-inline-flex flex-wrap gap-1 align-middle">
-        {% for value, label in platform_filters %}
+        {% for label, query, active in platform_links %}
         <li class="nav-item">
-            <a class="nav-link py-1 px-2{{ ' active' if value == platform }}"{% if value == platform %} aria-current="page"{% endif %}
-               href="/websites{% if value %}?platform={{ value | urlencode }}{% endif %}">{{ label }}</a>
+            <a class="nav-link py-1 px-2{{ ' active' if active }}"{% if active %} aria-current="page"{% endif %}
+               href="/websites{% if query %}?{{ query | urlencode }}{% endif %}">{{ label }}</a>
         </li>
         {% endfor %}
     </ul>
