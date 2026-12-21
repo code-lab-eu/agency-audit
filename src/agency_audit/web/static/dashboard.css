@@ -172,6 +172,26 @@
     --bs-btn-disabled-border-color: var(--aa-accent-default);
 }
 
+/* The focus ring of a button is --bs-btn-focus-shadow-rgb at half opacity;
+ * Bootstrap sets it to its blue. */
+.btn-primary,
+.btn-outline-primary {
+    --bs-btn-focus-shadow-rgb: 15, 118, 110;
+}
+
+/* Errors take score/low, like .alert-danger. */
+.btn-outline-danger {
+    --bs-btn-color: var(--aa-score-low);
+    --bs-btn-border-color: var(--aa-score-low);
+    --bs-btn-hover-bg: var(--aa-score-low);
+    --bs-btn-hover-border-color: var(--aa-score-low);
+    --bs-btn-active-bg: var(--aa-score-low);
+    --bs-btn-active-border-color: var(--aa-score-low);
+    --bs-btn-disabled-color: var(--aa-score-low);
+    --bs-btn-disabled-border-color: var(--aa-score-low);
+    --bs-btn-focus-shadow-rgb: 185, 28, 28;
+}
+
 .btn-outline-secondary {
     --bs-btn-color: var(--aa-text-primary);
     --bs-btn-bg: var(--aa-bg-surface);
@@ -189,6 +209,11 @@
     --bs-nav-pills-link-active-bg: var(--aa-accent-default);
 }
 
+/* Bootstrap's .nav-link:focus-visible draws a literal blue ring. */
+.nav-link:focus-visible {
+    box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
+}
+
 .pagination {
     --bs-pagination-bg: var(--aa-bg-surface);
     --bs-pagination-color: var(--aa-accent-default);
@@ -196,6 +221,7 @@
     --bs-pagination-focus-color: var(--aa-accent-hover);
     --bs-pagination-active-bg: var(--aa-accent-default);
     --bs-pagination-active-border-color: var(--aa-accent-default);
+    --bs-pagination-focus-box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
 }
 
 .form-control,

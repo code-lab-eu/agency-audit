@@ -990,6 +990,27 @@ async def test_focused_switch_has_a_knob_in_the_accent_colour(
     assert "--aa-accent-default: #0f766e;" in css
 
 
+async def test_buttons_links_and_pills_have_the_focus_ring_of_the_theme(
+    client: httpx.AsyncClient,
+) -> None:
+    """Bootstrap compiles its blue into the focus rings of buttons, page links and
+    nav pills, and its red into .btn-outline-danger: the stylesheet maps them onto
+    the accent and onto score/low."""
+    css = (await client.get("/static/dashboard.css")).text
+    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    ring = "0 0 0 0.25rem var(--bs-focus-ring-color);"
+    primary = rules[".btn-primary,\n.btn-outline-primary"]
+    assert "--bs-btn-focus-shadow-rgb: 15, 118, 110;" in primary
+    assert f"--bs-pagination-focus-box-shadow: {ring}" in rules[".pagination"]
+    assert f"box-shadow: {ring}" in rules[".nav-link:focus-visible"]
+    danger = rules[".btn-outline-danger"]
+    assert "--bs-btn-color: var(--aa-score-low);" in danger
+    assert "--bs-btn-hover-bg: var(--aa-score-low);" in danger
+    assert "--bs-btn-focus-shadow-rgb: 185, 28, 28;" in danger
+    assert "--aa-score-low: #b91c1c;" in css
+    assert "--bs-focus-ring-color: rgba(15, 118, 110, 0.25);" in css
+
+
 # ──────────────────────────────────────────────────────────────────────
 # HTMX partials
 # ──────────────────────────────────────────────────────────────────────
