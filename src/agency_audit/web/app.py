@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -17,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
+from starlette.datastructures import QueryParams
 
 from agency_audit import phorge
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
@@ -254,27 +256,144 @@ _WEBSITES_OF_PLACE = """
     )
 """
 
-#: The value of the platform filter of the Websites page for every website whose
-#: audit found a platform that the scraper supports.
-SUPPORTED_PLATFORMS = "supported"
-
-# The websites of all countries, with their display places (wp): all of them when $1
-# is NULL, those whose audit found a supported platform when $1 is
-# SUPPORTED_PLATFORMS, else those whose audit found the platform with id $1.
-_WEBSITES_OF_PLATFORM = f"""
+# The websites of all countries, with their display places (wp), for the WHERE clause of
+# WebsiteFilters.
+_ALL_WEBSITES = """
     FROM websites w
     LEFT JOIN website_place wp ON wp.website_id = w.id
-    WHERE $1::text IS NULL
-       OR ($1 = '{SUPPORTED_PLATFORMS}' AND (w.audit_data->>'platform_supported')::boolean)
-       OR w.audit_data->>'platform' = $1
 """
 
-#: The choices of the platform filter of the Websites page: its value, None for all
-#: websites, and its label.
-PLATFORM_FILTERS: tuple[tuple[str | None, str], ...] = (
-    (None, "All"),
-    (SUPPORTED_PLATFORMS, "Any supported platform"),
-    *((rule.id, rule.label) for rule in PLATFORM_RULES),
+#: The value of the platform filter for the websites whose audit found no platform,
+#: those without an audit included.
+NO_PLATFORM = "none"
+
+#: The score filters of the Websites page by value: the condition on websites w. A
+#: website without an audit has score 0 and matches ``none`` only.
+SCORE_FILTERS = {
+    "high": "w.last_audited_at IS NOT NULL AND w.score >= 50",
+    "mid": "w.last_audited_at IS NOT NULL AND w.score >= 20 AND w.score < 50",
+    "low": "w.last_audited_at IS NOT NULL AND w.score < 20",
+    "none": "w.last_audited_at IS NULL",
+}
+
+#: The values of the status filter of the Websites page, those of ``websites.audit_status``.
+STATUS_FILTERS = ("pending", "auditing", "audited", "failed")
+
+#: The values of the In Real Estate Radar filter: the condition on websites w. A website
+#: is in Real Estate Radar when it has a Phorge task.
+RADAR_FILTERS = {"in": "w.phorge_task_id IS NOT NULL", "out": "w.phorge_task_id IS NULL"}
+
+
+@dataclass(frozen=True)
+class WebsiteFilters:
+    """The filters of the Websites page, from its query string, so that a filtered view
+    is a link. Filters of different names combine with AND, the values of one name with
+    OR; an empty filter keeps every website.
+
+    Attributes:
+        q: Text that the name (of the display place, else the label) or the URL
+            contains, case-insensitive.
+        countries: ISO codes; the websites with a place in one of these countries.
+        platforms: Ids of ``PLATFORM_RULES``, and ``NO_PLATFORM`` for the websites
+            whose audit found no platform.
+        radar: ``in`` or ``out`` of Real Estate Radar, or None for any.
+        scores: Keys of ``SCORE_FILTERS``.
+        statuses: Values of ``STATUS_FILTERS``.
+    """
+
+    q: str = ""
+    countries: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
+    radar: str | None = None
+    scores: tuple[str, ...] = ()
+    statuses: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, query: QueryParams, countries: Iterable[str]) -> WebsiteFilters:
+        """The filters of a query string, with the ISO codes of the known *countries*, in
+        capitals; a country may be in small letters in the query. Unknown values are
+        dropped; the values of each filter are kept once, in the order of their choices."""
+
+        def chosen(values: Iterable[str], choices: Iterable[str]) -> tuple[str, ...]:
+            wanted = set(values)
+            return tuple(choice for choice in choices if choice in wanted)
+
+        radar = query.get("radar")
+        return cls(
+            q=(query.get("q") or "").strip(),
+            countries=chosen((iso.upper() for iso in query.getlist("country")), sorted(countries)),
+            platforms=chosen(
+                query.getlist("platform"), (*(rule.id for rule in PLATFORM_RULES), NO_PLATFORM)
+            ),
+            radar=radar if radar in RADAR_FILTERS else None,
+            scores=chosen(query.getlist("score"), SCORE_FILTERS),
+            statuses=chosen(query.getlist("status"), STATUS_FILTERS),
+        )
+
+    def __bool__(self) -> bool:
+        """Whether a filter is set."""
+        return bool(self.query())
+
+    def query(self) -> list[tuple[str, str]]:
+        """The query string of these filters, as pairs of name and value."""
+        return [
+            *([("q", self.q)] if self.q else []),
+            *(("country", iso) for iso in self.countries),
+            *(("platform", platform) for platform in self.platforms),
+            *([("radar", self.radar)] if self.radar else []),
+            *(("score", score) for score in self.scores),
+            *(("status", status) for status in self.statuses),
+        ]
+
+    def where(self) -> tuple[str, tuple[Any, ...]]:
+        """The WHERE clause of these filters on websites w and their display places wp,
+        with its parameters, numbered from $1."""
+        conditions: list[str] = []
+        args: list[Any] = []
+
+        def param(value: Any) -> str:
+            args.append(value)
+            return f"${len(args)}"
+
+        if self.q:
+            text = param(self.q)
+            conditions.append(
+                f"(strpos(lower(coalesce(wp.name, w.label, '')), lower({text})) > 0"
+                f" OR strpos(lower(w.url), lower({text})) > 0)"
+            )
+        if self.countries:
+            conditions.append(
+                f"""EXISTS (
+                    SELECT 1 FROM places p
+                    LEFT JOIN cities ci ON ci.id = p.city_id
+                    WHERE p.url_key = w.url_key
+                      AND coalesce(p.country, ci.country) = ANY({param(list(self.countries))})
+                )"""
+            )
+        if self.platforms:
+            detected = [platform for platform in self.platforms if platform != NO_PLATFORM]
+            platform = [f"w.audit_data->>'platform' = ANY({param(detected)})"] if detected else []
+            if NO_PLATFORM in self.platforms:
+                platform.append("w.audit_data->>'platform' IS NULL")
+            conditions.append("(" + " OR ".join(platform) + ")")
+        if self.radar:
+            conditions.append(RADAR_FILTERS[self.radar])
+        if self.scores:
+            conditions.append(
+                "(" + " OR ".join(f"({SCORE_FILTERS[score]})" for score in self.scores) + ")"
+            )
+        if self.statuses:
+            conditions.append(f"w.audit_status = ANY({param(list(self.statuses))})")
+        clause = "WHERE " + "\n      AND ".join(conditions) + "\n" if conditions else ""
+        return clause, tuple(args)
+
+
+#: The links of the platform filter of the Websites page: their label and the platforms
+#: they filter by, none for all websites.
+PLATFORM_LINKS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("All", ()),
+    ("Any supported platform", tuple(rule.id for rule in PLATFORM_RULES if rule.supported)),
+    *((rule.label, (rule.id,)) for rule in PLATFORM_RULES),
 )
 
 
@@ -334,13 +453,13 @@ async def _country_websites(
     return await _websites_page(pool, _WEBSITES_OF_PLACE, (iso.upper(), city_slug), page)
 
 
-async def _platform_websites(
-    pool: asyncpg.Pool, platform: str | None = None, page: int = 1
+async def _filtered_websites(
+    pool: asyncpg.Pool, filters: WebsiteFilters, page: int = 1
 ) -> WebsitesPage:
-    """One page of the websites of all countries, highest score first: all of them when
-    *platform* is None, those on a supported platform when it is
-    ``SUPPORTED_PLATFORMS``, else those on the platform with this id."""
-    return await _websites_page(pool, _WEBSITES_OF_PLATFORM, (platform,), page)
+    """One page of the websites of all countries that match *filters*, highest score
+    first. A page number out of range gives the nearest valid page."""
+    where, args = filters.where()
+    return await _websites_page(pool, _ALL_WEBSITES + where, args, page)
 
 
 async def _city(pool: asyncpg.Pool, country_slug: str, city_slug: str) -> dict[str, Any] | None:
@@ -633,28 +752,25 @@ async def city_detail(request: Request, country_slug: str, city_slug: str, page:
 
 
 @app.get("/websites", response_class=HTMLResponse)
-async def websites(request: Request, platform: str | None = None, page: int = 1):
-    """The websites of all countries, filtered by platform; an unknown platform shows all."""
-    if platform not in {value for value, _ in PLATFORM_FILTERS}:
-        platform = None
-    if platform is None:
-        empty_message = None
-    elif platform == SUPPORTED_PLATFORMS:
-        empty_message = "No website on a supported platform"
-    else:
-        empty_message = "No website on this platform"
+async def websites(request: Request, page: int = 1):
+    """The websites of all countries, filtered by the ``WebsiteFilters`` of the query
+    string; an unknown filter value is dropped."""
     pool = await get_pool()
+    countries = await pool.fetch("SELECT iso FROM countries")
+    filters = WebsiteFilters.parse(request.query_params, (row["iso"] for row in countries))
     return templates.TemplateResponse(
         request,
         "websites.html",
         {
             "page": "websites",
-            "platform": platform,
-            "platform_filters": PLATFORM_FILTERS,
-            "websites_page": await _platform_websites(pool, platform, page),
+            "platform_links": [
+                (label, WebsiteFilters(platforms=platforms).query(), platforms == filters.platforms)
+                for label, platforms in PLATFORM_LINKS
+            ],
+            "websites_page": await _filtered_websites(pool, filters, page),
             "pager_url": "/websites",
-            "pager_query": {"platform": platform} if platform else {},
-            "empty_message": empty_message,
+            "pager_query": filters.query(),
+            "empty_message": "No website matches these filters" if filters else None,
         },
     )
 
