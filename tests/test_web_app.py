@@ -962,14 +962,25 @@ async def test_pages_load_the_stylesheet_of_the_theme(client: httpx.AsyncClient)
     assert "--bs-primary: var(--aa-accent-default);" in css.text
 
 
+async def _stylesheet_rules(client: httpx.AsyncClient) -> tuple[str, dict[str, str]]:
+    """The text of dashboard.css and its rules as ``{selector: body}``.
+
+    A selector holds no ``/``, so the comments between the rules are skipped; a
+    selector keeps its whitespace inside, so a selector list reads
+    ``".a,\\n.b"``; and a repeated selector keeps only its last body.
+    """
+    css = (await client.get("/static/dashboard.css")).text
+    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    return css, rules
+
+
 async def test_controls_of_the_theme_are_white_on_the_grey_canvas(
     client: httpx.AsyncClient,
 ) -> None:
     """Bootstrap fills its fields, switches and page links with --bs-body-bg, the
     canvas grey here, and a focused field too: the stylesheet gives them the
     surface colour, so that an enabled control does not look like a disabled one."""
-    css = (await client.get("/static/dashboard.css")).text
-    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    css, rules = await _stylesheet_rules(client)
     assert "--bs-body-bg: var(--aa-bg-canvas);" in css
     assert "background-color: var(--aa-bg-surface);" in rules[".form-control,\n.form-select"]
     assert "background-color: var(--aa-bg-surface);" in rules[".form-control:focus"]
@@ -982,8 +993,7 @@ async def test_focused_switch_has_a_knob_in_the_accent_colour(
 ) -> None:
     """Bootstrap draws the knob of a focused, unchecked switch in its focus blue
     #86b7fe; inside the teal focus ring of the theme it is drawn in the accent."""
-    css = (await client.get("/static/dashboard.css")).text
-    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    css, rules = await _stylesheet_rules(client)
     knob = rules[".form-switch .form-check-input:focus:not(:checked)"]
     assert "--bs-form-switch-bg:" in knob
     assert "fill='%230f766e'" in knob
@@ -996,8 +1006,7 @@ async def test_buttons_links_and_pills_have_the_focus_ring_of_the_theme(
     """Bootstrap compiles its blue into the focus rings of buttons, page links and
     nav pills, and its red into .btn-outline-danger: the stylesheet maps them onto
     the accent and onto score/low."""
-    css = (await client.get("/static/dashboard.css")).text
-    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    css, rules = await _stylesheet_rules(client)
     ring = "0 0 0 0.25rem var(--bs-focus-ring-color);"
     primary = rules[".btn-primary,\n.btn-outline-primary"]
     assert "--bs-btn-focus-shadow-rgb: 15, 118, 110;" in primary
