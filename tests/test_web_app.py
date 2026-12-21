@@ -618,6 +618,22 @@ async def test_website_page_shows_name_and_phone_of_most_confident_place(
     assert "No longer found by any source" not in html
 
 
+async def test_city_names_link_to_the_city_page(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The Cities and Places cards of the website page and the Recent activity table
+    of the overview link each city to its page; a place without a city has no link."""
+    website_id = await _seed_found_places(pool_conn)
+
+    website = (await client.get(f"/website/{website_id}")).text
+    activity = (await client.get("/htmx/recent-activity")).text
+
+    for slug in ("sofia", "plovdiv"):
+        assert website.count(f'href="/countries/bulgaria/{slug}"') == 2, slug
+    assert activity.count('href="/countries/bulgaria/sofia"') == 2
+    assert activity.count('href="/countries/bulgaria/plovdiv"') == 1
+
+
 async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
@@ -731,7 +747,7 @@ async def test_website_page_lists_cities_with_sources(
 
     html = (await client.get(f"/website/{_seed_bg_website}")).text
 
-    assert html.count("<strong>Sofia</strong>") == 1
+    assert html.count('class="fw-bold">Sofia</a>') == 1
     assert "<small>osm, overture</small>" in html
 
 
