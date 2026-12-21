@@ -220,6 +220,12 @@
     background-color: var(--aa-bg-surface);
 }
 
+/* Bootstrap draws the knob of a focused, unchecked switch in its own focus blue
+ * (#86b7fe); draw it in the accent. A checked switch keeps its white knob. */
+.form-switch .form-check-input:focus:not(:checked) {
+    --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%230f766e'/%3e%3c/svg%3e");
+}
+
 .form-check-input:checked {
     background-color: var(--aa-accent-default);
     border-color: var(--aa-accent-default);

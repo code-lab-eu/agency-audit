@@ -977,6 +977,19 @@ async def test_controls_of_the_theme_are_white_on_the_grey_canvas(
     assert "--bs-pagination-bg: var(--aa-bg-surface);" in rules[".pagination"]
 
 
+async def test_focused_switch_has_a_knob_in_the_accent_colour(
+    client: httpx.AsyncClient,
+) -> None:
+    """Bootstrap draws the knob of a focused, unchecked switch in its focus blue
+    #86b7fe; inside the teal focus ring of the theme it is drawn in the accent."""
+    css = (await client.get("/static/dashboard.css")).text
+    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}/]+)\{([^{}]*)\}", css)}
+    knob = rules[".form-switch .form-check-input:focus:not(:checked)"]
+    assert "--bs-form-switch-bg:" in knob
+    assert "fill='%230f766e'" in knob
+    assert "--aa-accent-default: #0f766e;" in css
+
+
 # ──────────────────────────────────────────────────────────────────────
 # HTMX partials
 # ──────────────────────────────────────────────────────────────────────
