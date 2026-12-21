@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -58,34 +60,78 @@ app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), na
 # --- Template helpers ----------------------------------------------------------
 
 
-def _score_color(score: int) -> str:
-    """Map a score to a CSS color class."""
-    if score >= 50:
-        return "text-success"
-    if score >= 20:
-        return "text-warning"
-    if score >= 0:
-        return "text-secondary"
-    return "text-danger"
+# The markers of the design (docs/design/components.png); dashboard.css styles them.
 
 
-templates.env.filters["score_color"] = _score_color
+def _score_level(score: float | Decimal, last_audited_at: datetime | bool | None) -> str:
+    """The level of a score: ``High`` from 50, ``Mid`` from 20, ``Low`` below 20, and
+    ``None`` without an audit (*last_audited_at* None or False), whatever the score:
+    ``websites.score`` is 0 until the first audit. The score is rounded first, as the
+    badge shows it."""
+    if not last_audited_at:
+        return "None"
+    if round(score) >= 50:
+        return "High"
+    if round(score) >= 20:
+        return "Mid"
+    return "Low"
 
 
-def _status_badge(status: str) -> str:
-    """Map a status string to a Bootstrap badge class."""
-    mapping = {
-        "pending": "bg-secondary",
-        "auditing": "bg-info",
-        "audited": "bg-success",
-        "failed": "bg-danger",
-    }
-    css = mapping.get(status, "bg-secondary")
-    label = status.replace("_", " ").title()
-    return Markup(f'<span class="badge {css}">{label}</span>')
+def _score_badge(score: float | Decimal, last_audited_at: datetime | bool | None) -> Markup:
+    """The score badge: the score, rounded, in the colours of its level, or a dash
+    without an audit. *last_audited_at* is the time of the audit of a website; an
+    average passes whether any of its websites has an audit."""
+    level = _score_level(score, last_audited_at)
+    if level == "None":
+        return Markup('<span class="score-badge score-none" title="Not audited yet">—</span>')
+    return Markup('<span class="score-badge score-{}" title="{} score">{}</span>').format(
+        level.lower(), level, round(score)
+    )
 
 
-templates.env.filters["status_badge"] = _status_badge
+templates.env.filters["score_badge"] = _score_badge
+
+
+def _audit_status(status: str) -> Markup:
+    """The audit status of a website: a dot in the colour of the status, and its name."""
+    css = status if status in ("pending", "auditing", "audited", "failed") else "pending"
+    return Markup(
+        '<span class="audit-status audit-status-{}">'
+        '<span class="audit-status-dot" aria-hidden="true"></span>{}</span>'
+    ).format(css, status.replace("_", " ").capitalize())
+
+
+templates.env.filters["audit_status"] = _audit_status
+
+
+def _platform_tag(platform: str, supported: bool | None) -> Markup:
+    """The tag of the platform with this id: its label, in the accent colours when
+    supported, grey when not."""
+    support = "supported" if supported else "unsupported"
+    return Markup('<span class="platform-tag platform-tag-{}" title="{}">{}</span>').format(
+        support, "Supported" if supported else "Not supported", platform_label(platform)
+    )
+
+
+# A check mark, 9 by 7 px, as in the design.
+_CHECK_MARK = Markup(
+    '<svg width="9" height="7" viewBox="0 0 9 7" aria-hidden="true">'
+    '<path d="M1 3.5 3.5 6 8 1" fill="none" stroke="currentColor" stroke-width="1.75"'
+    ' stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)
+
+
+def _radar_tag(task_id: int) -> Markup:
+    """The In Real Estate Radar tag of a website with this Phorge task: a check mark and
+    the task number, linked to the task."""
+    return Markup(
+        '<a class="radar-tag" href="{}" target="_blank" rel="noopener"'
+        ' title="In Real Estate Radar: T{}">{}T{}</a>'
+    ).format(phorge.task_url(task_id), task_id, _CHECK_MARK, task_id)
+
+
+templates.env.globals["platform_tag"] = _platform_tag
+templates.env.globals["radar_tag"] = _radar_tag
 
 
 def _population(population: int | None) -> str:
@@ -182,8 +228,8 @@ WEBSITES_PER_PAGE = 50
 # The columns of a row of a Websites table (``_website_row.html``), of websites w with
 # their display places wp.
 _WEBSITE_ROW_COLUMNS = """
-    SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.audit_status,
-           w.audit_last_error, w.audit_data->>'platform' AS platform,
+    SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.last_audited_at,
+           w.audit_status, w.audit_last_error, w.audit_data->>'platform' AS platform,
            (w.audit_data->>'platform_supported')::boolean AS platform_supported
 """
 

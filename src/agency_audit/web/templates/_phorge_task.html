@@ -1,6 +1,6 @@
 <span id="phorge-task">
 {% if task_id %}
-<a href="{{ phorge_task_url(task_id) }}" target="_blank">T{{ task_id }} ↗</a>
+{{ radar_tag(task_id) }}
 {% elif matches %}
 <span class="text-warning">Several tasks match:</span>
 {% for m in matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}
