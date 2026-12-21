@@ -17,6 +17,7 @@ from typing import Any
 import asyncpg
 
 from agency_audit.config import settings
+from agency_audit.sources import RETRY_AFTER
 
 
 async def country_list(
@@ -123,24 +124,32 @@ async def refreshes(
 ) -> dict[str, list[dict[str, Any]]]:
     """The refresh state of each discovery source per country, of *iso* alone when given.
 
-    An entry has the ``release`` and ``refreshed_at`` of the last refresh of
-    the ``source``, ``None`` when it never refreshed the country, and the
-    ``failed_release``, ``failed_at`` and ``error`` of the attempt that failed
-    since, ``None`` when the last attempt succeeded: a refresh forgets the
-    failure before it (:func:`agency_audit.sources.store_refresh`).
+    An entry has the ``country``, whether it is ``active``, the ``release`` and
+    ``refreshed_at`` of the last refresh of the ``source``, ``None`` when it
+    never refreshed the country, and the ``failed_release``, ``failed_at`` and
+    ``error`` of the attempt that failed since, ``None`` when the last attempt
+    succeeded: a refresh forgets the failure before it
+    (:func:`agency_audit.sources.store_refresh`).  A failure has the time a
+    person asked to retry it at the next tick (``retry_requested_at``, else
+    ``None``) and the time of the next automatic try (``next_try_at``:
+    ``failed_at`` plus :data:`agency_audit.sources.RETRY_AFTER`).
     """
     rows = await conn.fetch(
         """
         SELECT coalesce(r.country, f.country) AS country,
                coalesce(r.source, f.source) AS source,
+               c.active,
                r.release, r.refreshed_at,
-               f.release AS failed_release, f.failed_at, f.error
+               f.release AS failed_release, f.failed_at, f.error,
+               f.retry_requested_at, f.failed_at + $2::interval AS next_try_at
         FROM place_refreshes r
         FULL JOIN place_refresh_failures f ON f.source = r.source AND f.country = r.country
+        JOIN countries c ON c.iso = coalesce(r.country, f.country)
         WHERE $1::text IS NULL OR coalesce(r.country, f.country) = $1
         ORDER BY 1, 2
         """,
         iso,
+        RETRY_AFTER,
     )
     by_country: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
