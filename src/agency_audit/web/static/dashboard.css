@@ -419,6 +419,113 @@
     min-width: 4.5rem;
 }
 
+/* --- Markers ----------------------------------------------------------------
+ * The score badge, the audit status, the platform tag and the In Real Estate
+ * Radar tag of components.png; app.py renders them. */
+
+/* Body/Caption in SemiBold, the text of the badge and of the tags. */
+.score-badge,
+.platform-tag,
+.radar-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.score-badge {
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+}
+
+.score-high {
+    color: var(--aa-score-high);
+    background: var(--aa-score-high-soft);
+}
+
+.score-mid {
+    color: var(--aa-score-mid);
+    background: var(--aa-score-mid-soft);
+}
+
+.score-low {
+    color: var(--aa-score-low);
+    background: var(--aa-score-low-soft);
+}
+
+.score-none {
+    color: var(--aa-text-muted);
+    background: var(--aa-bg-sunken);
+}
+
+/* Body/Small in text/secondary, after a dot in the colour of the status. */
+.audit-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--aa-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    white-space: nowrap;
+}
+
+.audit-status-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--aa-border-strong);
+}
+
+.audit-status-audited .audit-status-dot {
+    background: var(--aa-score-high);
+}
+
+.audit-status-auditing .audit-status-dot {
+    background: var(--aa-status-info);
+}
+
+.audit-status-failed {
+    color: var(--aa-score-low);
+}
+
+.audit-status-failed .audit-status-dot {
+    background: var(--aa-score-low);
+}
+
+.platform-tag {
+    border-radius: 4px;
+}
+
+.platform-tag-supported {
+    color: var(--aa-accent-default);
+    background: var(--aa-accent-soft);
+}
+
+.platform-tag-unsupported {
+    color: var(--aa-text-secondary);
+    background: var(--aa-bg-sunken);
+    font-weight: 400;
+}
+
+.radar-tag {
+    gap: 6px;
+    padding-left: 6px;
+    color: var(--aa-accent-default);
+    background: var(--aa-bg-surface);
+    border: 1px solid var(--aa-accent-default);
+    border-radius: 4px;
+    text-decoration: none;
+}
+
+.radar-tag:hover {
+    color: var(--aa-accent-hover);
+    border-color: var(--aa-accent-hover);
+}
+
 .htmx-indicator {
     display: none;
 }

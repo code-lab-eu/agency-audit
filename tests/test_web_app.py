@@ -20,6 +20,7 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -39,9 +40,11 @@ from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
     WebsitesPage,
+    _audit_status,
+    _platform_tag,
     _population,
-    _score_color,
-    _status_badge,
+    _radar_tag,
+    _score_badge,
     app,
 )
 from tests.db_helpers import insert_city, link_city
@@ -167,55 +170,94 @@ async def _test_brussels_city(pool_conn: asyncpg.Connection) -> int:
 # Template helpers (no database needed)
 # ──────────────────────────────────────────────────────────────────────
 
-
-def test_score_color_success() -> None:
-    assert _score_color(50) == "text-success"
-    assert _score_color(80) == "text-success"
-    assert _score_color(100) == "text-success"
+_AUDITED_AT = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
-def test_score_color_warning() -> None:
-    assert _score_color(20) == "text-warning"
-    assert _score_color(49) == "text-warning"
+@pytest.mark.parametrize(
+    ("score", "last_audited_at", "level"),
+    [
+        (50, _AUDITED_AT, "High"),
+        (49, _AUDITED_AT, "Mid"),
+        (20, _AUDITED_AT, "Mid"),
+        (19, _AUDITED_AT, "Low"),
+        (-5, _AUDITED_AT, "Low"),
+        (0, None, "None"),
+    ],
+)
+def test_score_badge_level(score: int, last_audited_at: datetime | None, level: str) -> None:
+    """The badge of an audited website has the level of its score; a website without an
+    audit, whose score is 0 by default, has none and shows a dash."""
+    badge = str(_score_badge(score, last_audited_at))
+
+    match = re.fullmatch(
+        r'<span class="score-badge score-(\w+)" title="[^"]*">([^<]*)</span>', badge
+    )
+    assert match is not None
+    assert match.groups() == (level.lower(), "—" if level == "None" else str(score))
 
 
-def test_score_color_secondary() -> None:
-    assert _score_color(0) == "text-secondary"
-    assert _score_color(19) == "text-secondary"
+@pytest.mark.parametrize(
+    ("average", "audited", "level", "text"),
+    [
+        (Decimal("49.50"), True, "high", "50"),
+        # A half rounds up, not to the even number: 48.50 shows as 49 and 18.50 as 19.
+        (Decimal("48.50"), True, "mid", "49"),
+        (Decimal("18.50"), True, "low", "19"),
+        (Decimal("19.40"), True, "low", "19"),
+        (Decimal("0.00"), False, "none", "—"),
+    ],
+)
+def test_score_badge_of_an_average(average: Decimal, audited: bool, level: str, text: str) -> None:
+    """An average shows rounded, with the level of the figure shown; without an audited
+    website it is a dash."""
+    badge = str(_score_badge(average, audited))
+
+    assert f'class="score-badge score-{level}"' in badge
+    assert badge.endswith(f">{text}</span>")
 
 
-def test_score_color_danger() -> None:
-    assert _score_color(-10) == "text-danger"
-    assert _score_color(-1) == "text-danger"
+@pytest.mark.parametrize(
+    ("status", "css", "name"),
+    [
+        ("pending", "pending", "Pending"),
+        ("auditing", "auditing", "Auditing"),
+        ("audited", "audited", "Audited"),
+        ("failed", "failed", "Failed"),
+        ("unknown_status", "pending", "Unknown status"),
+    ],
+)
+def test_audit_status(status: str, css: str, name: str) -> None:
+    """A status is a dot in the colour of the status and its name."""
+    assert str(_audit_status(status)) == (
+        f'<span class="audit-status audit-status-{css}">'
+        f'<span class="audit-status-dot" aria-hidden="true"></span>{name}</span>'
+    )
+
+
+@pytest.mark.parametrize(
+    ("supported", "css", "title"),
+    [(True, "supported", "Supported"), (False, "unsupported", "Not supported")],
+)
+def test_platform_tag(supported: bool, css: str, title: str) -> None:
+    """The tag names the platform and says in its title whether it is supported, never
+    by what."""
+    assert str(_platform_tag("zabun", supported)) == (
+        f'<span class="platform-tag platform-tag-{css}" title="{title}">Zabun / SkarabeeCMS</span>'
+    )
+
+
+def test_radar_tag() -> None:
+    """The In Real Estate Radar tag is a check mark and the task number, linked to the
+    task."""
+    tag = str(_radar_tag(1452))
+
+    assert tag.startswith(f'<a class="radar-tag" href="{settings.phorge_url}/T1452"')
+    assert re.search(r"<svg [^>]*aria-hidden=\"true\">.*</svg>T1452</a>$", tag)
 
 
 def test_population_filter() -> None:
     assert _population(1286383) == "1,286,383"
     assert _population(None) == "—"
-
-
-def test_status_badge_known() -> None:
-    result = str(_status_badge("pending"))
-    assert "bg-secondary" in result
-    assert "Pending" in result
-
-    result = str(_status_badge("audited"))
-    assert "bg-success" in result
-    assert "Audited" in result
-
-    result = str(_status_badge("failed"))
-    assert "bg-danger" in result
-    assert "Failed" in result
-
-    result = str(_status_badge("auditing"))
-    assert "bg-info" in result
-    assert "Auditing" in result
-
-
-def test_status_badge_unknown() -> None:
-    result = str(_status_badge("unknown_status"))
-    assert "bg-secondary" in result
-    assert "Unknown Status" in result
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -507,9 +549,9 @@ async def test_countries_show_city_coverage_and_websites_audited(
     rows = _country_rows(html)
 
     # Rank, country, cities covered, websites audited, average score, refresh.
-    assert rows["BE"] == "2 Belgium (BE) 1 / 5 2 / 5 41.00 —"
+    assert rows["BE"] == "2 Belgium (BE) 1 / 5 2 / 5 41 —"
     # Sofia is 1 of the 20 seeded Bulgarian cities.
-    assert rows["BG"] == "3 Bulgaria (BG) 1 / 20 1 / 1 40.00 —"
+    assert rows["BG"] == "3 Bulgaria (BG) 1 / 20 1 / 1 40 —"
     # A country without cities and websites.
     assert rows["DE"] == "4 Germany (DE) — 0 / 0 — —"
     # The bar is green from the target of 20% on.
@@ -924,7 +966,8 @@ async def test_website_detail_platform(
         assert "supported" not in row
     else:
         assert expected in row
-        assert ("supported by the scraper" in row) is supported
+        assert "scraper" not in row
+        assert ("— supported" in row) is supported
         assert ("not supported" in row) is not supported
         assert f'<small class="text-muted">{marker}</small>' in row
 
@@ -1822,22 +1865,26 @@ async def test_websites_page_pager_keeps_the_filters(
 
 
 @pytest.mark.parametrize(
-    ("platform", "supported", "badge"),
+    ("platform", "supported", "tag"),
     [
-        ("zabun", True, '<span class="badge bg-success'),
-        ("houzez", False, '<span class="badge bg-secondary'),
+        ("zabun", True, '<span class="platform-tag platform-tag-supported" title="Supported">'),
+        (
+            "houzez",
+            False,
+            '<span class="platform-tag platform-tag-unsupported" title="Not supported">',
+        ),
         (None, None, None),
     ],
 )
-async def test_website_row_shows_the_platform_badge(
+async def test_website_row_shows_the_platform_tag(
     client: httpx.AsyncClient,
     pool_conn: asyncpg.Connection,
     platform: str | None,
     supported: bool | None,
-    badge: str | None,
+    tag: str | None,
 ) -> None:
-    """The row shows the platform label in a green badge when the scraper supports the
-    platform, grey when not, and no badge without a platform."""
+    """The row shows the platform label in an accent tag when the platform is supported,
+    grey when not, and no tag without a platform."""
     website_id = await _insert_platform_website(pool_conn, "badge", platform, supported)
 
     for html in (
@@ -1845,11 +1892,35 @@ async def test_website_row_shows_the_platform_badge(
         (await client.get(f"/htmx/website/{website_id}/row")).text,
     ):
         name = html.split(">Agency badge</a>")[1].split("<br>")[0]
-        if badge is None:
-            assert "badge" not in name
+        if tag is None:
+            assert "platform-tag" not in name
         else:
-            assert badge in name
-            assert f">{platform_label(platform)}</span>" in name
+            assert f"{tag}{platform_label(platform)}</span>" in name
+
+
+async def test_website_rows_show_the_score_badge_and_the_status(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """An audited website shows the badge of its score; one never audited, with the
+    default score 0, a dash."""
+    audited = await _insert_platform_website(pool_conn, "audited", None, None, score=35)
+    pending = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label) VALUES ('https://pending-test.example.com',"
+        " 'pending-test.example.com', 'Agency pending') RETURNING id"
+    )
+    html = (await client.get("/websites")).text
+
+    for website_id, badge, status in (
+        (audited, '<span class="score-badge score-mid" title="Mid score">35</span>', "Audited"),
+        (
+            pending,
+            '<span class="score-badge score-none" title="Not audited yet">—</span>',
+            "Pending",
+        ),
+    ):
+        row = html.split(f'<a href="/website/{website_id}"')[1].split("</tr>")[0]
+        assert badge in row
+        assert f'<span class="audit-status-dot" aria-hidden="true"></span>{status}</span>' in row
 
 
 async def test_websites_page_audits_a_website_without_a_country(

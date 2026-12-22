@@ -2,16 +2,15 @@
     <td>
         <a href="/website/{{ w.id }}" class="stretched-link fw-bold text-reset text-decoration-none">{{ w.label or w.url }}</a>
         {% if w.platform %}
-        <span class="badge {{ 'bg-success' if w.platform_supported else 'bg-secondary' }} ms-1 position-relative z-2"
-              title="{{ 'Platform supported by the scraper' if w.platform_supported else 'Platform not supported by the scraper' }}">{{ platform_label(w.platform) }}</span>
+        <span class="ms-1 position-relative z-2">{{ platform_tag(w.platform, w.platform_supported) }}</span>
         {% endif %}
         <br><small class="text-muted">{{ w.url }}</small>
     </td>
     <td class="text-end">
-        <span class="{{ w.score | score_color }}">{{ w.score }}</span>
+        {{ w.score | score_badge(w.last_audited_at) }}
     </td>
     <td>
-        {{ w.audit_status | status_badge }}
+        {{ w.audit_status | audit_status }}
         {% if w.audit_last_error and w.audit_status != 'auditing' %}
         <span class="text-warning position-relative z-2" role="img"
               title="Last audit failed: {{ w.audit_last_error }}"

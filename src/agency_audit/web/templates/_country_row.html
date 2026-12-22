@@ -43,11 +43,7 @@
     </td>
     <td class="text-end">{{ c.websites_audited }} / {{ c.websites_total }}</td>
     <td class="text-end">
-        {% if c.avg_score and c.avg_score > 0 %}
-        <span class="{{ c.avg_score | int | score_color }}">{{ c.avg_score }}</span>
-        {% else %}
-        <span class="text-muted">—</span>
-        {% endif %}
+        {{ c.avg_score | score_badge(c.websites_audited > 0) }}
     </td>
     <td class="text-nowrap">
         {% if c.refreshed_at %}{{ c.refreshed_at.strftime('%Y-%m-%d') }}{% else %}<span class="text-muted">—</span>{% endif %}
