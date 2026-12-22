@@ -2011,11 +2011,14 @@ async def test_website_row_shows_location_platform_radar_and_audit_date(
             r'<td class="website-location">\s*Sofia<div class="website-country">Bulgaria</div>',
             row,
         ), path
-        assert str(_platform_tag("realhomes", True)) in row
-        assert str(_radar_tag(1452)) in row
+        # The tags and the audit date sit above the row's stretched link, so that
+        # their titles can be hovered.
+        lift = '<span class="position-relative z-2">'
+        assert f"{lift}{_platform_tag('realhomes', True)}</span>" in row
+        assert f"{lift}{_radar_tag(1452)}</span>" in row
         assert (
-            f'<time datetime="{audited_at.isoformat()}"'
-            f' title="{audited_at:%Y-%m-%d %H:%M} UTC">2 days ago</time>'
+            f'{lift}<time datetime="{audited_at.isoformat()}"'
+            f' title="{audited_at:%Y-%m-%d %H:%M} UTC">2 days ago</time></span>'
         ) in row
         assert f'hx-post="/htmx/website/{website_id}/audit"' in row
         assert ">Re-audit</button>" in row

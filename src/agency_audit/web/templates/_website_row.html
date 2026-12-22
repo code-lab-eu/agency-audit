@@ -11,7 +11,7 @@
         {% else %}<span class="text-muted">—</span>{% endif %}
     </td>
     <td>
-        {% if w.platform %}{{ platform_tag(w.platform, w.platform_supported) }}{% endif %}
+        {% if w.platform %}<span class="position-relative z-2">{{ platform_tag(w.platform, w.platform_supported) }}</span>{% endif %}
     </td>
     <td class="text-end">
         {{ w.score | score_badge(w.last_audited_at) }}
@@ -28,7 +28,7 @@
         {% if w.phorge_task_id %}<span class="position-relative z-2">{{ radar_tag(w.phorge_task_id) }}</span>{% endif %}
     </td>
     <td class="website-audited">
-        {{ w.last_audited_at | audit_date }}
+        <span class="position-relative z-2">{{ w.last_audited_at | audit_date }}</span>
     </td>
     <td class="row-actions text-end">
         {% if w.audit_status == 'auditing' %}
