@@ -326,7 +326,8 @@ async def _audited_on(
     status: str = "audited",
     phorge_task_id: int | None = None,
 ) -> None:
-    """Insert a website in audit state *status* with *audit_data*, and a Phorge task."""
+    """Insert a website in audit state *status* with *audit_data*, and a Phorge task if
+    *phorge_task_id* is given."""
     await conn.execute(
         """
         INSERT INTO websites (url, url_key, label, audit_status, last_audited_at, audit_data,
@@ -354,9 +355,12 @@ async def test_get_platform_counts_counts_the_websites_of_each_platform(
     )
     await _audited_on(pool_conn, "no-platform.example.com", {"score": 10})
     await _audited_on(
-        pool_conn, "removed-rule.example.com", {"platform": "gone", "platform_supported": True}
+        pool_conn,
+        "removed-rule.example.com",
+        {"platform": "gone", "platform_supported": True},
+        phorge_task_id=1501,
     )
-    await _audited_on(pool_conn, "pending.example.com", {}, status="pending")
+    await _audited_on(pool_conn, "pending.example.com", {}, status="pending", phorge_task_id=1502)
 
     counts = await get_platform_counts()
 
@@ -391,5 +395,5 @@ async def test_get_platform_counts_counts_the_websites_of_each_platform(
         "label": None,
         "supported": None,
         "websites": 2,
-        "websites_in_radar": 0,
+        "websites_in_radar": 1,
     }
