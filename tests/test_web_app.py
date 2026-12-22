@@ -2375,6 +2375,24 @@ async def test_websites_page_sorts_by_a_column(
     assert _rows_in_order(response.text) == [_sort_cases[name] for name in order]
 
 
+@pytest.mark.parametrize("path", ["/websites", "/websites?sort=score", "/countries/bulgaria"])
+async def test_websites_list_equal_scores_by_name(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int, path: str
+) -> None:
+    """At equal score, the order by score lists the websites by name, in both directions
+    and on the country page, not by id."""
+    cases = {
+        name: await _insert_filter_case(pool_conn, name, score=50)
+        for name in ("charlie", "alpha", "bravo")
+    }
+    for website_id in cases.values():
+        await link_city(pool_conn, website_id, sofia_city_id)
+
+    html = (await client.get(path)).text
+
+    assert _rows_in_order(html) == [cases[name] for name in ("alpha", "bravo", "charlie")]
+
+
 def _sort_headers(html: str) -> dict[str, tuple[str, str | None]]:
     """The link and the aria-sort of each sortable header of a Websites table, by title."""
     return {
@@ -2482,7 +2500,7 @@ async def test_country_and_city_websites_keep_the_default_order_and_plain_header
     client: httpx.AsyncClient, _seed_120_sofia_websites: None, path: str
 ) -> None:
     """The Websites tables of a country and of a city ignore sort: the highest score
-    first, by id at equal score, with headers that are no links."""
+    first, by name at equal score, with headers that are no links."""
     html = (await client.get(path)).text
 
     assert _agencies(html) == [f"Agency {n:03d}" for n in range(1, 51)]

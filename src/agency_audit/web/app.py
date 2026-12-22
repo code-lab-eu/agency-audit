@@ -507,13 +507,14 @@ class WebsiteFilters:
 #: The orders of the Websites table by the value of its query parameter ``sort``: the
 #: terms of the ORDER BY on websites w with their display places (_DISPLAY_PLACE),
 #: whose ``{}`` takes the direction, ASC or DESC; a term without it keeps its order in
-#: both directions, so that an unaudited website comes last by score. ``label`` is the
-#: name of the row (``_WEBSITE_ROW_COLUMNS``).
+#: both directions, so that an unaudited website comes last by score and websites of
+#: equal score are listed by name. ``label`` is the name of the row
+#: (``_WEBSITE_ROW_COLUMNS``).
 WEBSITE_SORTS = {
     "name": ("label {}",),
     "location": ("co.label {} NULLS LAST", "ci.label {} NULLS LAST"),
     "platform": ("w.audit_data->>'platform' {} NULLS LAST",),
-    "score": ("w.last_audited_at IS NULL", "w.score {}"),
+    "score": ("w.last_audited_at IS NULL", "w.score {}", "label"),
     "status": ("w.audit_status {}",),
     "radar": ("w.phorge_task_id IS NULL {}", "w.phorge_task_id {}"),
     "audited": ("w.last_audited_at {} NULLS LAST",),
