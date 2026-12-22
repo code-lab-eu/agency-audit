@@ -5,22 +5,22 @@
     <div class="col">
         <div class="card stat-card h-100"><div class="card-body">
             <div class="stat-label">Websites discovered</div>
-            <div class="stat-figure">{{ s.websites_total | figure }}</div>
-            <div class="stat-caption">in {{ s.countries }} {{ 'country' if s.countries == 1 else 'countries' }} and {{ s.cities_total | figure }} cities</div>
+            <div class="stat-figure">{{ s.websites_total | count }}</div>
+            <div class="stat-caption">in {{ s.countries }} {{ 'country' if s.countries == 1 else 'countries' }} and {{ s.cities_total | count }} cities</div>
         </div></div>
     </div>
     <div class="col">
         <div class="card stat-card h-100"><div class="card-body">
             <div class="stat-label">Audited</div>
-            <div class="stat-figure">{{ s.websites_audited | figure }}</div>
+            <div class="stat-figure">{{ s.websites_audited | count }}</div>
             <div class="stat-caption">{{ percent(s.websites_audited, s.websites_total) }} of the websites discovered</div>
         </div></div>
     </div>
     <div class="col">
         <div class="card stat-card h-100"><div class="card-body">
             <div class="stat-label">Cities covered</div>
-            <div class="stat-figure">{{ s.cities_covered | figure }}</div>
-            <div class="stat-caption">{{ percent(s.cities_covered, s.cities_total) }} of {{ s.cities_total | figure }} cities, target {{ coverage_target }} %</div>
+            <div class="stat-figure">{{ s.cities_covered | count }}</div>
+            <div class="stat-caption">{{ percent(s.cities_covered, s.cities_total) }} of {{ s.cities_total | count }} cities, target {{ coverage_target }} %</div>
         </div></div>
     </div>
     <div class="col">
@@ -33,7 +33,7 @@
     <div class="col">
         <div class="card stat-card h-100"><div class="card-body">
             <div class="stat-label">In Real Estate Radar</div>
-            <div class="stat-figure">{{ s.websites_in_radar | figure }}</div>
+            <div class="stat-figure">{{ s.websites_in_radar | count }}</div>
             <div class="stat-caption">websites chosen for Real Estate Radar</div>
         </div></div>
     </div>
@@ -61,7 +61,7 @@
                         {% for c in countries %}
                         <tr id="coverage-{{ c.iso }}">
                             <td><a class="fw-semibold text-decoration-none" href="/countries/{{ c.slug }}">{{ c.label }}</a></td>
-                            <td class="text-end">{{ c.websites_total | figure }}</td>
+                            <td class="text-end">{{ c.websites_total | count }}</td>
                             <td>
                                 {% if c.cities %}
                                 {% set coverage = '%.1f' | format(c.coverage) %}
@@ -72,7 +72,7 @@
                                         <div class="progress-bar bg-success" style="width: {{ coverage }}%"></div>
                                         <div class="coverage-target" style="left: {{ coverage_target }}%"></div>
                                     </div>
-                                    <span class="coverage-label text-nowrap">{{ c.cities_covered | figure }} of {{ c.cities | figure }} · {{ percent(c.cities_covered, c.cities) }}</span>
+                                    <span class="coverage-label text-nowrap">{{ c.cities_covered | count }} of {{ c.cities | count }} · {{ percent(c.cities_covered, c.cities) }}</span>
                                 </div>
                                 {% else %}<span class="text-muted" title="No city of at least {{ min_population | population }} inhabitants">—</span>{% endif %}
                             </td>
@@ -93,7 +93,7 @@
         <div class="card h-100" id="score-distribution">
             <div class="card-header">
                 Score distribution
-                <div class="card-subtitle">{{ s.websites_audited | figure }} audited websites</div>
+                <div class="card-subtitle">{{ s.websites_audited | count }} audited websites</div>
             </div>
             <div class="card-body">
                 {% for b in score_bars %}
@@ -102,7 +102,7 @@
                     <div class="score-bar-track" aria-hidden="true">
                         <div class="score-bar score-bar-{{ b.level }}" style="width: {{ '%.1f' | format(b.width) }}%"></div>
                     </div>
-                    <span class="score-bar-count">{{ b.count | figure }}</span>
+                    <span class="score-bar-count">{{ b.count | count }}</span>
                 </div>
                 {% endfor %}
             </div>

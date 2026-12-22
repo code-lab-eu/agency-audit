@@ -152,12 +152,6 @@ def _population(population: int | None) -> str:
 templates.env.filters["population"] = _population
 
 
-def _figure(number: int) -> str:
-    """A count as the figures of the design show it: thousands separated by a narrow
-    no-break space, e.g. ``34 590``."""
-    return f"{number:,}".replace(",", "\u202f")
-
-
 def _percent(part: int, whole: int) -> str:
     """*part* as a whole percentage of *whole*, with a half rounded up, e.g. ``13 %``;
     a dash when *whole* is 0."""
@@ -169,7 +163,6 @@ def _day_month(moment: datetime) -> str:
     return f"{moment.day} {moment:%b}"
 
 
-templates.env.filters["figure"] = _figure
 templates.env.filters["day_month"] = _day_month
 templates.env.globals["percent"] = _percent
 

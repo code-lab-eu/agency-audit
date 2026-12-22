@@ -44,7 +44,6 @@ from agency_audit.web.app import (
     _audit_status,
     _count,
     _day_month,
-    _figure,
     _percent,
     _platform_tag,
     _population,
@@ -266,11 +265,9 @@ def test_population_filter() -> None:
     assert _population(None) == "—"
 
 
-def test_figures_percentages_and_dates_of_the_overview() -> None:
-    """Figures have thin spaces between thousands, percentages are whole with a half
-    rounded up, and dates are a day and a month, as in the design."""
-    assert _figure(34590) == "34\u202f590"
-    assert _figure(54) == "54"
+def test_percentages_and_dates_of_the_overview() -> None:
+    """Percentages are whole with a half rounded up, and dates are a day and a month,
+    as in the design."""
     assert _percent(4485, 34590) == "13 %"
     assert _percent(1, 8) == "13 %"  # 12.5
     assert _percent(0, 24) == "0 %"
