@@ -4,7 +4,7 @@
 <div class="alert {{ 'alert-primary' if r.retry_requested_at else 'alert-danger' }} d-flex align-items-start gap-3" role="alert"
      id="refresh-failure-{{ r.source }}-{{ r.country }}">
     <div class="flex-grow-1">
-        The refresh from {{ r.source | source_name }} release {{ r.failed_release }} failed on {{ r.failed_at.strftime('%Y-%m-%d') }}: {{ r.error }}
+        The refresh of {{ r.label }} from {{ r.source | source_name }} release {{ r.failed_release }} failed on {{ r.failed_at.strftime('%Y-%m-%d') }}: {{ r.error }}
         <div class="small mt-1">
             {% if r.retry_requested_at and r.active %}
             Retry queued for the next tick, within the hour.

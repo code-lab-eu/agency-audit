@@ -108,7 +108,8 @@ async def get_country_progress(active_only: bool = True) -> list[dict[str, Any]]
         websites_pending_exhausted (pending after 3 audit attempts or more,
         never claimed again); avg_score of the audited websites; refreshed_at
         (ISO 8601, the latest refresh of its places by any source, None if
-        never) and refresh_failed (whether a refresh failed since).
+        never), refresh_failed (whether a refresh failed since) and
+        refresh_failed_at (ISO 8601, the latest failure, None without one).
     """
     pool = await get_pool()
     return [
@@ -117,6 +118,9 @@ async def get_country_progress(active_only: bool = True) -> list[dict[str, Any]]
             "avg_score": float(country["avg_score"]),
             "refreshed_at": (
                 country["refreshed_at"].isoformat() if country["refreshed_at"] else None
+            ),
+            "refresh_failed_at": (
+                country["refresh_failed_at"].isoformat() if country["refresh_failed_at"] else None
             ),
         }
         for country in await country_list(pool, active_only=active_only)

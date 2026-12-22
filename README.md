@@ -327,7 +327,9 @@ amount of work:
    the date of the next automatic try. Its button "Retry at the next tick" (an
    active country only) makes that refresh due before every other, so the next
    run, within the hour, tries it again; a retry that fails again waits 7 days
-   again. When every active country has the latest release, the run only audits.
+   again. The Overview (`/`) shows the same alert, with its button, for each
+   failed refresh of an active country. When every active country has the latest
+   release, the run only audits.
 3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 100) pending websites of
    the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.
@@ -363,6 +365,13 @@ agency-audit serve
 # Custom host, port, and auto-reload
 agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
+
+The Overview (`/`) shows the alert of each failed places refresh of an active
+country, the websites discovered, audited and in Real Estate Radar, the cities
+covered of the active countries against the target of 20%, the city coverage of
+each active country, the score distribution and the places discovered last. Its
+figures and places reload every minute; `/api/stats` returns its figures as
+JSON.
 
 The page `/countries` lists every country in `discovery_rank` order: whether it
 is active (`countries.active`), a bar of its cities of at least

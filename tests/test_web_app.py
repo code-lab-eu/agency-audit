@@ -43,6 +43,8 @@ from agency_audit.web.app import (
     _audit_date,
     _audit_status,
     _count,
+    _day_month,
+    _percent,
     _platform_tag,
     _population,
     _radar_tag,
@@ -263,6 +265,16 @@ def test_population_filter() -> None:
     assert _population(None) == "—"
 
 
+def test_percentages_and_dates_of_the_overview() -> None:
+    """Percentages are whole with a half rounded up, and dates are a day and a month,
+    as in the design."""
+    assert _percent(4485, 34590) == "13 %"
+    assert _percent(1, 8) == "13 %"  # 12.5
+    assert _percent(0, 24) == "0 %"
+    assert _percent(3, 0) == "—"
+    assert _day_month(datetime(2026, 12, 1, 23, 0, tzinfo=UTC)) == "1 Dec"
+
+
 @pytest.mark.parametrize(
     ("number", "text"),
     [(0, "0"), (50, "50"), (1208, "1\u00a0208"), (1234567, "1\u00a0234\u00a0567")],
@@ -318,6 +330,151 @@ async def test_overview_route_templates_exist(client: httpx.AsyncClient) -> None
     assert "<html" in response.text.lower() or "DOCTYPE" in response.text
 
 
+def _text(html: str) -> str:
+    """*html* without its tags, its white space collapsed."""
+    return " ".join(re.sub(r"<[^>]+>", " ", html).split())
+
+
+def _coverage_rows(html: str) -> dict[str, str]:
+    """The text of each row of the City coverage by country table in *html*, by ISO code,
+    in the order of the table."""
+    return {
+        iso: _text(row)
+        for iso, row in re.findall(r'<tr id="coverage-(\w+)">(.*?)</tr>', html, re.DOTALL)
+    }
+
+
+def _stat_cards(html: str) -> dict[str, tuple[str, str]]:
+    """The figure and the caption of each stat card in *html*, by its label."""
+    return {
+        label: (_text(figure), _text(caption))
+        for label, figure, caption in re.findall(
+            r'<div class="stat-label">(.*?)</div>\s*<div class="stat-figure">(.*?)</div>'
+            r'\s*<div class="stat-caption">(.*?)</div>',
+            html,
+            re.DOTALL,
+        )
+    }
+
+
+async def test_overview_lists_the_city_coverage_of_each_active_country(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """The Overview lists each active country, in discovery order, with its websites, its
+    cities covered and their percentage, and its average score; it has no chart."""
+    await insert_city(pool_conn, "test-ghent", settings.city_min_population, country="BE")
+    # An inactive country counts in no figure of the Overview.
+    await insert_city(pool_conn, "test-berlin", settings.city_min_population, country="DE")
+    in_radar = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at,"
+        " phorge_task_id) VALUES ('https://radar.example.bg', 'radar.example.bg', 'Radar', 61,"
+        " 'audited', now(), 7) RETURNING id"
+    )
+    await link_city(pool_conn, in_radar, sofia_city_id)
+
+    for url in ("/", "/htmx/stats"):
+        html = (await client.get(url)).text
+
+        # A list of the items, so that the order of the rows counts.
+        assert list(_coverage_rows(html).items()) == [
+            ("ES", "Spain 0 — — Not refreshed yet"),
+            ("BE", "Belgium 0 0 of 1 · 0 % — Not refreshed yet"),
+            ("BG", "Bulgaria 1 1 of 20 · 5 % 61 Not refreshed yet"),
+            ("RS", "Serbia 0 — — Not refreshed yet"),
+        ], url
+        assert 'href="/countries/bulgaria">Bulgaria</a>' in html
+        assert '<div class="progress-bar bg-success" style="width: 5.0%"></div>' in html
+        assert '<div class="coverage-target" style="left: 20%"></div>' in html
+        assert '<a class="card-header-link" href="/countries">All countries</a>' in html
+        assert "Cities covered · target 20 %" in html
+        assert _stat_cards(html) == {
+            "Websites discovered": ("1", "in 4 countries and 21 cities"),
+            "Audited": ("1", "100 % of the websites discovered"),
+            "Cities covered": ("1", "5 % of 21 cities, target 20 %"),
+            "Average score": ("61.0", "of the audited websites, out of 100"),
+            "In Real Estate Radar": ("1", "websites chosen for Real Estate Radar"),
+        }
+        assert "chart" not in html.lower()
+        assert "<canvas" not in html
+
+
+async def test_overview_shows_the_failed_refreshes_of_the_active_countries(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A failed refresh of an active country has its alert above the stats and its date in
+    the row of its country; an inactive country has neither."""
+    await store_refresh(pool_conn, "overture", "ES", "2026-11-18.0", 50115)
+    await store_refresh(pool_conn, "overture", "BG", "2026-10-21.0", 900)
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "the S3 read timed out")
+    await store_failure(pool_conn, "osm", "DE", "2026-12", "no extract")
+    await pool_conn.execute("UPDATE place_refreshes SET refreshed_at = '2026-12-21 02:00+00'")
+    await pool_conn.execute("UPDATE place_refresh_failures SET failed_at = '2026-12-20 10:00+00'")
+
+    html = (await client.get("/")).text
+
+    assert _alert(html, "overture", "BG") == (
+        "alert-danger",
+        "The refresh of Bulgaria from Overture Maps release 2026-11-18.0 failed on 2026-12-20:"
+        " the S3 read timed out Next automatic try from 2026-12-27. Retry at the next tick",
+    )
+    assert html.index('id="refresh-failure-overture-BG"') < html.index('id="overview-stats"')
+    assert "refresh-failure-osm-DE" not in html
+    rows = _coverage_rows(html)
+    assert rows["ES"].endswith(" Refreshed 21 Dec")
+    assert rows["BG"].endswith(" Refresh failed 20 Dec")
+    assert '<span class="text-danger fw-semibold">Refresh failed 20 Dec</span>' in html
+    assert "Germany" not in html
+
+
+async def test_overview_reloads_its_stats_and_places_every_minute(
+    client: httpx.AsyncClient,
+) -> None:
+    """The stats and the places discovered last reload every 60 seconds, without a button."""
+    html = (await client.get("/")).text
+
+    assert '<div id="overview-stats" hx-get="/htmx/stats" hx-trigger="every 60s">' in html
+    assert (
+        '<div id="recent-activity" hx-get="/htmx/recent-activity" hx-trigger="every 60s">' in html
+    )
+    assert "<button" not in html
+    assert "htmx-indicator" not in html
+
+
+def _score_bars(html: str) -> list[tuple[str, str, str, str]]:
+    """The label, level, width and count of each bar of the score distribution in *html*."""
+    return re.findall(
+        r'<span class="score-bar-label">(.*?)</span>.*?'
+        r'<div class="score-bar score-bar-(\w+)" style="width: ([\d.]+)%"></div>.*?'
+        r'<span class="score-bar-count">(.*?)</span>',
+        html,
+        re.DOTALL,
+    )
+
+
+async def test_overview_draws_the_score_distribution_as_bars(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A bar per score bucket, best first, in the colour of its level, as long as its
+    count against the largest; an empty bucket has an empty bar."""
+    await pool_conn.execute(
+        """
+        INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)
+        SELECT 'https://' || k || '.example.com', k || '.example.com', k, s, 'audited', now()
+        FROM (VALUES ('a', 30), ('b', 45), ('c', 20), ('d', 10), ('e', -5)) AS v (k, s)
+        """
+    )
+
+    html = (await client.get("/")).text
+
+    assert _score_bars(html) == [
+        ("50 – 100", "high", "0.0", "0"),
+        ("20 – 49", "mid", "100.0", "3"),
+        ("0 – 19", "low", "33.3", "1"),
+        ("Below 0", "none", "33.3", "1"),
+    ]
+    assert "5 audited websites" in _text(html)
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Route: /countries
 # ──────────────────────────────────────────────────────────────────────
@@ -363,7 +520,7 @@ async def test_countries_show_the_refresh_of_each_source(
         rf"Places last refreshed on {date} from Overture Maps release 2026-10-21\.0\.", bg
     )
     assert re.search(
-        rf"The refresh from Overture Maps release 2026-11-18\.0 failed on {date}:"
+        rf"The refresh of Bulgaria from Overture Maps release 2026-11-18\.0 failed on {date}:"
         r" IO Error: x{200}\s",
         bg,
     )
@@ -397,13 +554,15 @@ async def test_a_failed_refresh_offers_a_retry_at_the_next_tick(
 
     assert _alert(bg, "overture", "BG") == (
         "alert-danger",
-        "The refresh from Overture Maps release 2026-11-18.0 failed on 2026-12-20: IO Error"
+        "The refresh of Bulgaria from Overture Maps release 2026-11-18.0 failed on 2026-12-20:"
+        " IO Error"
         " Next automatic try from 2026-12-27. Retry at the next tick",
     )
     assert 'hx-post="/htmx/refresh-failure/overture/BG/retry"' in bg
     assert _alert(de, "osm", "DE") == (
         "alert-danger",
-        "The refresh from OpenStreetMap release 2026-12 failed on 2026-12-20: no extract"
+        "The refresh of Germany from OpenStreetMap release 2026-12 failed on 2026-12-20:"
+        " no extract"
         " The tick tries again once the country is active.",
     )
     assert "/retry" not in de
@@ -422,7 +581,8 @@ async def test_the_retry_route_queues_the_retry(
     assert response.status_code == 200
     assert _alert(response.text, "overture", "BG") == (
         "alert-primary",
-        "The refresh from Overture Maps release 2026-11-18.0 failed on 2026-12-20: IO Error"
+        "The refresh of Bulgaria from Overture Maps release 2026-11-18.0 failed on 2026-12-20:"
+        " IO Error"
         " Retry queued for the next tick, within the hour.",
     )
     assert "<button" not in response.text
@@ -2326,6 +2486,8 @@ async def test_api_stats(client: httpx.AsyncClient) -> None:
     assert "countries" in data
     assert "cities_total" in data
     assert "websites_total" in data
+    assert "cities_covered" in data
+    assert "websites_in_radar" in data
     assert "avg_score" in data
 
 
@@ -2391,12 +2553,22 @@ async def test_overview_stats(_app_pool: asyncpg.Pool) -> None:
                     'Pend', 0, 'pending', NULL)\
             """
         )
+        # A website in Real Estate Radar covers Sofia; a city of an inactive country
+        # counts nowhere.
+        await conn.execute("UPDATE websites SET phorge_task_id = 9 WHERE label = 'High'")
+        high = await conn.fetchval("SELECT id FROM websites WHERE label = 'High'")
+        await link_city(conn, high, await _bg_city_id(conn, "sofia"))
+        await insert_city(conn, "test-berlin", settings.city_min_population, country="DE")
 
     stats = await _overview_stats(_app_pool)
 
-    # Assert against the baseline + our inserts.
+    # Assert against the baseline + our inserts. The seed has cities in BG alone.
     assert stats["countries"] == base["active_countries"]
     assert stats["cities_total"] == base["total_cities"]
+    assert stats["cities_covered"] == 1
+    assert stats["websites_in_radar"] == 1
+    assert stats["websites_pending"] == 1
+    assert stats["avg_score"] == 28.75
     # 4 audited websites added + existing audited
     assert stats["websites_audited"] == base["audited_websites"] + 4
     # 5 total websites (4 audited + 1 pending) + existing
@@ -2748,13 +2920,19 @@ async def test_overview_shows_the_places_found(
 ) -> None:
     website_id = await _seed_found_places(pool_conn)
 
+    url_of_website = await pool_conn.fetchval("SELECT url FROM websites WHERE id = $1", website_id)
+
     for url in ("/", "/htmx/recent-activity"):
         html = (await client.get(url)).text
-        assert "<th>When</th><th>Source</th><th>Place</th><th>City</th>" in html
-        assert f'<a href="/website/{website_id}">Found Sofia</a>' in html
+        assert "<th>When</th><th>Source</th><th>Place and website</th><th>City</th>" in html
+        assert (
+            f'<a class="fw-semibold text-decoration-none" href="/website/{website_id}">'
+            f'Found Sofia</a>\n                <div class="small text-muted">{url_of_website}</div>'
+        ) in html
         assert "OpenStreetMap" in html
         assert "Plovdiv" in html
-        assert "No Site" in html
+        assert re.search(r"No Site</span>\s*<div class=\"small text-muted\">No website</div>", html)
+        assert re.search(r"<td class=\"text-nowrap\">\d{1,2} [A-Z][a-z]{2}, \d\d:\d\d</td>", html)
 
 
 # ──────────────────────────────────────────────────────────────────────

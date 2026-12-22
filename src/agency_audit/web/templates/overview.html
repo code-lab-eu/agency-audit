@@ -4,71 +4,25 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Overview</h1>
-        <p class="page-subtitle">The websites discovered and audited in all countries, and the latest audits.</p>
-    </div>
-    <div>
-        <button class="btn btn-sm btn-outline-primary"
-                hx-get="/htmx/stats" hx-target="#stats-container" hx-indicator="#refresh-ind">
-            ⟳ Refresh Stats
-        </button>
-        <span id="refresh-ind" class="htmx-indicator spinner-border spinner-border-sm text-primary"></span>
+        <p class="page-subtitle">Discovery and audit progress across the {{ stats.countries }} active {{ 'country' if stats.countries == 1 else 'countries' }}.</p>
     </div>
 </div>
 
-<div id="stats-container">
+{% for r in failures %}
+{% include "_refresh_failure.html" %}
+{% endfor %}
+
+<div id="overview-stats" hx-get="/htmx/stats" hx-trigger="every 60s">
     {% include "_stats.html" %}
 </div>
 
-<div class="row mt-4">
-    <div class="col-md-7">
-        <div class="card">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <span>Recent activity</span>
-                <div>
-                    <button class="btn btn-sm btn-outline-secondary"
-                            hx-get="/htmx/recent-activity" hx-target="#activity-container" hx-indicator="#act-ind">
-                        ⟳
-                    </button>
-                    <span id="act-ind" class="htmx-indicator spinner-border spinner-border-sm"></span>
-                </div>
-            </div>
-            <div id="activity-container" class="card-body p-0">
-                {% include "_recent_activity.html" %}
-            </div>
-        </div>
+<div class="card mt-4">
+    <div class="card-header">
+        Recently discovered places
+        <div class="card-subtitle">Updates every minute</div>
     </div>
-    <div class="col-md-5">
-        <div class="card">
-            <div class="card-header">Score distribution</div>
-            <div class="card-body">
-                <canvas id="scoreChart" style="max-height:250px;"></canvas>
-            </div>
-        </div>
+    <div id="recent-activity" hx-get="/htmx/recent-activity" hx-trigger="every 60s">
+        {% include "_recent_activity.html" %}
     </div>
 </div>
-{% endblock %}
-{% block scripts %}
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    function drawChart(data) {
-        const ctx = document.getElementById('scoreChart');
-        if (!ctx) return;
-        const old = Chart.getChart('scoreChart');
-        if (old) old.destroy();
-        const labels = data.map(d => d.bucket);
-        const counts = data.map(d => d.cnt);
-        new Chart(ctx, {
-            type: 'bar',
-            data: { labels: labels, datasets: [{ label: 'Websites', data: counts, backgroundColor: ['#dc3545','#6c757d','#ffc107','#198754'] }] },
-            options: { responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } }
-        });
-    }
-    drawChart({{ stats.score_distribution | tojson }});
-    document.body.addEventListener('htmx:afterSwap', function(e) {
-        if (e.detail.target.id === 'stats-container') {
-            fetch('/api/stats').then(r => r.json()).then(d => drawChart(d.score_distribution));
-        }
-    });
-});
-</script>
 {% endblock %}

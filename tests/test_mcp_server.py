@@ -26,6 +26,7 @@ from agency_audit.mcp_server import (
     get_stats,
     get_tick_runs,
 )
+from agency_audit.sources import store_failure
 from tests.db_helpers import link_city
 
 # ---------------------------------------------------------------------------
@@ -311,6 +312,26 @@ async def test_get_country_progress_counts_the_websites_of_each_country_by_audit
     assert len(every) == 44
     assert every["DE"]["active"] is False
     assert every["DE"]["websites_pending"] == 1
+
+
+async def test_get_country_progress_gives_the_latest_failed_refresh(
+    pool_conn: asyncpg.Connection,
+) -> None:
+    """refresh_failed_at is the latest failure of any source of the country, in ISO 8601."""
+    await store_failure(pool_conn, "overture", "BG", "2026-11-18.0", "IO Error")
+    await store_failure(pool_conn, "osm", "BG", "2026-12", "no extract")
+    await pool_conn.execute(
+        "UPDATE place_refresh_failures SET failed_at = CASE source"
+        " WHEN 'osm' THEN timestamptz '2026-12-20 10:00+00'"
+        " ELSE timestamptz '2026-12-19 10:00+00' END"
+    )
+
+    by_iso = {c["iso"]: c for c in await get_country_progress()}
+
+    assert by_iso["BG"]["refresh_failed"] is True
+    assert by_iso["BG"]["refresh_failed_at"] == "2026-12-20T10:00:00+00:00"
+    assert by_iso["ES"]["refresh_failed"] is False
+    assert by_iso["ES"]["refresh_failed_at"] is None
 
 
 # ---------------------------------------------------------------------------

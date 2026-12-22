@@ -37,7 +37,9 @@ async def country_list(
     (``websites_pending_exhausted``: 3 audit attempts or more, which
     :func:`agency_audit.claims.claim_websites` skips),
     the average score of the audited ones (``avg_score``), and the refresh state
-    of its places (``refreshed_at``, ``refresh_failed``).
+    of its places: the latest refresh by any source (``refreshed_at``), whether
+    an attempt failed since (``refresh_failed``) and the latest failure
+    (``refresh_failed_at``, None without one).
     """
     async with pool.acquire() as conn:
         # A website linked to several cities of a country counts once in its
@@ -106,6 +108,7 @@ async def country_list(
     for row in rows:
         of_country = of_countries.get(row["iso"], [])
         refreshed = [r["refreshed_at"] for r in of_country if r["refreshed_at"] is not None]
+        failed = [r["failed_at"] for r in of_country if r["failed_at"] is not None]
         countries.append(
             {
                 **dict(row),
@@ -113,7 +116,8 @@ async def country_list(
                 "coverage": 100 * row["cities_covered"] / row["cities"] if row["cities"] else None,
                 # The latest refresh by any source, and whether an attempt failed since.
                 "refreshed_at": max(refreshed, default=None),
-                "refresh_failed": any(r["failed_at"] is not None for r in of_country),
+                "refresh_failed": bool(failed),
+                "refresh_failed_at": max(failed, default=None),
             }
         )
     return countries
@@ -124,7 +128,7 @@ async def refreshes(
 ) -> dict[str, list[dict[str, Any]]]:
     """The refresh state of each discovery source per country, of *iso* alone when given.
 
-    An entry has the ``country``, whether it is ``active``, the ``release`` and
+    An entry has the ``country`` with its ``label``, whether it is ``active``, the ``release`` and
     ``refreshed_at`` of the last refresh of the ``source``, ``None`` when it
     never refreshed the country, and the ``failed_release``, ``failed_at`` and
     ``error`` of the attempt that failed since, ``None`` when the last attempt
@@ -138,7 +142,7 @@ async def refreshes(
         """
         SELECT coalesce(r.country, f.country) AS country,
                coalesce(r.source, f.source) AS source,
-               c.active,
+               c.label, c.active,
                r.release, r.refreshed_at,
                f.release AS failed_release, f.failed_at, f.error,
                f.retry_requested_at, f.failed_at + $2::interval AS next_try_at
