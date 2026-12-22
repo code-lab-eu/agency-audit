@@ -19,7 +19,13 @@ from typing import Any
 
 import asyncpg
 
-from agency_audit.mcp_server import get_country_progress, get_stats, get_tick_runs
+from agency_audit.audit.platform_detection import PLATFORM_RULES
+from agency_audit.mcp_server import (
+    get_country_progress,
+    get_platform_counts,
+    get_stats,
+    get_tick_runs,
+)
 from tests.db_helpers import link_city
 
 # ---------------------------------------------------------------------------
@@ -305,3 +311,89 @@ async def test_get_country_progress_counts_the_websites_of_each_country_by_audit
     assert len(every) == 44
     assert every["DE"]["active"] is False
     assert every["DE"]["websites_pending"] == 1
+
+
+# ---------------------------------------------------------------------------
+# get_platform_counts
+# ---------------------------------------------------------------------------
+
+
+async def _audited_on(
+    conn: asyncpg.Connection,
+    key: str,
+    audit_data: dict[str, Any],
+    *,
+    status: str = "audited",
+    phorge_task_id: int | None = None,
+) -> None:
+    """Insert a website in audit state *status* with *audit_data*, and a Phorge task if
+    *phorge_task_id* is given."""
+    await conn.execute(
+        """
+        INSERT INTO websites (url, url_key, label, audit_status, last_audited_at, audit_data,
+                              phorge_task_id, phorge_task_phid)
+        VALUES ('https://' || $1 || '/', $1, $1, $2, CASE WHEN $2 = 'audited' THEN now() END,
+                $3::jsonb, $4::int, 'PHID-TASK-' || $4::int)
+        """,
+        key,
+        status,
+        json.dumps(audit_data),
+        phorge_task_id,
+    )
+
+
+async def test_get_platform_counts_counts_the_websites_of_each_platform(
+    pool_conn: asyncpg.Connection,
+) -> None:
+    """Each rule has its websites and those with a Phorge task; None has the audited
+    websites without a known platform."""
+    realhomes = {"platform": "realhomes", "platform_supported": True}
+    await _audited_on(pool_conn, "rh-radar.example.com", realhomes, phorge_task_id=1500)
+    await _audited_on(pool_conn, "rh.example.com", realhomes)
+    await _audited_on(
+        pool_conn, "houzez.example.com", {"platform": "houzez", "platform_supported": False}
+    )
+    await _audited_on(pool_conn, "no-platform.example.com", {"score": 10})
+    await _audited_on(
+        pool_conn,
+        "removed-rule.example.com",
+        {"platform": "gone", "platform_supported": True},
+        phorge_task_id=1501,
+    )
+    await _audited_on(pool_conn, "pending.example.com", {}, status="pending", phorge_task_id=1502)
+
+    counts = await get_platform_counts()
+
+    by_platform = {count["platform"]: count for count in counts}
+    assert [count["platform"] for count in counts] == [
+        *(rule.id for rule in PLATFORM_RULES),
+        None,
+    ]
+    assert by_platform["realhomes"] == {
+        "platform": "realhomes",
+        "label": "RealHomes (WordPress theme)",
+        "supported": True,
+        "websites": 2,
+        "websites_in_radar": 1,
+    }
+    assert by_platform["houzez"] == {
+        "platform": "houzez",
+        "label": "Houzez (WordPress theme)",
+        "supported": False,
+        "websites": 1,
+        "websites_in_radar": 0,
+    }
+    assert by_platform["zabun"] == {
+        "platform": "zabun",
+        "label": "Zabun / SkarabeeCMS",
+        "supported": True,
+        "websites": 0,
+        "websites_in_radar": 0,
+    }
+    assert by_platform[None] == {
+        "platform": None,
+        "label": None,
+        "supported": None,
+        "websites": 2,
+        "websites_in_radar": 1,
+    }

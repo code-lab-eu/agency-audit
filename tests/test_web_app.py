@@ -3044,7 +3044,12 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
             None,
         )
         assert status in (200, 202)
-    assert {tool.name for tool in tools} == {"get_country_progress", "get_stats", "get_tick_runs"}
+    assert {tool.name for tool in tools} == {
+        "get_country_progress",
+        "get_platform_counts",
+        "get_stats",
+        "get_tick_runs",
+    }
     assert result.data == {
         "websites_discovered": 1,
         "websites_audited": 1,
