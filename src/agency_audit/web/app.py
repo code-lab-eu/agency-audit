@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import asyncpg
 import httpx
@@ -441,13 +442,255 @@ class WebsiteFilters:
         return clause, tuple(args)
 
 
-#: The links of the platform filter of the Websites page: their label and the platforms
-#: they filter by, none for all websites.
-PLATFORM_LINKS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("All", ()),
-    ("Any supported platform", tuple(rule.id for rule in PLATFORM_RULES if rule.supported)),
-    *((rule.label, (rule.id,)) for rule in PLATFORM_RULES),
+#: The options of the score filter of the Websites page: value and label.
+SCORE_OPTIONS = (
+    ("high", "50 and above"),
+    ("mid", "20 to 49"),
+    ("low", "Below 20"),
+    ("none", "Not audited"),
 )
+
+#: The options of the In Real Estate Radar filter: value ("" for any), label, and the
+#: text of the filter trigger when chosen.
+RADAR_OPTIONS = (
+    ("", "Any", "Any"),
+    ("in", "In Real Estate Radar", "Yes"),
+    ("out", "Not in Real Estate Radar", "No"),
+)
+
+
+@dataclass(frozen=True)
+class FilterOption:
+    """An option of a menu of the filter bar of the Websites page.
+
+    Attributes:
+        value: The value of the query parameter; "" for the option "Any".
+        label: The text of the option.
+        count: The websites that this option finds under the other filters set.
+        checked: Whether the filters set choose this option.
+        short: The text of the filter trigger when this option alone is chosen, the
+            label when None.
+    """
+
+    value: str
+    label: str
+    count: int
+    checked: bool
+    short: str | None = None
+
+
+@dataclass(frozen=True)
+class FilterGroup:
+    """A group of options of a menu, with its title (None for a group without one),
+    the name of the group in the filter trigger when all its options are chosen
+    (*short*), and the link that chooses all its options (*select_all*)."""
+
+    title: str | None
+    options: tuple[FilterOption, ...]
+    short: str | None = None
+    select_all: str | None = None
+
+
+@dataclass(frozen=True)
+class FilterMenu:
+    """The dropdown of one filter of the Websites page: its query parameter (*name*),
+    its title, its groups of options, checkboxes when *multiple* else radio buttons,
+    and the placeholder of a search field over its options (*search*), if any."""
+
+    name: str
+    title: str
+    groups: tuple[FilterGroup, ...]
+    multiple: bool = True
+    search: str | None = None
+
+    @property
+    def chosen(self) -> list[FilterOption]:
+        """The options that the filters set choose, "Any" left out."""
+        return [o for group in self.groups for o in group.options if o.checked and o.value]
+
+    @property
+    def value(self) -> str:
+        """The text of the trigger: "Any"; the chosen option; the short name of a group
+        and its size, such as "Supported (3)", when all of a group of several options
+        and no other are chosen; else the number of chosen options."""
+        chosen = self.chosen
+        if not chosen:
+            return "Any"
+        if len(chosen) == 1:
+            return chosen[0].short or chosen[0].label
+        values = {o.value for o in chosen}
+        for group in self.groups:
+            if group.short and values == {o.value for o in group.options}:
+                return f"{group.short} ({len(values)})"
+        return f"{len(chosen)} selected"
+
+
+async def _filter_counts(pool: asyncpg.Pool, filters: WebsiteFilters) -> dict[str, dict[str, int]]:
+    """The websites of each option of each filter of the Websites page, under the other
+    filters set, by filter name and option value: the ISO code of a country (a website
+    counts in each country of its places), a platform id or ``NO_PLATFORM``, ``""`` (any),
+    ``in`` and ``out`` of Real Estate Radar, a key of ``SCORE_FILTERS`` and an audit
+    status. An option without a website may be missing."""
+
+    def without(**cleared: Any) -> tuple[str, tuple[Any, ...]]:
+        return replace(filters, **cleared).where()
+
+    async def by_condition(
+        conn: asyncpg.Connection, conditions: dict[str, str], **cleared: Any
+    ) -> dict[str, int]:
+        where, args = without(**cleared)
+        counts = ", ".join(f"count(*) FILTER (WHERE {c})" for c in conditions.values())
+        row = await conn.fetchrow(f"SELECT {counts} " + _ALL_WEBSITES + where, *args)
+        return dict(zip(conditions, row, strict=True))
+
+    async def grouped(
+        conn: asyncpg.Connection, value: str, joins: str = "", **cleared: Any
+    ) -> dict[Any, int]:
+        where, args = without(**cleared)
+        rows = await conn.fetch(
+            f"SELECT {value} AS value, count(DISTINCT w.id) AS websites "
+            + _ALL_WEBSITES
+            + joins
+            + where
+            + "GROUP BY 1",
+            *args,
+        )
+        return {row["value"]: row["websites"] for row in rows}
+
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        countries = await grouped(
+            conn,
+            "coalesce(cp.country, cci.country)",
+            # Other names than the p and ci of the display place of _ALL_WEBSITES.
+            "JOIN places cp ON cp.url_key = w.url_key\n"
+            "LEFT JOIN cities cci ON cci.id = cp.city_id\n",
+            countries=(),
+        )
+        platforms = await grouped(conn, "w.audit_data->>'platform'", platforms=())
+        radar = await by_condition(conn, {"": "true", **RADAR_FILTERS}, radar=None)
+        scores = await by_condition(conn, SCORE_FILTERS, scores=())
+        statuses = await grouped(conn, "w.audit_status", statuses=())
+    platforms[NO_PLATFORM] = platforms.pop(None, 0)
+    return {
+        "country": countries,
+        "platform": platforms,
+        "radar": radar,
+        "score": scores,
+        "status": statuses,
+    }
+
+
+def _filter_menus(
+    filters: WebsiteFilters, counts: dict[str, dict[str, int]], countries: Iterable[Any]
+) -> tuple[FilterMenu, ...]:
+    """The menus of the filter bar of the Websites page, with the *counts* of
+    ``_filter_counts`` and the *countries*, rows of ``iso`` and ``label`` in menu
+    order. The Platform menu groups the platforms of ``PLATFORM_RULES`` by support,
+    by label, before the option of no platform."""
+
+    def option(
+        name: str, value: str, label: str, checked: bool, short: str | None = None
+    ) -> FilterOption:
+        return FilterOption(value, label, counts[name].get(value, 0), checked, short)
+
+    def platform_group(title: str, short: str, supported: bool) -> FilterGroup:
+        rules = sorted(
+            (rule for rule in PLATFORM_RULES if rule.supported == supported),
+            key=lambda rule: rule.label.lower(),
+        )
+        ids = {rule.id for rule in rules}
+        chosen = replace(
+            filters,
+            platforms=tuple(
+                rule.id for rule in PLATFORM_RULES if rule.id in ids or rule.id in filters.platforms
+            )
+            + ((NO_PLATFORM,) if NO_PLATFORM in filters.platforms else ()),
+        )
+        return FilterGroup(
+            title,
+            tuple(
+                option("platform", rule.id, rule.label, rule.id in filters.platforms)
+                for rule in rules
+            ),
+            short,
+            "/websites?" + urlencode(chosen.query()),
+        )
+
+    return (
+        FilterMenu(
+            "country",
+            "Country",
+            (
+                FilterGroup(
+                    None,
+                    tuple(
+                        option("country", c["iso"], c["label"], c["iso"] in filters.countries)
+                        for c in countries
+                    ),
+                ),
+            ),
+        ),
+        FilterMenu(
+            "platform",
+            "Platform",
+            (
+                platform_group("Supported", "Supported", True),
+                platform_group("Detected, not supported", "Not supported", False),
+                FilterGroup(
+                    None,
+                    (
+                        option(
+                            "platform",
+                            NO_PLATFORM,
+                            "No platform detected",
+                            NO_PLATFORM in filters.platforms,
+                        ),
+                    ),
+                ),
+            ),
+            search="Find a platform",
+        ),
+        FilterMenu(
+            "radar",
+            "In Radar",
+            (
+                FilterGroup(
+                    None,
+                    tuple(
+                        option("radar", value, label, (filters.radar or "") == value, short)
+                        for value, label, short in RADAR_OPTIONS
+                    ),
+                ),
+            ),
+            multiple=False,
+        ),
+        FilterMenu(
+            "score",
+            "Score",
+            (
+                FilterGroup(
+                    None,
+                    tuple(
+                        option("score", value, label, value in filters.scores)
+                        for value, label in SCORE_OPTIONS
+                    ),
+                ),
+            ),
+        ),
+        FilterMenu(
+            "status",
+            "Status",
+            (
+                FilterGroup(
+                    None,
+                    tuple(
+                        option("status", status, status.capitalize(), status in filters.statuses)
+                        for status in STATUS_FILTERS
+                    ),
+                ),
+            ),
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -814,17 +1057,15 @@ async def websites(request: Request, page: int = 1):
     """The websites of all countries, filtered by the ``WebsiteFilters`` of the query
     string; an unknown filter value is dropped."""
     pool = await get_pool()
-    countries = await pool.fetch("SELECT iso FROM countries")
+    countries = await pool.fetch("SELECT iso, label FROM countries ORDER BY label")
     filters = WebsiteFilters.parse(request.query_params, (row["iso"] for row in countries))
     return templates.TemplateResponse(
         request,
         "websites.html",
         {
             "page": "websites",
-            "platform_links": [
-                (label, WebsiteFilters(platforms=platforms).query(), platforms == filters.platforms)
-                for label, platforms in PLATFORM_LINKS
-            ],
+            "filters": filters,
+            "filter_menus": _filter_menus(filters, await _filter_counts(pool, filters), countries),
             "websites_page": await _filtered_websites(pool, filters, page),
             "pager_url": "/websites",
             "pager_query": filters.query(),
