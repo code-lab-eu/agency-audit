@@ -332,12 +332,13 @@ async def test_overview_lists_the_city_coverage_of_each_active_country(
     for url in ("/", "/htmx/stats"):
         html = (await client.get(url)).text
 
-        assert _coverage_rows(html) == {
-            "ES": "Spain 0 — — Not refreshed yet",
-            "BE": "Belgium 0 0 of 1 · 0 % — Not refreshed yet",
-            "BG": "Bulgaria 1 1 of 20 · 5 % 61 Not refreshed yet",
-            "RS": "Serbia 0 — — Not refreshed yet",
-        }, url
+        # A list of the items, so that the order of the rows counts.
+        assert list(_coverage_rows(html).items()) == [
+            ("ES", "Spain 0 — — Not refreshed yet"),
+            ("BE", "Belgium 0 0 of 1 · 0 % — Not refreshed yet"),
+            ("BG", "Bulgaria 1 1 of 20 · 5 % 61 Not refreshed yet"),
+            ("RS", "Serbia 0 — — Not refreshed yet"),
+        ], url
         assert 'href="/countries/bulgaria">Bulgaria</a>' in html
         assert '<div class="progress-bar bg-success" style="width: 5.0%"></div>' in html
         assert '<div class="coverage-target" style="left: 20%"></div>' in html
