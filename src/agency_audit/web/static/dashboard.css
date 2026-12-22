@@ -619,8 +619,6 @@
 }
 
 .filter-menu {
-    --bs-dropdown-bg: var(--aa-bg-surface);
-    --bs-dropdown-border-color: var(--aa-border-default);
     --bs-dropdown-border-radius: 8px;
     min-width: 18rem;
     max-height: 26rem;
