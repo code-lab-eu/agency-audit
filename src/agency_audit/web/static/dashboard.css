@@ -387,12 +387,100 @@
     word-break: break-word;
 }
 
-.stat-card {
-    transition: transform 0.15s;
+/* The subtitle under the title of a card, in Body/Small, and a link on the right of
+ * its header, in Body/Small SemiBold. */
+.card-subtitle {
+    margin-top: 0.125rem;
+    color: var(--aa-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    font-weight: 400;
 }
 
-.stat-card:hover {
-    transform: translateY(-2px);
+.card-header-link {
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+/* --- Overview -------------------------------------------------------------- */
+
+/* A stat card: a label in Body/Small, a figure in Figure/Large and a caption in
+ * Body/Caption. */
+.stat-label {
+    color: var(--aa-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+}
+
+.stat-figure {
+    margin: 0.25rem 0;
+    font-size: 1.75rem;
+    line-height: 2.25rem;
+    letter-spacing: -0.4px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.stat-caption {
+    color: var(--aa-text-muted);
+    font-size: 0.75rem;
+    line-height: 1rem;
+}
+
+/* A bar of the score distribution: the label of its bucket, the bar on a track in
+ * the colour of its score level, and its count. */
+.score-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.score-bar-row + .score-bar-row {
+    margin-top: 0.75rem;
+}
+
+.score-bar-label {
+    flex: none;
+    width: 5rem;
+    color: var(--aa-text-secondary);
+}
+
+.score-bar-track {
+    flex-grow: 1;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--aa-bg-sunken);
+}
+
+.score-bar {
+    height: 100%;
+    border-radius: 999px;
+}
+
+.score-bar-count {
+    flex: none;
+    min-width: 3rem;
+    text-align: right;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.score-bar-high {
+    background: var(--aa-score-high);
+}
+
+.score-bar-mid {
+    background: var(--aa-score-mid);
+}
+
+.score-bar-low {
+    background: var(--aa-score-low);
+}
+
+.score-bar-none {
+    background: var(--aa-text-muted);
 }
 
 .progress {
@@ -400,7 +488,8 @@
     --bs-progress-bg: var(--aa-bg-sunken);
 }
 
-/* The city coverage bar of the Countries page, with a line at the target. */
+/* The city coverage bar of the Countries page and the Overview, with a line at
+ * the target. */
 .coverage {
     position: relative;
     overflow: visible;

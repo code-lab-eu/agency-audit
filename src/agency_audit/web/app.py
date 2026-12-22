@@ -151,6 +151,28 @@ def _population(population: int | None) -> str:
 
 templates.env.filters["population"] = _population
 
+
+def _figure(number: int) -> str:
+    """A count as the figures of the design show it: thousands separated by a narrow
+    no-break space, e.g. ``34 590``."""
+    return f"{number:,}".replace(",", "\u202f")
+
+
+def _percent(part: int, whole: int) -> str:
+    """*part* as a whole percentage of *whole*, with a half rounded up, e.g. ``13 %``;
+    a dash when *whole* is 0."""
+    return f"{_rounded(100 * Decimal(part) / whole)} %" if whole else "—"
+
+
+def _day_month(moment: datetime) -> str:
+    """The day and month of *moment*, e.g. ``21 Dec``."""
+    return f"{moment.day} {moment:%b}"
+
+
+templates.env.filters["figure"] = _figure
+templates.env.filters["day_month"] = _day_month
+templates.env.globals["percent"] = _percent
+
 #: The discovery sources as the dashboard names them, by ``places.source``.
 SOURCE_NAMES = {"overture": "Overture Maps", "osm": "OpenStreetMap"}
 
@@ -168,27 +190,33 @@ templates.env.globals["platform_label"] = platform_label
 # --- Query helpers -------------------------------------------------------------
 
 
-async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
+async def _overview_stats(
+    pool: asyncpg.Pool, active: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """The figures of the Overview and of ``/api/stats``.
+
+    The active countries (``countries``), their cities (``cities_total``) and the
+    cities covered (``cities_covered``) are the sums of *active*, the
+    :func:`~agency_audit.countries.country_list` of the active countries, read when
+    not given. The websites of every country count: ``websites_total``, those
+    ``audited`` and ``pending``, those in Real Estate Radar (``websites_in_radar``:
+    with a Phorge task), the average score of the audited ones (``avg_score``) and
+    their count per score bucket (``score_distribution``).
+    """
+    if active is None:
+        active = await country_list(pool, active_only=True)
     async with pool.acquire() as conn:
-        countries = await conn.fetchval("SELECT COUNT(*) FROM countries WHERE active")
-        # The cities the dashboard lists: those at or above the population
-        # threshold, not every imported locality.
-        cities_total = await conn.fetchval(
-            "SELECT COUNT(*) FROM cities WHERE population >= $1",
-            settings.city_min_population,
+        websites = await conn.fetchrow(
+            """
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE audit_status = 'audited') AS audited,
+                   COUNT(*) FILTER (WHERE audit_status = 'pending') AS pending,
+                   COUNT(*) FILTER (WHERE phorge_task_id IS NOT NULL) AS in_radar,
+                   COALESCE(AVG(score) FILTER (WHERE audit_status = 'audited'), 0)
+                       ::numeric(10,2) AS avg_score
+            FROM websites
+            """
         )
-        websites_total = await conn.fetchval("SELECT COUNT(*) FROM websites")
-        websites_audited = await conn.fetchval(
-            "SELECT COUNT(*) FROM websites WHERE audit_status = 'audited'"
-        )
-        websites_pending = await conn.fetchval(
-            "SELECT COUNT(*) FROM websites WHERE audit_status = 'pending'"
-        )
-        avg_score = await conn.fetchval(
-            "SELECT COALESCE(AVG(score), 0)::numeric(10,2) "
-            "FROM websites WHERE audit_status = 'audited'"
-        )
-        # Score distribution buckets
         dist = await conn.fetch(
             """
             SELECT
@@ -207,14 +235,42 @@ async def _overview_stats(pool: asyncpg.Pool) -> dict[str, Any]:
         )
 
     return {
-        "countries": countries,
-        "cities_total": cities_total,
-        "websites_total": websites_total,
-        "websites_audited": websites_audited,
-        "websites_pending": websites_pending,
-        "avg_score": float(avg_score),
+        "countries": len(active),
+        "cities_total": sum(c["cities"] for c in active),
+        "cities_covered": sum(c["cities_covered"] for c in active),
+        "websites_total": websites["total"],
+        "websites_audited": websites["audited"],
+        "websites_pending": websites["pending"],
+        "websites_in_radar": websites["in_radar"],
+        "avg_score": float(websites["avg_score"]),
         "score_distribution": [dict(r) for r in dist],
     }
+
+
+#: The buckets of ``score_distribution``, best first: the label of the Overview and the
+#: score level whose colour the bar takes (``None``: grey).
+SCORE_BUCKETS = (
+    ("50+", "50 – 100", "high"),
+    ("20-49", "20 – 49", "mid"),
+    ("0-19", "0 – 19", "low"),
+    ("negative", "Below 0", "none"),
+)
+
+
+def _score_bars(distribution: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The bars of the score distribution: per bucket of ``SCORE_BUCKETS``, its label,
+    level, count and width in percent of the largest count."""
+    counts = {b["bucket"]: b["cnt"] for b in distribution}
+    largest = max(counts.values(), default=0)
+    return [
+        {
+            "label": label,
+            "level": level,
+            "count": counts.get(bucket, 0),
+            "width": 100 * counts.get(bucket, 0) / largest if largest else 0,
+        }
+        for bucket, label, level in SCORE_BUCKETS
+    ]
 
 
 CITY_COVERAGE_TARGET = 20
@@ -223,6 +279,19 @@ inhabitants, that should be covered: have an agency in Real Estate Radar. The
 Countries page marks this target; the team activates the next country when
 the current one reaches it. Today a website with a Phorge task counts: the
 task records the decision to include the agency."""
+
+
+async def _overview_context(pool: asyncpg.Pool) -> dict[str, Any]:
+    """The context of ``_stats.html``: the stat cards, the city coverage of each
+    active country and the score distribution."""
+    active = await country_list(pool, active_only=True)
+    stats = await _overview_stats(pool, active)
+    return {
+        "stats": stats,
+        "countries": active,
+        "score_bars": _score_bars(stats["score_distribution"]),
+        **_country_row_context(),
+    }
 
 
 def _country_row_context() -> dict[str, int]:
@@ -692,13 +761,18 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 async def overview(request: Request):
+    """The Overview: the failed refreshes of the active countries, the stats and the
+    places discovered last."""
     pool = await get_pool()
-    stats = await _overview_stats(pool)
+    context = await _overview_context(pool)
+    async with pool.acquire() as conn:
+        of_countries = await refreshes(conn)
+    failures = [r for rs in of_countries.values() for r in rs if r["active"] and r["failed_at"]]
     activity = await _recent_activity(pool, 15)
     return templates.TemplateResponse(
         request,
         "overview.html",
-        {"stats": stats, "activity": activity, "page": "overview"},
+        {**context, "failures": failures, "activity": activity, "page": "overview"},
     )
 
 
@@ -808,14 +882,9 @@ async def identity_overrides(request: Request):
 
 @app.get("/htmx/stats", response_class=HTMLResponse)
 async def htmx_stats(request: Request):
-    """Partial: overview stats card for HTMX refresh."""
+    """Partial: the stats of the Overview, which reloads them every minute."""
     pool = await get_pool()
-    stats = await _overview_stats(pool)
-    return templates.TemplateResponse(
-        request,
-        "_stats.html",
-        {"stats": stats},
-    )
+    return templates.TemplateResponse(request, "_stats.html", await _overview_context(pool))
 
 
 @app.post("/htmx/country/{iso}/active", response_class=HTMLResponse)
@@ -1039,7 +1108,7 @@ async def htmx_remove_identity_override(
 
 @app.get("/htmx/recent-activity", response_class=HTMLResponse)
 async def htmx_recent_activity(request: Request):
-    """Partial: recent activity table for HTMX refresh."""
+    """Partial: the places discovered last, which the Overview reloads every minute."""
     pool = await get_pool()
     activity = await _recent_activity(pool, 15)
     return templates.TemplateResponse(

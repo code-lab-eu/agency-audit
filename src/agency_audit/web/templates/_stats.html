@@ -1,52 +1,110 @@
+{# The stats of the Overview, which reloads them every minute: the stat cards, the city
+   coverage of each active country and the score distribution. #}
 {% set s = stats %}
-<div class="row g-3">
-    <div class="col-md-3">
-        <div class="card stat-card text-center">
-            <div class="card-body">
-                <div class="text-secondary small">Countries</div>
-                <h3>{{ s.countries }}</h3>
-            </div>
-        </div>
+<div class="row row-cols-1 row-cols-sm-2 row-cols-xl-5 g-3">
+    <div class="col">
+        <div class="card stat-card h-100"><div class="card-body">
+            <div class="stat-label">Websites discovered</div>
+            <div class="stat-figure">{{ s.websites_total | figure }}</div>
+            <div class="stat-caption">in {{ s.countries }} {{ 'country' if s.countries == 1 else 'countries' }} and {{ s.cities_total | figure }} cities</div>
+        </div></div>
     </div>
-    <div class="col-md-3">
-        <div class="card stat-card text-center">
-            <div class="card-body">
-                <div class="text-secondary small">Cities</div>
-                <h3>{{ s.cities_total }}</h3>
-            </div>
-        </div>
+    <div class="col">
+        <div class="card stat-card h-100"><div class="card-body">
+            <div class="stat-label">Audited</div>
+            <div class="stat-figure">{{ s.websites_audited | figure }}</div>
+            <div class="stat-caption">{{ percent(s.websites_audited, s.websites_total) }} of the websites discovered</div>
+        </div></div>
     </div>
-    <div class="col-md-3">
-        <div class="card stat-card text-center">
-            <div class="card-body">
-                <div class="text-secondary small">Websites Discovered</div>
-                <h3>{{ s.websites_total }}</h3>
-            </div>
-        </div>
+    <div class="col">
+        <div class="card stat-card h-100"><div class="card-body">
+            <div class="stat-label">Cities covered</div>
+            <div class="stat-figure">{{ s.cities_covered | figure }}</div>
+            <div class="stat-caption">{{ percent(s.cities_covered, s.cities_total) }} of {{ s.cities_total | figure }} cities, target {{ coverage_target }} %</div>
+        </div></div>
     </div>
-    <div class="col-md-3">
-        <div class="card stat-card text-center">
-            <div class="card-body">
-                <div class="text-secondary small">Websites Audited</div>
-                <h3>{{ s.websites_audited }} <small class="text-muted">/ {{ s.websites_total }}</small></h3>
-            </div>
-        </div>
+    <div class="col">
+        <div class="card stat-card h-100"><div class="card-body">
+            <div class="stat-label">Average score</div>
+            <div class="stat-figure">{% if s.websites_audited %}{{ '%.1f' | format(s.avg_score) }}{% else %}—{% endif %}</div>
+            <div class="stat-caption">of the audited websites, out of 100</div>
+        </div></div>
+    </div>
+    <div class="col">
+        <div class="card stat-card h-100"><div class="card-body">
+            <div class="stat-label">In Real Estate Radar</div>
+            <div class="stat-figure">{{ s.websites_in_radar | figure }}</div>
+            <div class="stat-caption">websites chosen for Real Estate Radar</div>
+        </div></div>
     </div>
 </div>
+
 <div class="row g-3 mt-1">
-    <div class="col-md-3">
-        <div class="card stat-card text-center border-secondary">
-            <div class="card-body">
-                <div class="text-secondary small">Pending Audits</div>
-                <h4>{{ s.websites_pending }}</h4>
+    <div class="col-xl-8">
+        <div class="card h-100" id="city-coverage">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                City coverage by country
+                <a class="card-header-link" href="/countries">All countries</a>
+            </div>
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Country</th>
+                            <th class="text-end">Websites</th>
+                            <th class="w-50" title="The cities of at least {{ min_population | population }} inhabitants with an agency in Real Estate Radar; the line marks the target">Cities covered · target {{ coverage_target }} %</th>
+                            <th>Avg score</th>
+                            <th>Places</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for c in countries %}
+                        <tr id="coverage-{{ c.iso }}">
+                            <td><a class="fw-semibold text-decoration-none" href="/countries/{{ c.slug }}">{{ c.label }}</a></td>
+                            <td class="text-end">{{ c.websites_total | figure }}</td>
+                            <td>
+                                {% if c.cities %}
+                                {% set coverage = '%.1f' | format(c.coverage) %}
+                                <div class="d-flex align-items-center gap-2">
+                                    <div class="progress coverage flex-grow-1" role="progressbar"
+                                         aria-label="Cities of {{ c.label }} covered"
+                                         aria-valuenow="{{ coverage }}" aria-valuemin="0" aria-valuemax="100">
+                                        <div class="progress-bar bg-success" style="width: {{ coverage }}%"></div>
+                                        <div class="coverage-target" style="left: {{ coverage_target }}%"></div>
+                                    </div>
+                                    <span class="coverage-label text-nowrap">{{ c.cities_covered | figure }} of {{ c.cities | figure }} · {{ percent(c.cities_covered, c.cities) }}</span>
+                                </div>
+                                {% else %}<span class="text-muted" title="No city of at least {{ min_population | population }} inhabitants">—</span>{% endif %}
+                            </td>
+                            <td>{{ c.avg_score | score_badge(c.websites_audited > 0) }}</td>
+                            <td class="text-nowrap">
+                                {% if c.refresh_failed %}<span class="text-danger fw-semibold">Refresh failed {{ c.refresh_failed_at | day_month }}</span>
+                                {% elif c.refreshed_at %}Refreshed {{ c.refreshed_at | day_month }}
+                                {% else %}<span class="text-muted">Not refreshed yet</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
             </div>
         </div>
     </div>
-    <div class="col-md-3">
-        <div class="card stat-card text-center border-success">
+    <div class="col-xl-4">
+        <div class="card h-100" id="score-distribution">
+            <div class="card-header">
+                Score distribution
+                <div class="card-subtitle">{{ s.websites_audited | figure }} audited websites</div>
+            </div>
             <div class="card-body">
-                <div class="text-success small">Avg Score</div>
-                <h4>{{ s.avg_score }}</h4>
+                {% for b in score_bars %}
+                <div class="score-bar-row">
+                    <span class="score-bar-label">{{ b.label }}</span>
+                    <div class="score-bar-track" aria-hidden="true">
+                        <div class="score-bar score-bar-{{ b.level }}" style="width: {{ '%.1f' | format(b.width) }}%"></div>
+                    </div>
+                    <span class="score-bar-count">{{ b.count | figure }}</span>
+                </div>
+                {% endfor %}
             </div>
         </div>
     </div>
