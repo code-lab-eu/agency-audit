@@ -219,9 +219,16 @@
     --bs-pagination-color: var(--aa-accent-default);
     --bs-pagination-hover-color: var(--aa-accent-hover);
     --bs-pagination-focus-color: var(--aa-accent-hover);
-    --bs-pagination-active-bg: var(--aa-accent-default);
-    --bs-pagination-active-border-color: var(--aa-accent-default);
+    --bs-pagination-active-color: var(--aa-accent-default);
+    --bs-pagination-active-bg: var(--aa-accent-soft);
+    --bs-pagination-active-border-color: var(--aa-accent-soft);
+    --bs-pagination-border-color: transparent;
+    --bs-pagination-hover-bg: var(--aa-bg-hover);
+    --bs-pagination-hover-border-color: transparent;
+    --bs-pagination-disabled-bg: var(--aa-bg-surface);
+    --bs-pagination-disabled-border-color: var(--aa-border-default);
     --bs-pagination-focus-box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
+    gap: 4px;
 }
 
 .form-control,
@@ -686,6 +693,124 @@
     font-size: 0.8125rem;
     line-height: 1.125rem;
     font-variant-numeric: tabular-nums;
+}
+
+/* --- Websites table ----------------------------------------------------------
+ * The table and footer of websites.png, the website row of components.png. */
+
+.websites-table > :not(caption) > * > * {
+    padding: 10px 16px;
+    vertical-align: middle;
+}
+
+.websites-table > thead > tr > th {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    white-space: nowrap;
+}
+
+/* Body/Strong, and the URL in Body/Caption under it. */
+.website-name {
+    color: var(--aa-text-primary);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.website-name:hover {
+    color: var(--aa-accent-hover);
+}
+
+.website-url,
+.website-country {
+    color: var(--aa-text-muted);
+    font-size: 0.75rem;
+    line-height: 1rem;
+}
+
+/* Body/Small: the city, and its country under it. */
+.website-location,
+.website-audited {
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+}
+
+.website-audited {
+    color: var(--aa-text-secondary);
+    white-space: nowrap;
+}
+
+/* The menu of a row stays above the stretched link of its row and, open, above the
+ * cells of the next rows, which come later at the same z-index. */
+.row-actions {
+    position: relative;
+    z-index: 2;
+    width: 1%;
+}
+
+.row-actions:has(.dropdown-menu.show) {
+    z-index: 3;
+}
+
+.row-menu-toggle {
+    --bs-btn-color: var(--aa-text-secondary);
+    --bs-btn-hover-color: var(--aa-text-primary);
+    --bs-btn-hover-bg: var(--aa-bg-sunken);
+    --bs-btn-active-color: var(--aa-text-primary);
+    --bs-btn-active-bg: var(--aa-bg-sunken);
+    --bs-btn-active-border-color: transparent;
+    --bs-btn-focus-shadow-rgb: 15, 118, 110;
+    --bs-btn-padding-x: 8px;
+    --bs-btn-padding-y: 6px;
+    line-height: 0;
+}
+
+.dropdown-menu {
+    --bs-dropdown-bg: var(--aa-bg-surface);
+    --bs-dropdown-border-color: var(--aa-border-default);
+    --bs-dropdown-link-hover-bg: var(--aa-bg-hover);
+    --bs-dropdown-link-active-color: var(--aa-text-primary);
+    --bs-dropdown-link-active-bg: var(--aa-bg-sunken);
+    --bs-dropdown-font-size: 0.875rem;
+}
+
+/* The range of the rows on the left, the page links on the right. */
+.websites-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 10px 16px;
+    border-top: 1px solid var(--aa-border-default);
+}
+
+/* The pages as borderless squares, the arrows as bordered buttons; the current page
+ * in the accent colours. */
+.websites-footer .pagination {
+    --bs-pagination-color: var(--aa-text-secondary);
+    --bs-pagination-hover-color: var(--aa-text-primary);
+    --bs-pagination-disabled-color: var(--aa-border-strong);
+}
+
+.websites-footer .page-item .page-link {
+    min-width: 32px;
+    margin-left: 0;
+    border-radius: 6px;
+    text-align: center;
+}
+
+.websites-footer .page-item:first-child .page-link,
+.websites-footer .page-item:last-child .page-link {
+    border-color: var(--aa-border-strong);
+    border-radius: 6px;
+}
+
+.websites-footer .page-item.active .page-link {
+    font-weight: 600;
+}
+
+.websites-footer .page-gap .page-link {
+    border-color: transparent;
 }
 
 .htmx-indicator {

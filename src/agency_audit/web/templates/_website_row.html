@@ -1,10 +1,17 @@
+{#- A row of a Websites table, the website row of the design (docs/design/components.png).
+    Context: w, a row of _WEBSITE_ROW_COLUMNS. -#}
 <tr class="position-relative"{% if w.audit_status == 'auditing' %} hx-get="/htmx/website/{{ w.id }}/row" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
     <td>
-        <a href="/website/{{ w.id }}" class="stretched-link fw-bold text-reset text-decoration-none">{{ w.label or w.url }}</a>
-        {% if w.platform %}
-        <span class="ms-1 position-relative z-2">{{ platform_tag(w.platform, w.platform_supported) }}</span>
-        {% endif %}
-        <br><small class="text-muted">{{ w.url }}</small>
+        <a href="/website/{{ w.id }}" class="stretched-link website-name">{{ w.label or w.url }}</a>
+        <div class="website-url">{{ w.url }}</div>
+    </td>
+    <td class="website-location">
+        {% if w.city_label %}{{ w.city_label }}{% if w.country_label %}<div class="website-country">{{ w.country_label }}</div>{% endif %}
+        {% elif w.country_label %}{{ w.country_label }}
+        {% else %}<span class="text-muted">—</span>{% endif %}
+    </td>
+    <td>
+        {% if w.platform %}<span class="position-relative z-2">{{ platform_tag(w.platform, w.platform_supported) }}</span>{% endif %}
     </td>
     <td class="text-end">
         {{ w.score | score_badge(w.last_audited_at) }}
@@ -17,16 +24,30 @@
               aria-label="Last audit failed: {{ w.audit_last_error }}">⚠</span>
         {% endif %}
     </td>
-    <td class="text-end position-relative z-2">
+    <td>
+        {% if w.phorge_task_id %}<span class="position-relative z-2">{{ radar_tag(w.phorge_task_id) }}</span>{% endif %}
+    </td>
+    <td class="website-audited">
+        <span class="position-relative z-2">{{ w.last_audited_at | audit_date }}</span>
+    </td>
+    <td class="row-actions text-end">
         {% if w.audit_status == 'auditing' %}
         <span class="spinner-border spinner-border-sm text-info" role="status" aria-label="Auditing"></span>
         {% else %}
-        <button class="btn btn-sm btn-outline-primary"
-                hx-post="/htmx/website/{{ w.id }}/audit"
-                hx-target="closest tr"
-                hx-swap="outerHTML"
-                title="Run audit"
-                aria-label="Run audit for {{ w.label or w.url }}">↻</button>
+        <div class="dropdown">
+            <button class="btn btn-sm row-menu-toggle" type="button" data-bs-toggle="dropdown"
+                    aria-expanded="false" aria-label="Actions for {{ w.label or w.url }}">
+                <svg width="14" height="4" viewBox="0 0 14 4" aria-hidden="true"><circle cx="2" cy="2" r="1.5" fill="currentColor"/><circle cx="7" cy="2" r="1.5" fill="currentColor"/><circle cx="12" cy="2" r="1.5" fill="currentColor"/></svg>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end">
+                <li>
+                    <button class="dropdown-item" type="button"
+                            hx-post="/htmx/website/{{ w.id }}/audit"
+                            hx-target="closest tr"
+                            hx-swap="outerHTML">{{ "Re-audit" if w.last_audited_at else "Audit" }}</button>
+                </li>
+            </ul>
+        </div>
         {% endif %}
     </td>
 </tr>

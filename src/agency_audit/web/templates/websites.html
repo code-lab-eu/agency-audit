@@ -60,7 +60,7 @@
                         <input class="form-check-input" type="{{ 'checkbox' if menu.multiple else 'radio' }}"
                                id="{{ id }}" name="{{ menu.name }}" value="{{ option.value }}"{{ ' checked' if option.checked }}>
                         <span class="filter-option-label">{{ option.label }}</span>
-                        <span class="filter-option-count">{{ option.count | figure }}</span>
+                        <span class="filter-option-count">{{ option.count | count }}</span>
                     </label>
                     {% endfor %}
                 </div>
@@ -72,10 +72,9 @@
         {% if filters %}
         <a class="filter-clear" href="/websites">Clear filters</a>
         {% endif %}
-        <span class="filter-found">{{ websites_page.total | figure }} website{{ "s" if websites_page.total != 1 }}</span>
+        <span class="filter-found">{{ websites_page.total | count }} website{{ "s" if websites_page.total != 1 }}</span>
     </form>
     <div class="card-body p-0">
-        {% set hide_total = true %}
         {% include "_websites_table.html" %}
     </div>
 </div>
