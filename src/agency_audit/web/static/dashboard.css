@@ -526,6 +526,168 @@
     border-color: var(--aa-accent-hover);
 }
 
+/* --- Filter bar -------------------------------------------------------------
+ * The bar of the Websites page: the search field, the filter triggers and the
+ * dropdown options of components.png. */
+
+.filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--aa-border-default);
+}
+
+.filter-search {
+    position: relative;
+    flex: 0 1 280px;
+    min-width: 200px;
+}
+
+.filter-search .form-control {
+    padding-left: 32px;
+}
+
+.filter-search-icon {
+    position: absolute;
+    top: 50%;
+    left: 10px;
+    color: var(--aa-text-muted);
+    transform: translateY(-50%);
+    pointer-events: none;
+}
+
+/* Body/Small: the name in text/secondary, the value in SemiBold text/primary. */
+.filter-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    color: var(--aa-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    white-space: nowrap;
+    background: var(--aa-bg-surface);
+    border: 1px solid var(--aa-border-strong);
+    border-radius: 6px;
+}
+
+.filter-trigger:hover {
+    background: var(--aa-bg-hover);
+}
+
+.filter-trigger:focus-visible {
+    outline: 0;
+    box-shadow: 0 0 0 0.25rem var(--bs-focus-ring-color);
+}
+
+.filter-trigger-value {
+    color: var(--aa-text-primary);
+    font-weight: 600;
+}
+
+/* A set filter, in the accent colours. */
+.filter-trigger-set,
+.filter-trigger-set .filter-trigger-value {
+    color: var(--aa-accent-default);
+}
+
+.filter-trigger-set,
+.filter-trigger-set:hover {
+    background: var(--aa-accent-soft);
+    border-color: var(--aa-accent-default);
+}
+
+.filter-clear {
+    padding: 0 8px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.filter-found {
+    margin-left: auto;
+    color: var(--aa-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.filter-menu {
+    --bs-dropdown-bg: var(--aa-bg-surface);
+    --bs-dropdown-border-color: var(--aa-border-default);
+    --bs-dropdown-border-radius: 8px;
+    min-width: 18rem;
+    max-height: 26rem;
+    padding: 0;
+    overflow-y: auto;
+}
+
+.filter-menu-search {
+    padding: 8px;
+    border-bottom: 1px solid var(--aa-border-default);
+}
+
+.filter-group {
+    padding: 6px 0;
+}
+
+/* A group without a title, such as "No platform detected", after another group. */
+.filter-group + .filter-group-plain {
+    border-top: 1px solid var(--aa-border-default);
+}
+
+/* Label/Caps in text/muted, and its "Select all" link. */
+.filter-group-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 14px 2px;
+}
+
+.filter-group-title {
+    color: var(--aa-text-muted);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    font-weight: 600;
+}
+
+.filter-select-all {
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.filter-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 6px 14px;
+    cursor: pointer;
+}
+
+.filter-option:hover {
+    background: var(--aa-bg-hover);
+}
+
+.filter-option .form-check-input {
+    flex: none;
+    margin: 0;
+}
+
+/* Body/Small in text/muted. */
+.filter-option-count {
+    margin-left: auto;
+    padding-left: 16px;
+    color: var(--aa-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    font-variant-numeric: tabular-nums;
+}
+
 .htmx-indicator {
     display: none;
 }

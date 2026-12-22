@@ -32,7 +32,7 @@ import pytest
 from fastmcp.client.transports import StreamableHttpTransport
 from starlette.datastructures import QueryParams
 
-from agency_audit.audit.platform_detection import platform_label
+from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, record_place, refresh_places
@@ -1597,30 +1597,244 @@ def _listed(html: str) -> set[int]:
     return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
 
 
-async def test_websites_page_platform_links(
+class _FilterBar(HTMLParser):
+    """The filter bar of a Websites page: the attributes of its form; per filter name,
+    the text of its trigger (``triggers``), whether the trigger is set (``set``), its
+    groups as ``(title, options)`` with each option as ``(value, label, count, checked)``
+    (``menus``), and the link "Select all" of each group by title (``select_all``); the
+    href of "Clear filters", if any, and the number of websites found."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.form: dict[str, str | None] = {}
+        self.triggers: dict[str, str] = {}
+        self.set: dict[str, bool] = {}
+        self.menus: dict[str, list[tuple[str | None, list[tuple[str, str, int, bool]]]]] = {}
+        self.select_all: dict[str, dict[str | None, str]] = {}
+        self.clear: str | None = None
+        self.found = ""
+        self._menu = ""
+        self._trigger = ""
+        self._option: dict[str, Any] = {}
+        self._text: tuple[str, list[str]] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr = dict(attrs)
+        classes = (attr.get("class") or "").split()
+        if tag == "form" and "filter-bar" in classes:
+            self.form = attr
+        elif "filter-trigger" in classes:
+            self._trigger = (attr.get("id") or "").removeprefix("filter-toggle-")
+            self.set[self._trigger] = "filter-trigger-set" in classes
+        elif "filter-menu" in classes:
+            self._menu = (attr.get("id") or "").removeprefix("filter-menu-")
+            self.menus[self._menu] = []
+            self.select_all[self._menu] = {}
+        elif "filter-group" in classes:
+            self.menus[self._menu].append((None, []))
+        elif "filter-select-all" in classes:
+            title = self.menus[self._menu][-1][0]
+            self.select_all[self._menu][title] = attr.get("href") or ""
+        elif tag == "input" and self._option == {} and attr.get("name") == self._menu:
+            self._option = {"value": attr.get("value"), "checked": "checked" in attr}
+        elif "filter-clear" in classes:
+            self.clear = attr.get("href")
+        for name in (
+            "filter-trigger-value",
+            "filter-group-title",
+            "filter-option-label",
+            "filter-option-count",
+            "filter-found",
+        ):
+            if name in classes:
+                self._text = (name, [])
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag != "span" or self._text is None:
+            return
+        name, parts = self._text
+        text = "".join(parts).strip()
+        self._text = None
+        if name == "filter-trigger-value":
+            self.triggers[self._trigger] = text
+        elif name == "filter-group-title":
+            self.menus[self._menu][-1] = (text, self.menus[self._menu][-1][1])
+        elif name == "filter-option-label":
+            self._option["label"] = text
+        elif name == "filter-option-count":
+            option = self._option
+            count = int(text.replace("\u202f", ""))
+            self.menus[self._menu][-1][1].append(
+                (option["value"], option["label"], count, option["checked"])
+            )
+            self._option = {}
+        else:
+            self.found = text
+
+    def handle_data(self, data: str) -> None:
+        if self._text is not None:
+            self._text[1].append(data)
+
+
+def _filter_bar(html: str) -> _FilterBar:
+    parser = _FilterBar()
+    parser.feed(html)
+    parser.close()
+    return parser
+
+
+def _counts(bar: _FilterBar, name: str) -> dict[str, int]:
+    """The count of each option of the menu *name*, by value."""
+    return {value: count for _, options in bar.menus[name] for value, _, count, _ in options}
+
+
+async def test_platform_menu_lists_each_platform_in_its_group_with_its_count(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:
-    """The platform links filter by one platform, or by every supported platform, and
-    mark the link of the current platforms."""
-    zabun = await _insert_platform_website(pool_conn, "zabun", "zabun", True)
-    omnicasa = await _insert_platform_website(pool_conn, "omnicasa", "omnicasa", True)
-    houzez = await _insert_platform_website(pool_conn, "houzez", "houzez", False)
-    supported = "/websites?platform=zabun&amp;platform=omnicasa&amp;platform=realhomes"
+    """The Platform menu lists the platforms of PLATFORM_RULES in the groups Supported
+    and Detected, not supported, by label, then the option of no platform; each with
+    its websites under the other filters set, and its own filter left out."""
+    for name, platform, radar in [
+        ("zabun-in", "zabun", True),
+        ("zabun", "zabun", False),
+        ("omnicasa", "omnicasa", False),
+        ("houzez", "houzez", True),
+        ("none-in-radar", None, True),
+        ("none", None, False),
+    ]:
+        await _insert_filter_case(pool_conn, name, platform=platform, radar=radar)
+    await _insert_filter_case(pool_conn, "queued", status="pending")
+    everywhere = {"zabun": 2, "omnicasa": 1, "houzez": 1, "none": 3}
+    in_radar = {"zabun": 1, "houzez": 1, "none": 1}
 
-    on_zabun = (await client.get("/websites?platform=zabun")).text
-    on_supported = (
-        await client.get("/websites?platform=realhomes&platform=zabun&platform=omnicasa")
-    ).text
+    def menu(counts: dict[str, int], checked: set[str]) -> list[Any]:
+        def group(supported: bool) -> list[tuple[str, str, int, bool]]:
+            rules = sorted(
+                (rule for rule in PLATFORM_RULES if rule.supported == supported),
+                key=lambda rule: rule.label.lower(),
+            )
+            return [
+                (rule.id, rule.label, counts.get(rule.id, 0), rule.id in checked) for rule in rules
+            ]
 
-    assert _listed(on_zabun) == {zabun}
-    assert _listed(on_supported) == {zabun, omnicasa}
-    assert houzez not in _listed(on_supported)
-    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_zabun)
-    assert active is not None
-    assert active.groups() == ("/websites?platform=zabun", "Zabun / SkarabeeCMS")
-    active = re.search(r'aria-current="page"\s+href="([^"]*)">([^<]*)</a>', on_supported)
-    assert active is not None
-    assert active.groups() == (supported, "Any supported platform")
+        return [
+            ("Supported", group(True)),
+            ("Detected, not supported", group(False)),
+            (None, [("none", "No platform detected", counts["none"], "none" in checked)]),
+        ]
+
+    for query, counts, checked in [
+        ("", everywhere, set()),
+        ("platform=zabun&platform=none", everywhere, {"zabun", "none"}),
+        ("radar=in", in_radar, set()),
+        ("radar=in&platform=houzez", in_radar, {"houzez"}),
+    ]:
+        bar = _filter_bar((await client.get(f"/websites?{query}")).text)
+        assert bar.menus["platform"] == menu(counts, checked), query
+    assert {rule.id for rule in PLATFORM_RULES} <= set(_counts(bar, "platform"))
+
+
+async def test_every_menu_counts_its_options_under_the_other_filters(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _filter_cases: dict[str, int]
+) -> None:
+    """Every option counts the websites that it would find with the other filters set;
+    a website counts once in each country of its places."""
+    bar = _filter_bar((await client.get("/websites?country=FR&status=audited")).text)
+
+    countries = _counts(bar, "country")
+    assert {iso: n for iso, n in countries.items() if n} == {"BE": 1, "BG": 1, "FR": 1}
+    assert len(countries) == await pool_conn.fetchval("SELECT count(*) FROM countries")
+    assert _counts(bar, "platform")["none"] == 1
+    assert _counts(bar, "radar") == {"": 1, "in": 0, "out": 1}
+    assert _counts(bar, "score") == {"high": 0, "mid": 0, "low": 1, "none": 0}
+    assert _counts(bar, "status") == {"pending": 0, "auditing": 0, "audited": 1, "failed": 1}
+
+    bar = _filter_bar((await client.get("/websites")).text)
+
+    assert _counts(bar, "radar") == {"": 6, "in": 2, "out": 4}
+    assert _counts(bar, "score") == {"high": 2, "mid": 1, "low": 1, "none": 2}
+    assert _counts(bar, "status") == {"pending": 1, "auditing": 1, "audited": 3, "failed": 1}
+
+
+@pytest.mark.parametrize(
+    ("query", "triggers"),
+    [
+        ("", {}),
+        ("platform=zabun", {"platform": "Zabun / SkarabeeCMS"}),
+        ("platform=realhomes&platform=zabun&platform=omnicasa", {"platform": "Supported (3)"}),
+        ("platform=houzez&platform=whise", {"platform": "Not supported (2)"}),
+        ("platform=zabun&platform=houzez", {"platform": "2 selected"}),
+        (
+            "platform=zabun&platform=omnicasa&platform=realhomes&platform=none",
+            {"platform": "4 selected"},
+        ),
+        ("radar=in", {"radar": "Yes"}),
+        ("radar=out&country=be", {"radar": "No", "country": "Belgium"}),
+        (
+            "score=high&status=failed&status=audited",
+            {"score": "50 and above", "status": "2 selected"},
+        ),
+        ("q=immo", {}),
+    ],
+)
+async def test_filter_triggers_show_their_values(
+    client: httpx.AsyncClient, query: str, triggers: dict[str, str]
+) -> None:
+    """A trigger shows "Any", its one value, a whole group as "Supported (3)", or the
+    number of its values; a set trigger has the accent colours, and the search field
+    keeps its text."""
+    html = (await client.get(f"/websites?{query}")).text
+    bar = _filter_bar(html)
+
+    names = ["country", "platform", "radar", "score", "status"]
+    assert bar.triggers == {name: triggers.get(name, "Any") for name in names}
+    assert bar.set == {name: name in triggers for name in names}
+    if query == "q=immo":
+        assert 'name="q" value="immo"' in html
+
+
+async def test_filter_bar_is_a_get_form_that_reloads_the_table_with_htmx(
+    client: httpx.AsyncClient, _filter_cases: dict[str, int]
+) -> None:
+    """The bar is a GET form of /websites in the table card, whose change reloads the
+    card with htmx and pushes its URL; "Clear filters" shows when a filter is set; the
+    number of websites found is on the right, and the platform links are gone."""
+    html = (await client.get("/websites")).text
+    bar = _filter_bar(html)
+
+    assert bar.form["method"] == "get"
+    assert bar.form["action"] == "/websites"
+    assert bar.form["hx-get"] == "/websites"
+    assert bar.form["hx-push-url"] == "true"
+    assert bar.form["hx-target"] == bar.form["hx-select"] == "#websites-results"
+    assert html.index('id="websites-results"') < html.index('class="filter-bar"')
+    assert html.index('class="filter-bar"') < html.index('class="websites-table')
+    assert list(bar.menus) == ["country", "platform", "radar", "score", "status"]
+    assert bar.clear is None
+    assert bar.found == "6 websites"
+    assert "</caption>" not in html
+    assert 'aria-label="Platform filter"' not in html
+    assert "Any supported platform" not in html
+
+    filtered = _filter_bar((await client.get("/websites?status=audited&platform=zabun")).text)
+
+    assert filtered.clear == "/websites"
+    assert filtered.found == "1 website"
+
+
+async def test_select_all_adds_the_platforms_of_its_group_to_the_filters(
+    client: httpx.AsyncClient,
+) -> None:
+    """ "Select all" links to the filters set with every platform of its group added."""
+    bar = _filter_bar((await client.get("/websites?radar=in&platform=houzez&platform=none")).text)
+
+    supported = "&".join(f"platform={rule.id}" for rule in PLATFORM_RULES if rule.supported)
+    assert bar.select_all["platform"]["Supported"] == (
+        f"/websites?{supported}&platform=houzez&platform=none&radar=in"
+    )
+    assert bar.select_all["platform"]["Detected, not supported"] == (
+        "/websites?platform=whise&platform=houzez&platform=none&radar=in"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1649,8 +1863,8 @@ async def test_websites_page_without_a_known_platform_lists_all_websites(
     html = (await client.get(path)).text
 
     assert _listed(html) == {_seed_bg_website, zabun, pending, be_website}
-    assert "4 websites</caption>" in html
-    assert re.search(r'aria-current="page"\s+href="/websites">All</a>', html)
+    assert _filter_bar(html).found == "4 websites"
+    assert _filter_bar(html).triggers["platform"] == "Any"
     assert "wix" not in html
     assert "No website matches" not in html
 
@@ -1664,7 +1878,7 @@ async def test_websites_page_with_no_website_matching_the_filters(
     """Filters that match no website say so, not that no website was discovered."""
     html = (await client.get(f"/websites?{query}")).text
 
-    assert "0 websites</caption>" in html
+    assert _filter_bar(html).found == "0 websites"
     assert ">No website matches these filters</td>" in html
     assert "No websites discovered yet" not in html
 
@@ -1857,7 +2071,7 @@ async def test_websites_page_pager_keeps_the_filters(
     first = await client.get("/websites?score=high&platform=none&platform=zabun&q=agency")
     second = await client.get("/websites?score=high&platform=none&platform=zabun&q=agency&page=2")
 
-    assert "60 websites</caption>" in first.text
+    assert _filter_bar(first.text).found == "60 websites"
     assert _agencies(first.text) == [f"Agency {n:03d}" for n in range(1, 51)]
     assert _pager_links(first.text) == [f"{filtered}&amp;page=2", f"{filtered}&amp;page=2"]
     assert _agencies(second.text) == [f"Agency {n:03d}" for n in range(51, 61)]

@@ -8,21 +8,144 @@
     </div>
 </div>
 
-<nav class="mb-3" aria-label="Platform filter">
-    <span class="text-muted small me-2">Platform:</span>
-    <ul class="nav nav-pills d-inline-flex flex-wrap gap-1 align-middle">
-        {% for label, query, active in platform_links %}
-        <li class="nav-item">
-            <a class="nav-link py-1 px-2{{ ' active' if active }}"{% if active %} aria-current="page"{% endif %}
-               href="/websites{% if query %}?{{ query | urlencode }}{% endif %}">{{ label }}</a>
-        </li>
+{#- The filter bar is a GET form, so that a filtered view is a link. With JavaScript, a
+    change reloads this card, the bar with its counts and the table, from the page of the
+    new filters (hx-select), and pushes its URL. -#}
+<div class="card" id="websites-results">
+    <form class="filter-bar" method="get" action="/websites" role="search" aria-label="Filter the websites"
+          hx-get="/websites" hx-trigger="change[target.name&&target.name!='q'], input[target.name=='q'] delay:400ms, submit"
+          hx-target="#websites-results" hx-select="#websites-results" hx-swap="outerHTML"
+          hx-push-url="true" hx-sync="this:replace">
+        <div class="filter-search">
+            <svg class="filter-search-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="m11 11 3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <input type="search" class="form-control" id="websites-q" name="q" value="{{ filters.q }}"
+                   placeholder="Search name or URL" aria-label="Search name or URL" autocomplete="off">
+        </div>
+        {% for menu in filter_menus %}
+        <div class="dropdown">
+            <button type="button" id="filter-toggle-{{ menu.name }}"
+                    class="filter-trigger dropdown-toggle{{ ' filter-trigger-set' if menu.chosen }}"
+                    data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false"
+                    aria-controls="filter-menu-{{ menu.name }}">
+                <span class="filter-trigger-name">{{ menu.title }}</span>
+                <span class="filter-trigger-value">{{ menu.value }}</span>
+            </button>
+            <div class="dropdown-menu filter-menu" id="filter-menu-{{ menu.name }}"
+                 role="group" aria-label="{{ menu.title }}">
+                {% if menu.search %}
+                <div class="filter-menu-search">
+                    <input type="search" class="form-control form-control-sm" id="filter-search-{{ menu.name }}"
+                           placeholder="{{ menu.search }}" aria-label="{{ menu.search }}"
+                           autocomplete="off" data-option-search>
+                </div>
+                {% endif %}
+                {% for group in menu.groups %}
+                <div class="filter-group{{ ' filter-group-plain' if not group.title }}"
+                     {%- if group.title %} role="group" aria-labelledby="filter-group-{{ menu.name }}-{{ loop.index }}"{% endif %}>
+                    {% if group.title %}
+                    <div class="filter-group-head">
+                        <span class="filter-group-title" id="filter-group-{{ menu.name }}-{{ loop.index }}">{{ group.title }}</span>
+                        {% if group.select_all %}
+                        <a class="filter-select-all" href="{{ group.select_all }}" hx-get="{{ group.select_all }}"
+                           aria-label="Select all: {{ group.title }}">Select all</a>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                    {% for option in group.options %}
+                    {% set id = "filter-" ~ menu.name ~ "-" ~ (option.value or "any") %}
+                    <label class="filter-option" for="{{ id }}" data-label="{{ option.label | lower }}">
+                        <input class="form-check-input" type="{{ 'checkbox' if menu.multiple else 'radio' }}"
+                               id="{{ id }}" name="{{ menu.name }}" value="{{ option.value }}"{{ ' checked' if option.checked }}>
+                        <span class="filter-option-label">{{ option.label }}</span>
+                        <span class="filter-option-count">{{ option.count | figure }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+                {% endfor %}
+            </div>
+        </div>
         {% endfor %}
-    </ul>
-</nav>
-
-<div class="card">
+        <button type="submit" class="btn btn-sm btn-outline-secondary visually-hidden-focusable">Apply filters</button>
+        {% if filters %}
+        <a class="filter-clear" href="/websites">Clear filters</a>
+        {% endif %}
+        <span class="filter-found">{{ websites_page.total | figure }} website{{ "s" if websites_page.total != 1 }}</span>
+    </form>
     <div class="card-body p-0">
+        {% set hide_total = true %}
         {% include "_websites_table.html" %}
     </div>
 </div>
+{% endblock %}
+{% block scripts %}
+<script>
+// The filter bar of the Websites page: a search over the options of a menu, and the
+// state that a reload of the card keeps: the open menu, the focus and the text typed.
+(function () {
+    function search(field) {
+        const text = field.value.trim().toLowerCase();
+        const menu = field.closest(".filter-menu");
+        menu.querySelectorAll(".filter-option").forEach(function (option) {
+            option.hidden = !option.dataset.label.includes(text);
+        });
+        menu.querySelectorAll(".filter-group").forEach(function (group) {
+            group.hidden = !group.querySelector(".filter-option:not([hidden])");
+        });
+    }
+
+    document.addEventListener("input", function (event) {
+        if (event.target.matches("[data-option-search]")) search(event.target);
+    });
+
+    // A filter set to nothing, such as an empty search, stays out of the URL.
+    document.addEventListener("htmx:configRequest", function (event) {
+        const data = event.detail.formData;
+        if (!data) return;
+        Array.from(data.entries()).forEach(function (entry) {
+            if (entry[1] === "") data.delete(entry[0]);
+        });
+    });
+
+    let kept = null;
+    document.addEventListener("htmx:beforeSwap", function (event) {
+        if (event.detail.target.id !== "websites-results") return;
+        const open = event.detail.target.querySelector(".filter-menu.show");
+        const active = document.activeElement;
+        const fields = {};
+        event.detail.target.querySelectorAll("input[type=search]").forEach(function (field) {
+            fields[field.id] = field.value;
+        });
+        kept = {
+            open: open && open.id,
+            active: active && active.id,
+            selection: active && active.type === "search" ? [active.selectionStart, active.selectionEnd] : null,
+            fields: fields,
+        };
+    });
+
+    document.addEventListener("htmx:afterSettle", function () {
+        if (!kept) return;
+        const state = kept;
+        kept = null;
+        Object.entries(state.fields).forEach(function (entry) {
+            const field = document.getElementById(entry[0]);
+            if (!field) return;
+            field.value = entry[1];
+            if (field.matches("[data-option-search]")) search(field);
+        });
+        if (state.open) {
+            const toggle = document.querySelector('[aria-controls="' + state.open + '"]');
+            if (toggle) bootstrap.Dropdown.getOrCreateInstance(toggle).show();
+        }
+        const active = state.active && document.getElementById(state.active);
+        if (active) {
+            active.focus();
+            if (state.selection) active.setSelectionRange(state.selection[0], state.selection[1]);
+        }
+    });
+})();
+</script>
 {% endblock %}

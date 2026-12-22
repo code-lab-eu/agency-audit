@@ -1,13 +1,16 @@
 {#- Context: websites_page (WebsitesPage), pager_url (the page that shows this table)
     and pager_query (optional: the query parameters, such as the filters, that every
     link of the pager keeps, as a list of pairs of name and value), empty_message (optional: the text of a table with no
-    rows, "No websites discovered yet" by default). -#}
+    rows, "No websites discovered yet" by default), hide_total (optional: true leaves out
+    the caption with the number of websites, which the page shows elsewhere). -#}
 {%- macro page_href(number) -%}
 {%- set query = (pager_query or []) + ([("page", number)] if number > 1 else []) -%}
 {{ pager_url }}{% if query %}?{{ query | urlencode }}{% endif %}
 {%- endmacro -%}
 <table class="websites-table table table-sm table-hover mb-0">
+    {% if not hide_total %}
     <caption class="caption-top px-2">{{ websites_page.total }} website{{ "s" if websites_page.total != 1 }}</caption>
+    {% endif %}
     <thead class="table-light">
         <tr>
             <th>Website</th>
