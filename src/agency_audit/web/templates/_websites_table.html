@@ -1,22 +1,38 @@
 {#- The table and footer of the design (docs/design/websites.png).
     Context: websites_page (WebsitesPage), pager_url (the page that shows this table)
-    and pager_query (optional: the query parameters, such as the filters, that every
-    link of the pager keeps, as a list of pairs of name and value), empty_message (optional: the text of a table with no
-    rows, "No websites discovered yet" by default). -#}
+    and pager_query (optional: the query parameters, such as the filters and the order,
+    that every link of the pager keeps, as a list of pairs of name and value),
+    sort_headers (optional: the SortHeader of each sortable column by its key of
+    WEBSITE_SORTS; without them the headers are plain text), empty_message (optional:
+    the text of a table with no rows, "No websites discovered yet" by default). -#}
 {%- macro page_href(number) -%}
 {%- set query = (pager_query or []) + ([("page", number)] if number > 1 else []) -%}
 {{ pager_url }}{% if query %}?{{ query | urlencode }}{% endif %}
 {%- endmacro -%}
+{#- The header cell of the column *key*: a link that sorts by it, with an arrow on the
+    sorted column, when sort_headers is given. -#}
+{%- macro header(key, title, class=none) -%}
+{%- set cell = sort_headers[key] if sort_headers else none -%}
+<th{% if class %} class="{{ class }}"{% endif %}{% if cell and cell.direction %} aria-sort="{{ cell.direction }}"{% endif %}>
+    {%- if cell -%}
+    <a class="sort-link{{ ' sort-link-sorted' if cell.direction }}" href="{{ cell.href }}">{{ title }}
+        {%- if cell.direction %}<span class="sort-arrow" aria-hidden="true">{{ "↓" if cell.direction == "descending" else "↑" }}</span>{% endif -%}
+    </a>
+    {%- else -%}
+    {{ title }}
+    {%- endif -%}
+</th>
+{%- endmacro -%}
 <table class="websites-table table table-hover mb-0">
     <thead class="table-light">
         <tr>
-            <th>Website</th>
-            <th>Location</th>
-            <th>Platform</th>
-            <th class="text-end">Score</th>
-            <th>Status</th>
-            <th>In Radar</th>
-            <th>Audited</th>
+            {{ header("name", "Website") }}
+            {{ header("location", "Location") }}
+            {{ header("platform", "Platform") }}
+            {{ header("score", "Score", "text-end") }}
+            {{ header("status", "Status") }}
+            {{ header("radar", "In Radar") }}
+            {{ header("audited", "Audited") }}
             <th><span class="visually-hidden">Actions</span></th>
         </tr>
     </thead>
