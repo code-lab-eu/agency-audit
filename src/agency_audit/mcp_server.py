@@ -10,6 +10,8 @@ Tools:
   get_country_progress  — Returns per country its websites in each audit state
   get_tick_runs         — Returns the latest ticks: their times, audits, refresh
                           and seconds per audit
+  get_platform_counts   — Returns per platform its websites and those in Real
+                          Estate Radar, and the audited websites without one
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import Annotated, Any
 from fastmcp import FastMCP
 from pydantic import Field
 
+from agency_audit.audit.platform_detection import PLATFORM_RULES
 from agency_audit.countries import country_list
 from agency_audit.db import get_pool
 
@@ -37,7 +40,10 @@ mcp = FastMCP(
         "3 attempts, its cities and the refresh of its places. "
         "Use get_tick_runs for the latest runs of the tick (agency-audit tick), "
         "newest first: their start and end, duration, audits, refresh, and the "
-        "seconds per audited website of a run without a refresh."
+        "seconds per audited website of a run without a refresh. "
+        "Use get_platform_counts for each known platform: whether the scraper "
+        "supports it, its websites and those in Real Estate Radar, and the "
+        "audited websites without a known platform."
     ),
 )
 
@@ -178,3 +184,68 @@ async def get_tick_runs(limit: Annotated[int, Field(ge=1)] = 30) -> list[dict[st
         )
         runs.append(run)
     return runs
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_platform_counts
+# ---------------------------------------------------------------------------
+
+# The websites of each platform id that the audit stored, and of those the ones in
+# Real Estate Radar (with a Phorge task); then, with a NULL platform, the audited
+# websites whose platform is absent or none of the ids in $1.
+_PLATFORM_COUNTS = """
+    SELECT audit_data->>'platform' AS platform,
+           COUNT(*)::int AS websites,
+           (COUNT(*) FILTER (WHERE phorge_task_id IS NOT NULL))::int AS websites_in_radar
+    FROM websites
+    WHERE audit_data->>'platform' = ANY($1::text[])
+    GROUP BY 1
+    UNION ALL
+    SELECT NULL,
+           COUNT(*)::int,
+           (COUNT(*) FILTER (WHERE phorge_task_id IS NOT NULL))::int
+    FROM websites
+    WHERE audit_status = 'audited'
+      AND (audit_data->>'platform' IS NULL OR audit_data->>'platform' <> ALL($1::text[]))
+"""
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def get_platform_counts() -> list[dict[str, Any]]:
+    """Return the websites of each platform that the audit detects, and of none.
+
+    The audit stores the id of the detected ``PlatformRule`` in
+    ``audit_data->>'platform'`` (``audit/platform_detection.py``); a website is
+    in Real Estate Radar when it has a Phorge task.
+
+    Returns:
+        A dict per rule of ``PLATFORM_RULES``, in their order, with ``platform``
+        (the rule id), ``label``, ``supported`` (whether the scraper has code
+        shared across the sites of the platform), ``websites`` (those whose
+        audit found that platform, 0 for none) and ``websites_in_radar`` (of
+        those, the ones in Real Estate Radar). Then one dict with ``platform``,
+        ``label`` and ``supported`` None that counts the audited websites whose
+        audit found no known platform: none, or one whose rule was removed
+        since, and the audits made before platform detection, which store no
+        platform until their re-audit. Each audited website counts once.
+    """
+    pool = await get_pool()
+    rows = await pool.fetch(_PLATFORM_COUNTS, [rule.id for rule in PLATFORM_RULES])
+    counts = {row["platform"]: row for row in rows}
+
+    def platform(
+        platform_id: str | None, label: str | None, supported: bool | None
+    ) -> dict[str, Any]:
+        row = counts.get(platform_id)
+        return {
+            "platform": platform_id,
+            "label": label,
+            "supported": supported,
+            "websites": row["websites"] if row else 0,
+            "websites_in_radar": row["websites_in_radar"] if row else 0,
+        }
+
+    return [
+        *(platform(rule.id, rule.label, rule.supported) for rule in PLATFORM_RULES),
+        platform(None, None, None),
+    ]

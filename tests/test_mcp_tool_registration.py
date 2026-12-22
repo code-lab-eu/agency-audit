@@ -10,7 +10,12 @@ from __future__ import annotations
 
 from agency_audit.mcp_server import mcp
 
-EXPECTED_TOOLS = {"get_country_progress", "get_stats", "get_tick_runs"}
+EXPECTED_TOOLS = {
+    "get_country_progress",
+    "get_platform_counts",
+    "get_stats",
+    "get_tick_runs",
+}
 
 
 async def test_expected_tools_registered() -> None:
