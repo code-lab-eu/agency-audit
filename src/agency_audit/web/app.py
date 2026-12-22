@@ -6,7 +6,7 @@ import logging
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
@@ -173,6 +173,50 @@ templates.env.filters["figure"] = _figure
 templates.env.filters["day_month"] = _day_month
 templates.env.globals["percent"] = _percent
 
+
+def _count(number: int) -> str:
+    """A count as the design writes it: thousands separated by a no-break space, e.g.
+    ``1 208``."""
+    return f"{number:,}".replace(",", "\u00a0")
+
+
+templates.env.filters["count"] = _count
+
+#: The units of a relative date, longest first: the name and the length in seconds.
+_DATE_UNITS = (
+    ("year", 365 * 86400),
+    ("month", 30 * 86400),
+    ("week", 7 * 86400),
+    ("day", 86400),
+    ("hour", 3600),
+    ("minute", 60),
+)
+
+
+def _relative_date(when: datetime, now: datetime | None = None) -> str:
+    """How long before *now* (the current time by default) *when* is, in its longest
+    whole unit, e.g. ``2 days ago`` or ``1 week ago``; ``just now`` under a minute,
+    and for a time after *now*."""
+    seconds = ((now or datetime.now(UTC)) - when).total_seconds()
+    for unit, length in _DATE_UNITS:
+        if seconds >= length:
+            number = int(seconds // length)
+            return f"{number} {unit}{'s' if number != 1 else ''} ago"
+    return "just now"
+
+
+def _audit_date(when: datetime | None) -> Markup:
+    """The date of an audit as a Websites table shows it: the relative date, with the
+    date and time in UTC in its ``title``; a dash without an audit."""
+    if when is None:
+        return Markup('<span class="text-muted" title="Not audited yet">—</span>')
+    return Markup('<time datetime="{}" title="{}">{}</time>').format(
+        when.isoformat(), when.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"), _relative_date(when)
+    )
+
+
+templates.env.filters["audit_date"] = _audit_date
+
 #: The discovery sources as the dashboard names them, by ``places.source``.
 SOURCE_NAMES = {"overture": "Overture Maps", "osm": "OpenStreetMap"}
 
@@ -305,18 +349,29 @@ def _country_row_context() -> dict[str, int]:
 WEBSITES_PER_PAGE = 50
 
 # The columns of a row of a Websites table (``_website_row.html``), of websites w with
-# their display places wp.
+# their display places (_DISPLAY_PLACE).
 _WEBSITE_ROW_COLUMNS = """
     SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score, w.last_audited_at,
            w.audit_status, w.audit_last_error, w.audit_data->>'platform' AS platform,
-           (w.audit_data->>'platform_supported')::boolean AS platform_supported
+           (w.audit_data->>'platform_supported')::boolean AS platform_supported,
+           w.phorge_task_id, ci.label AS city_label, co.label AS country_label
+"""
+
+# The display place wp of websites w, with its place p, the city ci of the place and the
+# country co of the city, else of the place: the Location of a row of a Websites table.
+# Every join is on a key, so a website keeps one row, with NULLs where nothing is known.
+# A subquery of a WHERE clause that names its own places p or cities ci hides these.
+_DISPLAY_PLACE = """
+    LEFT JOIN website_place wp ON wp.website_id = w.id
+    LEFT JOIN places p ON p.id = wp.place_id
+    LEFT JOIN cities ci ON ci.id = p.city_id
+    LEFT JOIN countries co ON co.iso = coalesce(ci.country, p.country)
 """
 
 # The websites of country $1, with a place there, or of its city with slug $2 when $2
-# is not NULL, with their display places (wp).
-_WEBSITES_OF_PLACE = """
-    FROM websites w
-    LEFT JOIN website_place wp ON wp.website_id = w.id
+# is not NULL, with their display places (_DISPLAY_PLACE).
+_WEBSITES_OF_PLACE = f"""
+    FROM websites w{_DISPLAY_PLACE}
     WHERE EXISTS (
         SELECT 1 FROM places p
         LEFT JOIN cities ci ON ci.id = p.city_id
@@ -325,12 +380,10 @@ _WEBSITES_OF_PLACE = """
     )
 """
 
-# The websites of all countries, with their display places (wp), for the WHERE clause of
-# WebsiteFilters.
-_ALL_WEBSITES = """
-    FROM websites w
-    LEFT JOIN website_place wp ON wp.website_id = w.id
-"""
+# The websites of all countries, with their display places (_DISPLAY_PLACE), for the
+# WHERE clause of WebsiteFilters.
+_ALL_WEBSITES = f"""
+    FROM websites w{_DISPLAY_PLACE}"""
 
 #: The value of the platform filter for the websites whose audit found no platform,
 #: those without an audit included.
@@ -476,6 +529,16 @@ class WebsitesPage:
     last_page: int
 
     @property
+    def first(self) -> int:
+        """The position of the first row of the page among all rows, from 1."""
+        return (self.page - 1) * WEBSITES_PER_PAGE + 1
+
+    @property
+    def last(self) -> int:
+        """The position of the last row of the page among all rows."""
+        return self.first + len(self.rows) - 1
+
+    @property
     def links(self) -> list[int | None]:
         """Page numbers of the pager: the first, the last and two on each side of the
         current page, with None for a gap of more than one page."""
@@ -552,12 +615,7 @@ async def _website_row_data(pool: asyncpg.Pool, website_id: int) -> dict[str, An
     """One row of a Websites table, or None if no website has this id."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            _WEBSITE_ROW_COLUMNS
-            + """
-            FROM websites w
-            LEFT JOIN website_place wp ON wp.website_id = w.id
-            WHERE w.id = $1
-            """,
+            _WEBSITE_ROW_COLUMNS + "FROM websites w" + _DISPLAY_PLACE + "WHERE w.id = $1",
             website_id,
         )
     return dict(row) if row else None

@@ -19,7 +19,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any
@@ -40,13 +40,16 @@ from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
     WebsitesPage,
+    _audit_date,
     _audit_status,
+    _count,
     _day_month,
     _figure,
     _percent,
     _platform_tag,
     _population,
     _radar_tag,
+    _relative_date,
     _score_badge,
     app,
 )
@@ -273,6 +276,49 @@ def test_figures_percentages_and_dates_of_the_overview() -> None:
     assert _percent(0, 24) == "0 %"
     assert _percent(3, 0) == "—"
     assert _day_month(datetime(2026, 12, 1, 23, 0, tzinfo=UTC)) == "1 Dec"
+
+
+@pytest.mark.parametrize(
+    ("number", "text"),
+    [(0, "0"), (50, "50"), (1208, "1\u00a0208"), (1234567, "1\u00a0234\u00a0567")],
+)
+def test_count_filter(number: int, text: str) -> None:
+    """A count separates the thousands with a no-break space, as the design does."""
+    assert _count(number) == text
+
+
+@pytest.mark.parametrize(
+    ("before", "text"),
+    [
+        (timedelta(seconds=-30), "just now"),
+        (timedelta(seconds=59), "just now"),
+        (timedelta(minutes=1), "1 minute ago"),
+        (timedelta(minutes=59, seconds=59), "59 minutes ago"),
+        (timedelta(hours=1), "1 hour ago"),
+        (timedelta(hours=23), "23 hours ago"),
+        (timedelta(days=2, hours=5), "2 days ago"),
+        (timedelta(days=7), "1 week ago"),
+        (timedelta(days=29), "4 weeks ago"),
+        (timedelta(days=30), "1 month ago"),
+        (timedelta(days=364), "12 months ago"),
+        (timedelta(days=800), "2 years ago"),
+    ],
+)
+def test_relative_date(before: timedelta, text: str) -> None:
+    """A relative date is in its longest whole unit; a time in the future is "just now"."""
+    assert _relative_date(_AUDITED_AT - before, _AUDITED_AT) == text
+
+
+def test_audit_date() -> None:
+    """The audit date is relative, with the date and time in UTC in its title; a dash
+    without an audit."""
+    audited_at = datetime.now(UTC) - timedelta(days=3, minutes=5)
+
+    assert str(_audit_date(audited_at)) == (
+        f'<time datetime="{audited_at.isoformat()}"'
+        f' title="{audited_at:%Y-%m-%d %H:%M} UTC">3 days ago</time>'
+    )
+    assert str(_audit_date(None)) == '<span class="text-muted" title="Not audited yet">—</span>'
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -795,7 +841,8 @@ async def test_country_detail_route_found(client: httpx.AsyncClient) -> None:
     response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert '<h1 class="page-title">Bulgaria</h1>' in response.text
-    assert "0 websites</caption>" in response.text
+    assert ">No websites discovered yet</td>" in response.text
+    assert "websites-footer" not in response.text
 
 
 @pytest.mark.parametrize(
@@ -1368,7 +1415,7 @@ async def test_country_websites_table(client: httpx.AsyncClient, _seed_bg_websit
     response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
     assert "Example BG Agency" in response.text
-    assert "Actions</th>" in response.text
+    assert '<span class="visually-hidden">Actions</span></th>' in response.text
     assert f"/htmx/website/{_seed_bg_website}/audit" in response.text
     assert f'<a href="/website/{_seed_bg_website}"' in response.text
     assert "onclick" not in response.text
@@ -1414,6 +1461,13 @@ def _agencies(html: str) -> list[str]:
     return re.findall(r">(Agency \d{3})</a>", html)
 
 
+def _range(html: str) -> str:
+    """The range of the rows in the footer of a Websites table, e.g. ``1–50 of 120``."""
+    found = re.search(r'<span class="websites-range">([^<]*)</span>', html)
+    assert found is not None, "the footer must be rendered"
+    return found.group(1)
+
+
 def _pager_links(html: str) -> list[str]:
     """The href of every link in the pager."""
     nav = re.search(r'<nav [^>]*aria-label="Websites pages".*?</nav>', html, re.S)
@@ -1429,7 +1483,7 @@ async def test_websites_table_first_page(
     assert response.status_code == 200
     agencies = _agencies(response.text)
     assert agencies == [f"Agency {n:03d}" for n in range(1, 51)]
-    assert "120 websites</caption>" in response.text
+    assert _range(response.text) == "1–50 of 120"
     assert _pager_links(response.text) == [
         "/countries/bulgaria?page=2",
         "/countries/bulgaria?page=3",
@@ -1501,10 +1555,10 @@ async def test_websites_table_page_out_of_range(
 async def test_websites_table_one_page_has_no_pager(
     client: httpx.AsyncClient, _seed_bg_website: int
 ) -> None:
-    """With one page of websites the pager is hidden."""
+    """With one page of websites the footer shows the range of the rows, without a pager."""
     response = await client.get("/countries/bulgaria")
     assert response.status_code == 200
-    assert "1 website</caption>" in response.text
+    assert _range(response.text) == "1–1 of 1"
     assert "pagination" not in response.text
 
 
@@ -1755,6 +1809,11 @@ async def _insert_platform_website(
     return website_id
 
 
+def _row(html: str, website_id: int) -> str:
+    """The row of the website with this id in a Websites table, from its name on."""
+    return html.split(f'<a href="/website/{website_id}"')[1].split("</tr>")[0]
+
+
 def _listed(html: str) -> set[int]:
     """The ids of the websites that the rows of a Websites table link to."""
     return {int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)}
@@ -1812,7 +1871,7 @@ async def test_websites_page_without_a_known_platform_lists_all_websites(
     html = (await client.get(path)).text
 
     assert _listed(html) == {_seed_bg_website, zabun, pending, be_website}
-    assert "4 websites</caption>" in html
+    assert _range(html) == "1–4 of 4"
     assert re.search(r'aria-current="page"\s+href="/websites">All</a>', html)
     assert "wix" not in html
     assert "No website matches" not in html
@@ -1827,7 +1886,7 @@ async def test_websites_page_with_no_website_matching_the_filters(
     """Filters that match no website say so, not that no website was discovered."""
     html = (await client.get(f"/websites?{query}")).text
 
-    assert "0 websites</caption>" in html
+    assert "websites-footer" not in html
     assert ">No website matches these filters</td>" in html
     assert "No websites discovered yet" not in html
 
@@ -2020,7 +2079,8 @@ async def test_websites_page_pager_keeps_the_filters(
     first = await client.get("/websites?score=high&platform=none&platform=zabun&q=agency")
     second = await client.get("/websites?score=high&platform=none&platform=zabun&q=agency&page=2")
 
-    assert "60 websites</caption>" in first.text
+    assert _range(first.text) == "1–50 of 60"
+    assert _range(second.text) == "51–60 of 60"
     assert _agencies(first.text) == [f"Agency {n:03d}" for n in range(1, 51)]
     assert _pager_links(first.text) == [f"{filtered}&amp;page=2", f"{filtered}&amp;page=2"]
     assert _agencies(second.text) == [f"Agency {n:03d}" for n in range(51, 61)]
@@ -2054,11 +2114,11 @@ async def test_website_row_shows_the_platform_tag(
         (await client.get("/websites")).text,
         (await client.get(f"/htmx/website/{website_id}/row")).text,
     ):
-        name = html.split(">Agency badge</a>")[1].split("<br>")[0]
+        row = _row(html, website_id)
         if tag is None:
-            assert "platform-tag" not in name
+            assert "platform-tag" not in row
         else:
-            assert f"{tag}{platform_label(platform)}</span>" in name
+            assert f"{tag}{platform_label(platform)}</span>" in row
 
 
 async def test_website_rows_show_the_score_badge_and_the_status(
@@ -2081,9 +2141,91 @@ async def test_website_rows_show_the_score_badge_and_the_status(
             "Pending",
         ),
     ):
-        row = html.split(f'<a href="/website/{website_id}"')[1].split("</tr>")[0]
+        row = _row(html, website_id)
         assert badge in row
         assert f'<span class="audit-status-dot" aria-hidden="true"></span>{status}</span>' in row
+
+
+async def test_website_row_shows_location_platform_radar_and_audit_date(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """A row of /websites, of the country and city pages and of the HTMX partial shows
+    the city and country of the display place, the platform tag, the In Real Estate
+    Radar tag with the task number, and the audit date, relative, with the date in its
+    title; its menu offers a re-audit."""
+    audited_at = datetime.now(UTC) - timedelta(days=2, hours=1)
+    website_id: int = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_data, audit_status,"
+        " last_audited_at, phorge_task_id) VALUES ('https://row-test.example.com',"
+        " 'row-test.example.com', 'Agency row', 85, $1, 'audited', $2, 1452) RETURNING id",
+        json.dumps({"score": 85, "platform": "realhomes", "platform_supported": True}),
+        audited_at,
+    )
+    await link_city(pool_conn, website_id, sofia_city_id)
+
+    for path in (
+        "/websites",
+        "/countries/bulgaria",
+        "/countries/bulgaria/sofia",
+        f"/htmx/website/{website_id}/row",
+    ):
+        row = _row((await client.get(path)).text, website_id)
+        assert re.search(
+            r'<td class="website-location">\s*Sofia<div class="website-country">Bulgaria</div>',
+            row,
+        ), path
+        # The tags and the audit date sit above the row's stretched link, so that
+        # their titles can be hovered.
+        lift = '<span class="position-relative z-2">'
+        assert f"{lift}{_platform_tag('realhomes', True)}</span>" in row
+        assert f"{lift}{_radar_tag(1452)}</span>" in row
+        assert (
+            f'{lift}<time datetime="{audited_at.isoformat()}"'
+            f' title="{audited_at:%Y-%m-%d %H:%M} UTC">2 days ago</time></span>'
+        ) in row
+        assert f'hx-post="/htmx/website/{website_id}/audit"' in row
+        assert ">Re-audit</button>" in row
+
+
+async def test_website_row_shows_the_city_of_the_display_place(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """A website with places in two cities shows the city of its display place, the
+    Overture place before the OpenStreetMap one."""
+    website_id = await _insert_platform_website(pool_conn, "two", None, None)
+    await link_city(pool_conn, website_id, sofia_city_id)
+    await pool_conn.execute(
+        "INSERT INTO places (source, source_id, url, url_key, name, city_id)"
+        " VALUES ('overture', 'ov-two', 'https://two-test.example.com', 'two-test.example.com',"
+        " 'Agency two', $1)",
+        await _bg_city_id(pool_conn, "plovdiv"),
+    )
+
+    row = _row((await client.get("/websites")).text, website_id)
+
+    assert re.search(r'<td class="website-location">\s*Plovdiv<div', row)
+    assert "Sofia" not in row
+
+
+async def test_website_rows_without_a_city_a_place_or_an_audit(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A website whose place has a country but no city shows the country alone; one
+    without a place, a dash. A website never audited shows a dash for its audit date
+    and an "Audit" in its menu; one without a Phorge task, no In Radar tag."""
+    country_only = await _insert_filter_case(pool_conn, "country", country="BE")
+    pending = await _insert_filter_case(pool_conn, "pending", status="pending")
+
+    html = (await client.get("/websites")).text
+
+    row = _row(html, country_only)
+    assert re.search(r'<td class="website-location">\s*Belgium\s*</td>', row)
+    assert ">Re-audit</button>" in row
+    row = _row(html, pending)
+    assert re.search(r'<td class="website-location">\s*<span class="text-muted">—</span>', row)
+    assert str(_audit_date(None)) in row
+    assert ">Audit</button>" in row
+    assert "radar-tag" not in row
 
 
 async def test_websites_page_audits_a_website_without_a_country(
