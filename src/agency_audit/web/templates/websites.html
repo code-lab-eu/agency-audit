@@ -4,7 +4,7 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Websites</h1>
-        <p class="page-subtitle">The agency websites of all countries, by audit score.</p>
+        <p class="page-subtitle">The agency websites of all countries.</p>
     </div>
 </div>
 
@@ -68,9 +68,13 @@
             </div>
         </div>
         {% endfor %}
+        {#- A change of the filters keeps the order of the table. -#}
+        {% for name, value in sort.query() %}
+        <input type="hidden" name="{{ name }}" value="{{ value }}">
+        {% endfor %}
         <button type="submit" class="btn btn-sm btn-outline-secondary visually-hidden-focusable">Apply filters</button>
         {% if filters %}
-        <a class="filter-clear" href="/websites">Clear filters</a>
+        <a class="filter-clear" href="/websites{% if sort.query() %}?{{ sort.query() | urlencode }}{% endif %}">Clear filters</a>
         {% endif %}
         <span class="filter-found">{{ websites_page.total | count }} website{{ "s" if websites_page.total != 1 }}</span>
     </form>

@@ -796,6 +796,22 @@
     white-space: nowrap;
 }
 
+/* A header of the Websites page sorts by its column; the sorted one is in the primary
+ * text colour, with an arrow after its label. */
+.sort-link {
+    color: inherit;
+    text-decoration: none;
+}
+
+.sort-link:hover,
+.sort-link-sorted {
+    color: var(--aa-text-primary);
+}
+
+.sort-arrow {
+    margin-left: 2px;
+}
+
 /* Body/Strong, and the URL in Body/Caption under it. */
 .website-name {
     color: var(--aa-text-primary);

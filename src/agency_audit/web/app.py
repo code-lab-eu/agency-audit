@@ -504,6 +504,94 @@ class WebsiteFilters:
         return clause, tuple(args)
 
 
+#: The orders of the Websites table by the value of its query parameter ``sort``: the
+#: terms of the ORDER BY on websites w with their display places (_DISPLAY_PLACE),
+#: whose ``{}`` takes the direction, ASC or DESC; a term without it keeps its order in
+#: both directions, so that an unaudited website comes last by score and websites of
+#: equal score are listed by name. ``label`` is the name of the row
+#: (``_WEBSITE_ROW_COLUMNS``).
+WEBSITE_SORTS = {
+    "name": ("label {}",),
+    "location": ("co.label {} NULLS LAST", "ci.label {} NULLS LAST"),
+    "platform": ("w.audit_data->>'platform' {} NULLS LAST",),
+    "score": ("w.last_audited_at IS NULL", "w.score {}", "label"),
+    "status": ("w.audit_status {}",),
+    "radar": ("w.phorge_task_id IS NULL {}", "w.phorge_task_id {}"),
+    "audited": ("w.last_audited_at {} NULLS LAST",),
+}
+
+#: The columns that a click on their unsorted header sorts in descending order: the
+#: highest score and the latest audit first. The others sort in ascending order first.
+SORT_DESCENDING_FIRST = frozenset({"score", "audited"})
+
+
+@dataclass(frozen=True)
+class SortHeader:
+    """The header cell of a sortable column of the Websites table: the link that sorts
+    by it, and its ``aria-sort``, ``ascending`` or ``descending``, when the table is
+    sorted by it, else None."""
+
+    href: str
+    direction: str | None = None
+
+
+@dataclass(frozen=True)
+class WebsiteSort:
+    """The order of the Websites table, from its query parameter ``sort``: a key of
+    ``WEBSITE_SORTS``, with a ``-`` in front for descending. The default is ``-score``,
+    the highest score first."""
+
+    column: str = "score"
+    descending: bool = True
+
+    @classmethod
+    def parse(cls, value: str | None) -> WebsiteSort:
+        """The order of a value of ``sort``; an unknown value gives the default."""
+        value = value or ""
+        column = value.removeprefix("-")
+        if column not in WEBSITE_SORTS:
+            return cls()
+        return cls(column, value.startswith("-"))
+
+    @property
+    def value(self) -> str:
+        """The value of ``sort`` for this order."""
+        return ("-" if self.descending else "") + self.column
+
+    def query(self) -> list[tuple[str, str]]:
+        """The query string of this order, as pairs of name and value; none for the
+        default."""
+        return [] if self == DEFAULT_SORT else [("sort", self.value)]
+
+    def order_by(self) -> str:
+        """The ORDER BY clause of this order, which ends with ``w.id`` so that two
+        pages never share a row."""
+        direction = "DESC" if self.descending else "ASC"
+        terms = (term.format(direction) for term in WEBSITE_SORTS[self.column])
+        return "ORDER BY " + ", ".join(terms) + ", w.id"
+
+    def headers(self, query: list[tuple[str, str]]) -> dict[str, SortHeader]:
+        """The header cells of the sortable columns of ``/websites`` by key of
+        ``WEBSITE_SORTS``: links that keep the parameters of *query*, such as the
+        filters; the link of the sorted column flips its direction."""
+
+        def header(column: str) -> SortHeader:
+            if column == self.column:
+                order = WebsiteSort(column, not self.descending)
+                direction: str | None = "descending" if self.descending else "ascending"
+            else:
+                order = WebsiteSort(column, column in SORT_DESCENDING_FIRST)
+                direction = None
+            pairs = query + order.query()
+            return SortHeader("/websites" + ("?" + urlencode(pairs) if pairs else ""), direction)
+
+        return {column: header(column) for column in WEBSITE_SORTS}
+
+
+#: The default order of a Websites table, the highest score first.
+DEFAULT_SORT = WebsiteSort()
+
+
 #: The options of the score filter of the Websites page: value and label.
 SCORE_OPTIONS = (
     ("high", "50 and above"),
@@ -643,12 +731,15 @@ async def _filter_counts(pool: asyncpg.Pool, filters: WebsiteFilters) -> dict[st
 
 
 def _filter_menus(
-    filters: WebsiteFilters, counts: dict[str, dict[str, int]], countries: Iterable[Any]
+    filters: WebsiteFilters,
+    counts: dict[str, dict[str, int]],
+    countries: Iterable[Any],
+    sort: WebsiteSort = DEFAULT_SORT,
 ) -> tuple[FilterMenu, ...]:
     """The menus of the filter bar of the Websites page, with the *counts* of
     ``_filter_counts`` and the *countries*, rows of ``iso`` and ``label`` in menu
     order. The Platform menu groups the platforms of ``PLATFORM_RULES`` by support,
-    by label, before the option of no platform."""
+    by label, before the option of no platform; its links keep the *sort*."""
 
     def option(
         name: str, value: str, label: str, checked: bool, short: str | None = None
@@ -675,7 +766,7 @@ def _filter_menus(
                 for rule in rules
             ),
             short,
-            "/websites?" + urlencode(chosen.query()),
+            "/websites?" + urlencode(chosen.query() + sort.query()),
         )
 
     return (
@@ -792,11 +883,15 @@ class WebsitesPage:
 
 
 async def _websites_page(
-    pool: asyncpg.Pool, websites: str, args: tuple[Any, ...], page: int
+    pool: asyncpg.Pool,
+    websites: str,
+    args: tuple[Any, ...],
+    page: int,
+    sort: WebsiteSort = DEFAULT_SORT,
 ) -> WebsitesPage:
-    """One page of the *websites*, a FROM clause on websites w and website_place wp
-    with the parameters *args*, highest score first. A page number out of range gives
-    the nearest valid page."""
+    """One page of the *websites*, a FROM clause on websites w and their display places
+    (_DISPLAY_PLACE) with the parameters *args*, in the order of *sort*, highest score
+    first by default. A page number out of range gives the nearest valid page."""
     limit = len(args) + 1
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         total: int = await conn.fetchval("SELECT count(*) " + websites, *args)
@@ -805,7 +900,8 @@ async def _websites_page(
         rows = await conn.fetch(
             _WEBSITE_ROW_COLUMNS
             + websites
-            + f"ORDER BY w.score DESC, label, w.id LIMIT ${limit} OFFSET ${limit + 1}",
+            + sort.order_by()
+            + f" LIMIT ${limit} OFFSET ${limit + 1}",
             *args,
             WEBSITES_PER_PAGE,
             (page - 1) * WEBSITES_PER_PAGE,
@@ -816,18 +912,19 @@ async def _websites_page(
 async def _country_websites(
     pool: asyncpg.Pool, iso: str, city_slug: str | None = None, page: int = 1
 ) -> WebsitesPage:
-    """One page of the websites discovered for a country, or for one of its cities,
-    highest score first. A page number out of range gives the nearest valid page."""
+    """One page of the websites discovered for a country, or for one of its cities, in
+    the default order of ``WebsiteSort``. A page number out of range gives the nearest
+    valid page."""
     return await _websites_page(pool, _WEBSITES_OF_PLACE, (iso.upper(), city_slug), page)
 
 
 async def _filtered_websites(
-    pool: asyncpg.Pool, filters: WebsiteFilters, page: int = 1
+    pool: asyncpg.Pool, filters: WebsiteFilters, page: int = 1, sort: WebsiteSort = DEFAULT_SORT
 ) -> WebsitesPage:
-    """One page of the websites of all countries that match *filters*, highest score
-    first. A page number out of range gives the nearest valid page."""
+    """One page of the websites of all countries that match *filters*, in the order of
+    *sort*. A page number out of range gives the nearest valid page."""
     where, args = filters.where()
-    return await _websites_page(pool, _ALL_WEBSITES + where, args, page)
+    return await _websites_page(pool, _ALL_WEBSITES + where, args, page, sort)
 
 
 async def _city(pool: asyncpg.Pool, country_slug: str, city_slug: str) -> dict[str, Any] | None:
@@ -1122,20 +1219,25 @@ async def city_detail(request: Request, country_slug: str, city_slug: str, page:
 @app.get("/websites", response_class=HTMLResponse)
 async def websites(request: Request, page: int = 1):
     """The websites of all countries, filtered by the ``WebsiteFilters`` of the query
-    string; an unknown filter value is dropped."""
+    string and sorted by its ``WebsiteSort``; an unknown filter value is dropped, an
+    unknown order gives the default."""
     pool = await get_pool()
     countries = await pool.fetch("SELECT iso, label FROM countries ORDER BY label")
     filters = WebsiteFilters.parse(request.query_params, (row["iso"] for row in countries))
+    sort = WebsiteSort.parse(request.query_params.get("sort"))
+    counts = await _filter_counts(pool, filters)
     return templates.TemplateResponse(
         request,
         "websites.html",
         {
             "page": "websites",
             "filters": filters,
-            "filter_menus": _filter_menus(filters, await _filter_counts(pool, filters), countries),
-            "websites_page": await _filtered_websites(pool, filters, page),
+            "sort": sort,
+            "filter_menus": _filter_menus(filters, counts, countries, sort),
+            "websites_page": await _filtered_websites(pool, filters, page, sort),
+            "sort_headers": sort.headers(filters.query()),
             "pager_url": "/websites",
-            "pager_query": filters.query(),
+            "pager_query": filters.query() + sort.query(),
             "empty_message": "No website matches these filters" if filters else None,
         },
     )

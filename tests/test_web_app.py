@@ -21,6 +21,7 @@ import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2299,6 +2300,215 @@ async def test_websites_page_pager_keeps_the_filters(
     assert _pager_links(first.text) == [f"{filtered}&amp;page=2", f"{filtered}&amp;page=2"]
     assert _agencies(second.text) == [f"Agency {n:03d}" for n in range(51, 61)]
     assert _pager_links(second.text) == [filtered, filtered]
+
+
+@pytest.fixture
+async def _sort_cases(pool_conn: asyncpg.Connection, sofia_city_id: int) -> dict[str, int]:
+    """Three websites, inserted in this order, that each order of the Websites table
+    sorts differently from their ids, by name:
+
+    - charlie: in Sofia (Bulgaria), on Zabun, audited two days ago with score 30, in
+      Radar with task T5007;
+    - alpha: in Belgium without a city, on Houzez, failed after an audit today with
+      score 80, not in Radar;
+    - bravo: no place, pending without an audit, in Radar with task T5005.
+    """
+    cases = {
+        "charlie": await _insert_filter_case(
+            pool_conn, "charlie", score=30, platform="zabun", radar=True
+        ),
+        "alpha": await _insert_filter_case(
+            pool_conn, "alpha", status="failed", score=80, platform="houzez", country="BE"
+        ),
+        "bravo": await _insert_filter_case(pool_conn, "bravo", status="pending", radar=True),
+    }
+    await link_city(pool_conn, cases["charlie"], sofia_city_id)
+    await pool_conn.execute(
+        "UPDATE websites SET last_audited_at = now() - interval '2 days' WHERE id = $1",
+        cases["charlie"],
+    )
+    return cases
+
+
+def _rows_in_order(html: str) -> list[int]:
+    """The ids of the websites of the rows of a Websites table, in their order."""
+    return [int(id) for id in re.findall(r'<a href="/website/(\d+)" class="stretched-link', html)]
+
+
+@pytest.mark.parametrize(
+    ("query", "order"),
+    [
+        # The default, and an unknown value: the highest score first, unaudited last.
+        ("", ["alpha", "charlie", "bravo"]),
+        ("sort=bogus", ["alpha", "charlie", "bravo"]),
+        ("sort=--score", ["alpha", "charlie", "bravo"]),
+        ("sort=-score", ["alpha", "charlie", "bravo"]),
+        ("sort=score", ["charlie", "alpha", "bravo"]),
+        # The name of the row.
+        ("sort=name", ["alpha", "bravo", "charlie"]),
+        ("sort=-name", ["charlie", "bravo", "alpha"]),
+        # The country, then the city; no location last.
+        ("sort=location", ["alpha", "charlie", "bravo"]),
+        ("sort=-location", ["charlie", "alpha", "bravo"]),
+        # The platform id; no platform last.
+        ("sort=platform", ["alpha", "charlie", "bravo"]),
+        ("sort=-platform", ["charlie", "alpha", "bravo"]),
+        # The audit status.
+        ("sort=status", ["charlie", "alpha", "bravo"]),
+        ("sort=-status", ["bravo", "alpha", "charlie"]),
+        # In Real Estate Radar first, by task; then the others.
+        ("sort=radar", ["bravo", "charlie", "alpha"]),
+        ("sort=-radar", ["alpha", "charlie", "bravo"]),
+        # The date of the audit; no audit last.
+        ("sort=audited", ["charlie", "alpha", "bravo"]),
+        ("sort=-audited", ["alpha", "charlie", "bravo"]),
+    ],
+)
+async def test_websites_page_sorts_by_a_column(
+    client: httpx.AsyncClient, _sort_cases: dict[str, int], query: str, order: list[str]
+) -> None:
+    """The query parameter sort orders the table by a column, descending with a "-" in
+    front; an unknown value gives the default, the highest score first."""
+    response = await client.get(f"/websites?{query}")
+
+    assert response.status_code == 200
+    assert _rows_in_order(response.text) == [_sort_cases[name] for name in order]
+
+
+@pytest.mark.parametrize("path", ["/websites", "/websites?sort=score", "/countries/bulgaria"])
+async def test_websites_list_equal_scores_by_name(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int, path: str
+) -> None:
+    """At equal score, the order by score lists the websites by name, in both directions
+    and on the country page, not by id."""
+    cases = {
+        name: await _insert_filter_case(pool_conn, name, score=50)
+        for name in ("charlie", "alpha", "bravo")
+    }
+    for website_id in cases.values():
+        await link_city(pool_conn, website_id, sofia_city_id)
+
+    html = (await client.get(path)).text
+
+    assert _rows_in_order(html) == [cases[name] for name in ("alpha", "bravo", "charlie")]
+
+
+def _sort_headers(html: str) -> dict[str, tuple[str, str | None]]:
+    """The link and the aria-sort of each sortable header of a Websites table, by title."""
+    return {
+        title: (unescape(href), (re.findall(r'aria-sort="(\w+)"', attrs) or [None])[0])
+        for attrs, href, title in re.findall(
+            r'<th([^>]*)><a class="sort-link[^"]*" href="([^"]*)">([^<]*)', html
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("query", "headers"),
+    [
+        (
+            "",
+            {
+                "Website": ("/websites?sort=name", None),
+                "Location": ("/websites?sort=location", None),
+                "Platform": ("/websites?sort=platform", None),
+                "Score": ("/websites?sort=score", "descending"),
+                "Status": ("/websites?sort=status", None),
+                "In Radar": ("/websites?sort=radar", None),
+                "Audited": ("/websites?sort=-audited", None),
+            },
+        ),
+        (
+            "sort=name&radar=out&q=agency",
+            {
+                "Website": ("/websites?q=agency&radar=out&sort=-name", "ascending"),
+                "Location": ("/websites?q=agency&radar=out&sort=location", None),
+                "Platform": ("/websites?q=agency&radar=out&sort=platform", None),
+                "Score": ("/websites?q=agency&radar=out", None),
+                "Status": ("/websites?q=agency&radar=out&sort=status", None),
+                "In Radar": ("/websites?q=agency&radar=out&sort=radar", None),
+                "Audited": ("/websites?q=agency&radar=out&sort=-audited", None),
+            },
+        ),
+        (
+            "sort=-audited&platform=none",
+            {
+                "Website": ("/websites?platform=none&sort=name", None),
+                "Location": ("/websites?platform=none&sort=location", None),
+                "Platform": ("/websites?platform=none&sort=platform", None),
+                "Score": ("/websites?platform=none", None),
+                "Status": ("/websites?platform=none&sort=status", None),
+                "In Radar": ("/websites?platform=none&sort=radar", None),
+                "Audited": ("/websites?platform=none&sort=audited", "descending"),
+            },
+        ),
+    ],
+)
+async def test_websites_headers_sort_by_their_column(
+    client: httpx.AsyncClient,
+    _sort_cases: dict[str, int],
+    query: str,
+    headers: dict[str, tuple[str, str | None]],
+) -> None:
+    """Each header links to the order by its column with the filters kept; the sorted
+    column has aria-sort and an arrow, and its link flips the direction. The score and
+    the audit date sort in descending order first, the other columns in ascending."""
+    html = (await client.get(f"/websites?{query}")).text
+
+    assert _sort_headers(html) == headers
+    assert html.count("aria-sort=") == 1
+    assert html.count('class="sort-arrow"') == 1
+
+
+async def test_websites_filters_keep_the_order(
+    client: httpx.AsyncClient, _sort_cases: dict[str, int]
+) -> None:
+    """The filter bar keeps the order of the table: the form sends it, and "Clear
+    filters" and "Select all" link to it; the default order stays out of the URL."""
+    html = (await client.get("/websites?sort=-name&radar=in")).text
+    bar = _filter_bar(html)
+
+    assert '<input type="hidden" name="sort" value="-name">' in html
+    assert bar.clear == "/websites?sort=-name"
+    assert bar.select_all["platform"]["Detected, not supported"] == (
+        "/websites?platform=whise&platform=houzez&radar=in&sort=-name"
+    )
+
+    default = (await client.get("/websites?radar=in&sort=-score")).text
+
+    assert 'name="sort"' not in default
+    assert _filter_bar(default).clear == "/websites"
+
+
+async def test_websites_pager_keeps_the_order(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None
+) -> None:
+    """The pager of a sorted page links to the pages of the same order."""
+    first = await client.get("/websites?sort=-name")
+    second = await client.get("/websites?sort=-name&page=2")
+
+    assert _agencies(first.text) == [f"Agency {n:03d}" for n in range(120, 70, -1)]
+    assert _pager_links(first.text)[0] == "/websites?sort=-name&amp;page=2"
+    assert _agencies(second.text) == [f"Agency {n:03d}" for n in range(70, 20, -1)]
+    assert _pager_links(second.text)[0] == "/websites?sort=-name"
+
+
+@pytest.mark.parametrize(
+    "path", ["/countries/bulgaria?sort=-name", "/countries/bulgaria/sofia?sort=-name"]
+)
+async def test_country_and_city_websites_keep_the_default_order_and_plain_headers(
+    client: httpx.AsyncClient, _seed_120_sofia_websites: None, path: str
+) -> None:
+    """The Websites tables of a country and of a city ignore sort: the highest score
+    first, by name at equal score, with headers that are no links."""
+    html = (await client.get(path)).text
+
+    assert _agencies(html) == [f"Agency {n:03d}" for n in range(1, 51)]
+    assert "sort-link" not in html
+    assert "aria-sort" not in html
+    assert "<th>Website</th>" in html
+    assert '<th class="text-end">Score</th>' in html
+    assert "sort=" not in "".join(_pager_links(html))
 
 
 @pytest.mark.parametrize(
