@@ -275,6 +275,26 @@ async def test_find_tasks_keeps_hits_mentioning_host() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("repository", "is_match"),
+    [
+        (settings.phorge_repository, True),
+        (None, True),
+        ("", True),
+        ("code-lab-eu/agency-audit", False),
+    ],
+)
+async def test_find_tasks_leaves_out_tasks_of_another_repository(
+    repository: str | None, is_match: bool
+) -> None:
+    hit = _search_hit(1, "Scrape agency.bg")
+    hit["fields"]["custom.repository"] = repository
+    client = MagicMock()
+    client.maniphest_search = AsyncMock(return_value=[hit])
+    found = await phorge.find_tasks(client, "agency.bg")
+    assert found == ([PhorgeTask(1, "PHID-TASK-1")] if is_match else [])
+
+
 async def test_create_task_sends_four_transactions() -> None:
     client = MagicMock()
     client.maniphest_edit = AsyncMock(return_value=PhorgeTask(9, "PHID-TASK-9"))

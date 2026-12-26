@@ -3351,6 +3351,27 @@ async def test_phorge_task_no_match_creates_task(
     assert await _phorge_task(pool_conn, _seed_bg_website) == (1500, "PHID-TASK-new")
 
 
+async def test_phorge_task_of_another_repository_is_not_linked(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """A task of agency-audit that names the website as an example, such as T1443,
+    is no scraping task: Include creates one."""
+    hit = _hit(1443, "Detect the property count from sale and rent pages")
+    hit["fields"]["description"] = {"raw": "Example: https://test-bg.example.com/: detected 1."}
+    hit["fields"]["custom.repository"] = "code-lab-eu/agency-audit"
+    conduit.maniphest_search.return_value = [hit]
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert f'href="{settings.phorge_url}/T1500"' in response.text
+    conduit.maniphest_edit.assert_awaited_once()
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (1500, "PHID-TASK-new")
+
+
 async def test_phorge_task_already_linked_makes_no_conduit_call(
     client: httpx.AsyncClient,
     pool_conn: asyncpg.Connection,

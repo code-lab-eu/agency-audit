@@ -102,10 +102,13 @@ def website_name(website: Mapping[str, Any]) -> str:
 
 
 async def find_tasks(client: ConduitClient, host: str) -> list[PhorgeTask]:
-    """Tasks of the scraper project whose title or description contains *host*.
+    """Tasks of the scraper whose title or description contains *host*.
 
     *host* is a website name (:func:`website_name`); a task whose URL is on a
-    subdomain of it contains it too.
+    subdomain of it contains it too.  The Phorge project also holds the tasks of
+    other repositories, which can name a website as an example: a task whose
+    repository field names another repository is left out.  Older scraping tasks
+    have an empty repository field, so a task without a repository is kept.
     """
     found = await client.maniphest_search(
         {"projects": [settings.phorge_project_phid], "query": host}
@@ -113,6 +116,9 @@ async def find_tasks(client: ConduitClient, host: str) -> list[PhorgeTask]:
     matches = []
     for task in found:
         fields = task.get("fields", {})
+        repository = fields.get("custom.repository")
+        if repository and repository != settings.phorge_repository:
+            continue
         title = fields.get("name") or ""
         description = (fields.get("description") or {}).get("raw") or ""
         if host in title.lower() or host in description.lower():
