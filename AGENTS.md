@@ -61,6 +61,8 @@ syntax errors on PEP 695 generics.
 
 ## Branches, commits and pull requests
 
+- `master` is always ready for production: merge a change only when production
+  can run it.
 - Several agents work in parallel: start every branch from the latest remote
   `master`, before you change any code. Stale branches cause merge conflicts.
 - Title a commit with its task number and a capitalised sentence in the
