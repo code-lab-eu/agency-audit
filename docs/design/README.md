@@ -9,7 +9,12 @@ changed frames again.
 | File | Shows |
 |---|---|
 | `foundations.png` | Text styles |
-| `components.png` | Components: score badge, status, platform tag, In Real Estate Radar tag, button, filter trigger, search field, navigation tab, dropdown option, website table header and row, stat card |
+| `components.png` | Components: score badge, status, platform tag, In Real Estate Radar tag, button, filter trigger, search field, navigation tab, dropdown option, website table header and row, stat card, user, user menu, alert, sign-in card, detail row, Real Estate Radar card |
+| `sign-in.png` | The sign-in page |
+| `sign-in-messages.png` | The sign-in card after a sign-out, at the end of a session, after a cancelled and after a failed sign-in |
+| `user-menu.png` | The top bar with the user menu open |
+| `website.png` | `/website/{id}` of a website in Real Estate Radar, down to its cities |
+| `website-radar-states.png` | The Real Estate Radar card: to include, included, included before reviews were recorded, not audited |
 | `websites.png` | `/websites` with a filter set |
 | `websites-platform-filter.png` | `/websites` with the Platform filter open |
 | `websites-in-radar-filter.png` | The In Real Estate Radar filter, open |
@@ -66,7 +71,10 @@ Spacing is a multiple of 2 px; corner radii are 4, 6, 8 or fully round.
 ## Rules
 
 - Navigation is a top bar with tabs: Overview, Countries, Websites, Website
-  identity; API docs on the right.
+  identity; API docs and the name of the signed-in user on the right. The name
+  opens the user menu, with "Sign out".
+- The sign-in page has no top bar. Its text names no feature of the dashboard,
+  so that a new feature does not change it.
 - A page is a title, a one-line subtitle, then cards on the canvas colour.
 - The dashboard speaks of websites in Real Estate Radar (a website with a Phorge
   task), never of scraping.
