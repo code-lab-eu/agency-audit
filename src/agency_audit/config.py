@@ -116,6 +116,15 @@ class Settings(BaseSettings):
     phorge_project_phid: str = "PHID-PROJ-xytrk33ubviwsqywwdrt"
     phorge_repository: str = "code-lab-eu/real_estate_scraper"
 
+    # -- Sign-in with Phorge (agency_audit.web.auth) ---------------------------
+    # The OAuth application "Agency Audit" in Phorge; its redirect URI is
+    # base_url + "/auth/callback". Empty: nobody can sign in.
+    phorge_oauth_client_id: str = ""
+    phorge_oauth_client_secret: str = ""
+    # The key that signs the session cookies of the dashboard. Empty: a random key
+    # made at the start of the app, so that every session ends at a restart.
+    session_secret: str = ""
+
     # -- Scoring config -------------------------------------------------------
     scoring_config_path: str = ""
 

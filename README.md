@@ -53,7 +53,8 @@ agency-audit application serving the dashboard.
    ```
 
    The dashboard is available at <http://localhost:8000>. It applies the
-   database migrations when it starts.
+   database migrations when it starts. To sign in to it, follow
+   [Web dashboard](#web-dashboard).
 
 3. Load the reference data:
 
@@ -83,12 +84,26 @@ tick is in `systemd/`, because Quadlet does not generate timers. Only the
 dashboard is published, on `127.0.0.1:8000`; the database is not reachable from
 the host.
 
-1. Create the database password and the Conduit API token of the Phorge bot
-   account as podman secrets:
+1. Create the database password, the Conduit API token of the Phorge bot
+   account, the secret of the OAuth application "Agency Audit" in Phorge and the
+   key that signs the session cookies as podman secrets. The application
+   container does not start without them:
 
    ```bash
    openssl rand -hex 32 | podman secret create agency-audit-db-password -
    read -rs KEY && printf %s "$KEY" | podman secret create agency-audit-phorge-api-token -
+   read -rs KEY && printf %s "$KEY" | podman secret create agency-audit-phorge-oauth-client-secret -
+   openssl rand -hex 32 | podman secret create agency-audit-session-secret -
+   ```
+
+   The client id of the OAuth application is not secret: set it, and the base
+   URL whose `/auth/callback` is the redirect URI of the application, in
+   `~/.config/containers/systemd/agency-audit.container.d/sign-in.conf`:
+
+   ```ini
+   [Container]
+   Environment=AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_ID=PHID-OASC-...
+   Environment=AGENCY_AUDIT_BASE_URL=http://agencyaudit.lan
    ```
 
 2. Link the unit directory into the Podman configuration of your user, load the
@@ -174,8 +189,14 @@ All configuration is read from environment variables prefixed with
 | `AGENCY_AUDIT_DUCKDB_MEMORY_LIMIT` | `4GB` | Memory limit of DuckDB, which reads Overture and gives the places their city; raise it when the refresh of a large country fails with an out-of-memory error |
 | `AGENCY_AUDIT_DUCKDB_THREADS` | `4` | Threads of DuckDB; more threads need more memory |
 | `AGENCY_AUDIT_REAUDIT_DAYS` | `180` | Age in days of the last audit of a website after which `tick`, `run`, `run-all` and `reaudit` audit it again |
+| `AGENCY_AUDIT_BASE_URL` | `http://agencyaudit.lan` | Address of the dashboard, for the links to it in Phorge tasks; with `/auth/callback`, the redirect URI of the sign-in with Phorge |
+| `AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_ID` | *(empty)* | Client id of the OAuth application in Phorge for the sign-in; empty: nobody can sign in |
+| `AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_SECRET` | *(empty)* | Secret of that OAuth application |
+| `AGENCY_AUDIT_SESSION_SECRET` | *(empty)* | Key that signs the session cookies; empty: a random key made at the start, so that every session ends at a restart |
 
-The Docker Compose stack sets the database variables automatically.
+The Docker Compose stack sets the database variables automatically, and passes
+the sign-in variables of `.env` to the dashboard, with `AGENCY_AUDIT_BASE_URL`
+`http://localhost:8000` by default.
 
 ## Usage
 
@@ -365,6 +386,34 @@ agency-audit serve
 # Custom host, port, and auto-reload
 agency-audit serve --host 127.0.0.1 --port 8080 --reload
 ```
+
+A person signs in with their Phorge account: "Sign in with Phorge" on `/sign-in`
+leads to Phorge, and back to the page asked for. The top bar shows the name of
+the signed-in person, which opens a menu with "Sign out". A session ends with
+"Sign out" or 14 days after the sign-in; "Sign out" does not sign out of Phorge.
+Every page stays readable without a session for now.
+
+To sign in on a development machine:
+
+1. In the OAuth Server of Phorge (<https://phorge.code-lab.eu/oauthserver/>),
+   create an application of your own with the redirect URI
+   `http://localhost:8000/auth/callback`. The application "Agency Audit" accepts
+   only the address of production.
+
+2. Set its client id and secret, and the address of your dashboard, in `.env`:
+
+   ```bash
+   AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_ID=PHID-OASC-...
+   AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_SECRET=...
+   AGENCY_AUDIT_BASE_URL=http://localhost:8000
+   ```
+
+3. Start the dashboard, and open it at <http://localhost:8000>, not at
+   `127.0.0.1`: the session cookie belongs to the address that Phorge returns
+   to.
+
+Without `AGENCY_AUDIT_SESSION_SECRET` every restart of the dashboard ends the
+sessions, such as each reload of `--reload`.
 
 The Overview (`/`) shows the alert of each failed places refresh of an active
 country, the websites discovered, audited and in Real Estate Radar, the cities

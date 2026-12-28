@@ -25,7 +25,9 @@ attrs==26.1.0
     #   jsonschema-path
     #   referencing
 authlib==1.7.2
-    # via fastmcp-slim
+    # via
+    #   agency-audit (pyproject.toml)
+    #   fastmcp-slim
 beartype==0.22.9
     # via py-key-value-aio
 cachetools==7.1.4
@@ -93,6 +95,8 @@ idna==3.18
     #   httpx
     #   requests
     #   tldextract
+itsdangerous==2.2.0
+    # via agency-audit (pyproject.toml)
 jaraco-classes==3.4.0
     # via keyring
 jaraco-context==6.1.2

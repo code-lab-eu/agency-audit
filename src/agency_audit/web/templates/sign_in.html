@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Sign in — Agency Audit{% endblock %}
+{# Without the top bar; the text names no feature of the dashboard (docs/design/README.md). #}
+{% block body %}
+<main class="sign-in">
+    <div class="sign-in-card">
+        <div class="sign-in-brand">
+            <svg width="20" height="20" viewBox="0 0 20 20" overflow="visible" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="10" cy="10" r="10"/><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2"/><path d="M10 10 17 3"/></g></svg>
+            Agency Audit
+        </div>
+        <div>
+            <h1 class="page-title">Sign in</h1>
+            <p class="page-subtitle">Use your Phorge account to continue.</p>
+        </div>
+        {% if message %}
+        {% set kind, text = message %}
+        {% if kind == "error" %}
+        <div class="alert alert-danger sign-in-alert" role="alert">{{ text }}</div>
+        {% else %}
+        <div class="alert alert-info sign-in-alert" role="status">{{ text }}</div>
+        {% endif %}
+        {% endif %}
+        <a class="btn btn-primary sign-in-button" href="{{ phorge_url }}">Sign in with Phorge</a>
+    </div>
+</main>
+{% endblock %}

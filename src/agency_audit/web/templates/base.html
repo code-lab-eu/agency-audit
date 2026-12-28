@@ -10,6 +10,7 @@
     <script src="https://unpkg.com/htmx.org@2.0.4"></script>
 </head>
 <body>
+    {% block body %}
     <header class="topbar">
         <nav class="topbar-inner" aria-label="Main">
             <a class="topbar-mark" href="/">Agency Audit</a>
@@ -24,11 +25,28 @@
                 {% endfor %}
             </ul>
             <a class="topbar-tab topbar-api" href="/api/docs">API docs</a>
+            {% set user = signed_in_user(request) %}
+            {% if user %}
+            <div class="dropdown topbar-user">
+                {# The menu hangs 4 px below the top bar: 12 px under the 32 px toggle. #}
+                <button class="topbar-user-toggle" type="button" data-bs-toggle="dropdown"
+                        data-bs-offset="0,16" aria-expanded="false">
+                    <span class="topbar-user-name">{{ user.name }}</span>
+                    <svg width="8" height="4" viewBox="0 0 8 4" aria-hidden="true"><path d="M0 0 4 4 8 0" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                </button>
+                <div class="dropdown-menu dropdown-menu-end user-menu">
+                    <form method="post" action="/sign-out">
+                        <button class="dropdown-item user-menu-item" type="submit">Sign out</button>
+                    </form>
+                </div>
+            </div>
+            {% endif %}
         </nav>
     </header>
     <main class="page">
         {% block content %}{% endblock %}
     </main>
+    {% endblock %}
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     {% block scripts %}{% endblock %}
 </body>

@@ -34,6 +34,13 @@ services:
       AGENCY_AUDIT_PG_USER: ${AGENCY_AUDIT_PG_USER:-agency_audit}
       AGENCY_AUDIT_PG_PASSWORD: ${AGENCY_AUDIT_PG_PASSWORD:-agency_audit}
       AGENCY_AUDIT_PG_DATABASE: ${AGENCY_AUDIT_PG_DATABASE:-agency_audit}
+      # The sign-in with Phorge: Phorge returns the browser to
+      # AGENCY_AUDIT_BASE_URL/auth/callback, the redirect URI of the OAuth
+      # application (README.md, "Web dashboard").
+      AGENCY_AUDIT_BASE_URL: ${AGENCY_AUDIT_BASE_URL:-http://localhost:8000}
+      AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_ID: ${AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_ID:-}
+      AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_SECRET: ${AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_SECRET:-}
+      AGENCY_AUDIT_SESSION_SECRET: ${AGENCY_AUDIT_SESSION_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy

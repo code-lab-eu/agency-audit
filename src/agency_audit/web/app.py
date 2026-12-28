@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -17,9 +18,9 @@ import httpx
 from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.datastructures import QueryParams
+from starlette.middleware.sessions import SessionMiddleware
 
 from agency_audit import phorge
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
@@ -36,12 +37,12 @@ from agency_audit.places import (
     remove_identity_override,
 )
 from agency_audit.urls import OVERRIDE_RULES
+from agency_audit.web import auth
+from agency_audit.web.templating import templates
 
 logger = logging.getLogger(__name__)
 
 # --- App setup -----------------------------------------------------------------
-
-templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 # The MCP server, stateless with JSON responses: no session state and no
 # server-sent events through the reverse proxy. Its lifespan runs the session
@@ -56,6 +57,15 @@ app = FastAPI(
     lifespan=mcp_app.lifespan,
 )
 app.add_route("/mcp", mcp_app, include_in_schema=False)
+# The sign-in with Phorge and the sign-out (web/auth.py), and their session cookie:
+# signed, HttpOnly, SameSite=Lax, for 14 days. Without a session_secret a random key
+# signs it, so that the sessions end at a restart instead of being signed with "".
+app.include_router(auth.router)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.session_secret or secrets.token_urlsafe(32),
+    https_only=settings.base_url.startswith("https://"),
+)
 # The stylesheet of the dashboard; the libraries and the font come from CDNs.
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
@@ -1390,9 +1400,10 @@ async def htmx_phorge_task(request: Request, website_id: int):
     website = data["website"]
 
     def render(**context: Any) -> HTMLResponse:
-        return templates.TemplateResponse(
+        response: HTMLResponse = templates.TemplateResponse(
             request, "_phorge_task.html", {"website_id": website_id, **context}
         )
+        return response
 
     if website["phorge_task_id"] is not None:
         return render(task_id=website["phorge_task_id"])
@@ -1443,7 +1454,7 @@ async def _render_identity_overrides(
     """Re-render the overrides with a *message* of success, an *error*, a
     *notice* that nothing changed, or the website that *blocked* an exclusion."""
     pool = await get_pool()
-    return templates.TemplateResponse(
+    response: HTMLResponse = templates.TemplateResponse(
         request,
         "_identity_overrides.html",
         {
@@ -1455,6 +1466,7 @@ async def _render_identity_overrides(
             "blocked": blocked,
         },
     )
+    return response
 
 
 @app.post("/htmx/identity/add", response_class=HTMLResponse)
