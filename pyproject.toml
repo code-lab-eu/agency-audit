@@ -27,6 +27,8 @@ dependencies = [
     "tldextract>=5.3",
     "duckdb>=1.4",
     "osmium>=4.0",
+    "authlib>=1.7",
+    "itsdangerous>=2.2",
 ]
 
 [project.optional-dependencies]
