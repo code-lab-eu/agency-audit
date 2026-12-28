@@ -1,13 +1,14 @@
-<span id="phorge-task">
+<div id="phorge-task" class="d-flex flex-column align-items-start gap-2">
 {% if task_id %}
 {{ radar_tag(task_id) }}
+<p class="mb-0 text-secondary">Included before reviews were recorded.</p>
 {% elif matches %}
-<span class="text-warning">Several tasks match:</span>
-{% for m in matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}
+<p class="mb-0"><span class="text-warning">Several tasks match:</span>
+{% for m in matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
 {% elif error %}
-<span class="text-danger">{{ error }}</span>
-{% else %}
-<button class="btn btn-outline-primary btn-sm"
+<p class="mb-0 text-danger">{{ error }}</p>
+{% elif audited %}
+<button class="btn btn-primary btn-sm"
         hx-post="/htmx/website/{{ website_id }}/phorge-task"
         hx-target="#phorge-task"
         hx-swap="outerHTML"
@@ -15,5 +16,7 @@
     Include in Real Estate Radar
     <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
 </button>
+{% else %}
+<p class="mb-0 text-secondary">This website can be included once it is audited.</p>
 {% endif %}
-</span>
+</div>

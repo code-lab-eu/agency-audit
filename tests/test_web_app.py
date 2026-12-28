@@ -3214,12 +3214,43 @@ def _hit(task_id: int, name: str) -> dict[str, Any]:
     return {"id": task_id, "phid": f"PHID-TASK-{task_id}", "fields": {"name": name}}
 
 
+#: The header of the card "Real Estate Radar" on the website page.
+RADAR_CARD = '<div class="card-header">Real Estate Radar</div>'
+
+#: The text of a linked website that has no review: every link so far.
+INCLUDED_BEFORE_REVIEWS = "Included before reviews were recorded."
+
+#: The text of a website that is not linked and not audited.
+INCLUDED_ONCE_AUDITED = "This website can be included once it is audited."
+
+
+async def _link(pool_conn: asyncpg.Connection, website_id: int) -> None:
+    await pool_conn.execute(
+        "UPDATE websites SET phorge_task_id = 1426, phorge_task_phid = 'PHID-TASK-x' WHERE id = $1",
+        website_id,
+    )
+
+
 async def test_website_page_shows_phorge_button(
     client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
 ) -> None:
     html = (await client.get(f"/website/{_seed_bg_website}")).text
+    assert RADAR_CARD in html
     assert f'hx-post="/htmx/website/{_seed_bg_website}/phorge-task"' in html
+    assert '<button class="btn btn-primary btn-sm"' in html
     assert "Include in Real Estate Radar" in html
+    assert INCLUDED_ONCE_AUDITED not in html
+
+
+async def test_website_page_shows_the_radar_card_first_in_the_right_column(
+    client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
+) -> None:
+    """The card follows the card "Website info", outside its table, and precedes "Cities"."""
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+    right_column = html.index('<div class="col-md-4">')
+    assert html.index("</table>") < right_column < html.index(RADAR_CARD)
+    assert html.index(RADAR_CARD) < html.index('<div class="card-header">Cities</div>')
+    assert '<td class="text-muted">Real Estate Radar</td>' not in html
 
 
 async def test_website_page_shows_phorge_link(
@@ -3228,16 +3259,38 @@ async def test_website_page_shows_phorge_link(
     _seed_bg_website: int,
     phorge_token: None,
 ) -> None:
-    await pool_conn.execute(
-        "UPDATE websites SET phorge_task_id = 1426, phorge_task_phid = 'PHID-TASK-x' WHERE id = $1",
-        _seed_bg_website,
-    )
+    await _link(pool_conn, _seed_bg_website)
     html = (await client.get(f"/website/{_seed_bg_website}")).text
+    assert RADAR_CARD in html
     assert f'href="{settings.phorge_url}/T1426"' in html
+    assert INCLUDED_BEFORE_REVIEWS in html
     assert "Include in Real Estate Radar" not in html
 
 
-async def test_website_page_hides_phorge_when_not_audited(
+@pytest.mark.parametrize("audit_status", ["pending", "auditing", "failed"])
+async def test_website_page_shows_the_link_of_a_website_that_is_not_audited(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    audit_status: str,
+) -> None:
+    """A linked website that a rebuild made pending, or that failed its audits,
+    still shows its inclusion."""
+    await _link(pool_conn, _seed_bg_website)
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = $2, last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
+        audit_status,
+    )
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+    assert RADAR_CARD in html
+    assert f'href="{settings.phorge_url}/T1426"' in html
+    assert INCLUDED_BEFORE_REVIEWS in html
+    assert INCLUDED_ONCE_AUDITED not in html
+
+
+async def test_website_page_says_a_website_not_audited_can_be_included_once_audited(
     client: httpx.AsyncClient,
     pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
@@ -3248,8 +3301,10 @@ async def test_website_page_hides_phorge_when_not_audited(
         _seed_bg_website,
     )
     html = (await client.get(f"/website/{_seed_bg_website}")).text
-    assert "phorge-task" not in html
-    assert '<td class="text-muted">Real Estate Radar</td>' not in html
+    assert RADAR_CARD in html
+    assert INCLUDED_ONCE_AUDITED in html
+    assert "hx-post=" not in html
+    assert "Include in Real Estate Radar" not in html
 
 
 async def test_website_page_hides_phorge_without_token(
@@ -3258,7 +3313,23 @@ async def test_website_page_hides_phorge_without_token(
     monkeypatch.setattr(settings, "phorge_api_token", "")
     html = (await client.get(f"/website/{_seed_bg_website}")).text
     assert "phorge-task" not in html
+    assert RADAR_CARD not in html
     assert '<td class="text-muted">Real Estate Radar</td>' not in html
+
+
+async def test_website_page_shows_the_link_without_token(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "phorge_api_token", "")
+    await _link(pool_conn, _seed_bg_website)
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+    assert RADAR_CARD in html
+    assert f'href="{settings.phorge_url}/T1426"' in html
+    assert INCLUDED_BEFORE_REVIEWS in html
+    assert "Include in Real Estate Radar" not in html
 
 
 async def test_phorge_task_one_match_is_stored(
@@ -3273,6 +3344,7 @@ async def test_phorge_task_one_match_is_stored(
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1426"' in response.text
+    assert INCLUDED_BEFORE_REVIEWS in response.text
     conduit.maniphest_search.assert_awaited_once_with(
         {"projects": [settings.phorge_project_phid], "query": "test-bg.example.com"}
     )
@@ -3318,8 +3390,10 @@ async def test_phorge_task_several_matches_store_and_create_nothing(
 
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
+    assert "Several tasks match:" in response.text
     assert f'href="{settings.phorge_url}/T1426"' in response.text
     assert f'href="{settings.phorge_url}/T1427"' in response.text
+    assert INCLUDED_BEFORE_REVIEWS not in response.text
     conduit.maniphest_edit.assert_not_awaited()
     assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
 
