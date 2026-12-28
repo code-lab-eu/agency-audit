@@ -60,7 +60,10 @@ app.add_route("/mcp", mcp_app, include_in_schema=False)
 # The sign-in with Phorge and the sign-out (web/auth.py), and their session cookie:
 # signed, HttpOnly, SameSite=Lax, for 14 days. Without a session_secret a random key
 # signs it, so that the sessions end at a restart instead of being signed with "".
+# Every page but the public ones needs a session (auth.RequireSignIn); it is added
+# first, so that it runs inside SessionMiddleware, which puts the session in the scope.
 app.include_router(auth.router)
+app.add_middleware(auth.RequireSignIn)
 app.add_middleware(
     SessionMiddleware,
     secret_key=settings.session_secret or secrets.token_urlsafe(32),
@@ -1543,8 +1546,8 @@ async def health():
     database cannot be reached, so orchestrators (Docker, K8s, load-balancers)
     can take the instance out of rotation.
 
-    The 503 response leaves out the database error: the reverse proxy exempts
-    ``/health`` from basic auth, so the error would show host names, ports and
+    The 503 response leaves out the database error: ``/health`` answers without a
+    sign-in (``auth.PUBLIC_PATHS``), so the error would show host names, ports and
     user names to anyone on the network. The error goes to the log instead.
     """
     try:

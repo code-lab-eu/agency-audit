@@ -146,10 +146,11 @@ async def test_sign_in_returns_to_next_and_sign_out_ends_the_session(
     assert signed_out.status_code == 303
     assert signed_out.headers["location"] == "/sign-in?message=signed-out"
     page = await client.get("/countries")
-    assert REAL_NAME not in page.text
-    assert "Sign out" not in page.text
+    assert page.status_code == 303
+    assert page.headers["location"] == "/sign-in?next=%2Fcountries"
     message = await client.get(signed_out.headers["location"])
     assert "You are signed out." in message.text
+    assert REAL_NAME not in message.text
 
 
 async def test_session_cookie_is_http_only_and_same_site_lax(
@@ -205,13 +206,34 @@ async def test_signed_in_user_goes_to_next(
     assert len(phorge.requests) == requests_before
 
 
-async def test_top_bar_without_session_has_no_user_menu(client: httpx.AsyncClient) -> None:
-    page = await client.get("/countries")
+async def test_page_without_session_returns_to_it_after_the_sign_in(
+    client: httpx.AsyncClient, phorge: FakePhorge
+) -> None:
+    response = await client.get("/website/5?x=1")
 
-    assert page.status_code == 200
-    assert "topbar-user" not in page.text
-    assert "Sign out" not in page.text
-    assert "set-cookie" not in page.headers
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert location == "/sign-in?next=%2Fwebsite%2F5%3Fx%3D1"
+    assert "set-cookie" not in response.headers
+    page = await client.get(location)
+    assert 'href="/auth/phorge?next=%2Fwebsite%2F5%3Fx%3D1"' in page.text
+
+    signed_in = await _sign_in(client, parse_qs(urlsplit(location).query)["next"][0])
+
+    assert signed_in.status_code == 303
+    assert signed_in.headers["location"] == "/website/5?x=1"
+
+
+async def test_sign_out_without_session_says_the_session_ended(
+    client: httpx.AsyncClient,
+) -> None:
+    """The "Sign out" of a page left open until its session ended."""
+    response = await client.post("/sign-out")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sign-in?message=ended"
+    page = await client.get(response.headers["location"])
+    assert "Your session has ended." in page.text
 
 
 # --- The sign-in page --------------------------------------------------------------
@@ -363,7 +385,7 @@ async def test_sign_in_that_does_not_complete(
     assert response.headers["location"] == f"/sign-in?message={message}&next=%2Fcountries"
     assert not await _is_signed_in(client)
     page = await client.get("/countries")
-    assert REAL_NAME not in page.text
+    assert page.headers["location"] == "/sign-in?next=%2Fcountries"
     # The log of the app; the test's own httpx client logs the callback URL.
     logged = [r.getMessage() for r in caplog.records if r.name.startswith("agency_audit")]
     assert logged
