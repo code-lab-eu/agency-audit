@@ -20,6 +20,7 @@ import httpx
 import pytest
 
 from agency_audit.config import settings
+from agency_audit.web import app as web_app
 from agency_audit.web import auth
 from agency_audit.web.app import app
 from agency_audit.web.auth import safe_next
@@ -252,6 +253,14 @@ async def test_sign_in_page_has_no_top_bar_and_carries_next(client: httpx.AsyncC
     assert "topbar" not in page.text
     assert '<h1 class="page-title">Sign in</h1>' in page.text
     assert 'href="/auth/phorge?next=%2Fwebsite%2F5%3Fx%3D1"' in page.text
+
+
+def test_sign_in_page_shares_the_environment_of_the_dashboard() -> None:
+    """``sign_in.html`` extends ``base.html``, so it renders with the environment that
+    holds the globals of ``base.html``, those of ``app.py`` and ``auth.py`` alike."""
+    assert auth.templates is web_app.templates
+    for name in ("signed_in_user", "platform_tag", "radar_tag"):
+        assert name in auth.templates.env.globals
 
 
 # --- next --------------------------------------------------------------------------

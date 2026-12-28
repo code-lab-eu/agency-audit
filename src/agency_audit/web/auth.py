@@ -31,7 +31,6 @@ import json
 import logging
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -40,16 +39,14 @@ from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from fastapi.templating import Jinja2Templates
 
 from agency_audit.config import settings
 from agency_audit.phorge import CONDUIT_TIMEOUT, ConduitClient, ConduitError
+from agency_audit.web.templating import templates
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 #: The transport of the requests to Phorge, ``None`` for the network; a test sets an
 #: ``httpx.MockTransport``.
@@ -108,6 +105,10 @@ def signed_in_user(request: Request) -> User | None:
     ):
         return User(phid=data["phid"], name=data["name"])
     return None
+
+
+# The user of the session, whose name the top bar shows (base.html).
+templates.env.globals["signed_in_user"] = signed_in_user
 
 
 def sign_in_url(message: str, next_path: str | None = None) -> str:

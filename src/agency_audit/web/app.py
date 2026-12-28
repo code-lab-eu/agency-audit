@@ -18,7 +18,6 @@ import httpx
 from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.datastructures import QueryParams
 from starlette.middleware.sessions import SessionMiddleware
@@ -39,12 +38,11 @@ from agency_audit.places import (
 )
 from agency_audit.urls import OVERRIDE_RULES
 from agency_audit.web import auth
+from agency_audit.web.templating import templates
 
 logger = logging.getLogger(__name__)
 
 # --- App setup -----------------------------------------------------------------
-
-templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 # The MCP server, stateless with JSON responses: no session state and no
 # server-sent events through the reverse proxy. Its lifespan runs the session
@@ -154,8 +152,6 @@ def _radar_tag(task_id: int) -> Markup:
 
 
 templates.env.globals["platform_tag"] = _platform_tag
-# The user of the session, whose name the top bar shows (base.html).
-templates.env.globals["signed_in_user"] = auth.signed_in_user
 templates.env.globals["radar_tag"] = _radar_tag
 
 
