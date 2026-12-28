@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.datastructures import QueryParams
+from starlette.middleware.sessions import SessionMiddleware
 
 from agency_audit import phorge
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
@@ -36,6 +38,7 @@ from agency_audit.places import (
     remove_identity_override,
 )
 from agency_audit.urls import OVERRIDE_RULES
+from agency_audit.web import auth
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,15 @@ app = FastAPI(
     lifespan=mcp_app.lifespan,
 )
 app.add_route("/mcp", mcp_app, include_in_schema=False)
+# The sign-in with Phorge and the sign-out (web/auth.py), and their session cookie:
+# signed, HttpOnly, SameSite=Lax, for 14 days. Without a session_secret a random key
+# signs it, so that the sessions end at a restart instead of being signed with "".
+app.include_router(auth.router)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.session_secret or secrets.token_urlsafe(32),
+    https_only=settings.base_url.startswith("https://"),
+)
 # The stylesheet of the dashboard; the libraries and the font come from CDNs.
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
@@ -142,6 +154,8 @@ def _radar_tag(task_id: int) -> Markup:
 
 
 templates.env.globals["platform_tag"] = _platform_tag
+# The user of the session, whose name the top bar shows (base.html).
+templates.env.globals["signed_in_user"] = auth.signed_in_user
 templates.env.globals["radar_tag"] = _radar_tag
 
 
