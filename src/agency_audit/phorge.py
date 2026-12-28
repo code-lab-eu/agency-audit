@@ -41,23 +41,30 @@ def _flatten(prefix: str, value: Any) -> list[tuple[str, str]]:
 
 
 class ConduitClient:
-    """Calls the Conduit API of a Phorge instance."""
+    """Calls the Conduit API of a Phorge instance.
+
+    It authenticates with the Conduit API *token* of an account, sent as
+    ``api.token``, or with the OAuth *access_token* of a user who signed in to
+    the dashboard, sent as ``access_token`` instead.
+    """
 
     def __init__(
         self,
         base_url: str,
-        token: str,
+        token: str = "",
         timeout: float = CONDUIT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        access_token: str = "",
     ) -> None:
         self._base_url = base_url.rstrip("/")
-        self._token = token
+        self._credential = ("access_token", access_token) if access_token else ("api.token", token)
         self._timeout = timeout
         self._transport = transport
 
     async def call(self, method: str, params: Mapping[str, Any]) -> Any:
         """Call *method* and return its ``result``; raise :class:`ConduitError` on an error."""
-        data = {"api.token": self._token}
+        data = dict([self._credential])
         for key, value in params.items():
             data.update(_flatten(key, value))
         async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
@@ -75,6 +82,10 @@ class ConduitClient:
         result = await self.call("maniphest.search", {"constraints": constraints})
         data: list[dict[str, Any]] = result["data"]
         return data
+
+    async def user_whoami(self) -> Any:
+        """The user of the token: ``phid``, ``userName`` and ``realName``, among others."""
+        return await self.call("user.whoami", {})
 
     async def maniphest_edit(self, transactions: Sequence[Mapping[str, Any]]) -> PhorgeTask:
         result = await self.call("maniphest.edit", {"transactions": transactions})

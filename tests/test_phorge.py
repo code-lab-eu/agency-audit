@@ -202,6 +202,33 @@ async def test_call_posts_form_encoded_token_and_parameters(fake_conduit: FakeCo
     assert form["constraints[query]"] == "a.bg"
 
 
+async def test_user_whoami_sends_oauth_access_token(fake_conduit: FakeConduit) -> None:
+    """With an OAuth access token the client sends it as ``access_token``, without
+    ``api.token``."""
+    fake_conduit.responses.append(
+        httpx.Response(
+            200,
+            json={
+                "result": {"phid": "PHID-USER-a", "userName": "ana", "realName": "Ana Ivanova"},
+                "error_code": None,
+            },
+        )
+    )
+    client = ConduitClient(
+        "https://phorge.test",
+        access_token="oauth-token",
+        transport=httpx.MockTransport(fake_conduit._handle),
+    )
+
+    user = await client.user_whoami()
+
+    assert user["realName"] == "Ana Ivanova"
+    assert str(fake_conduit.requests[0].url) == "https://phorge.test/api/user.whoami"
+    form = fake_conduit.form()
+    assert form["access_token"] == "oauth-token"
+    assert "api.token" not in form
+
+
 async def test_call_raises_on_error_code(fake_conduit: FakeConduit) -> None:
     fake_conduit.responses.append(
         httpx.Response(
