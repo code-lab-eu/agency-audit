@@ -46,6 +46,16 @@ it has any, then "Part of T<parent>."
 The implementer picks up one task cold: it sees that task's description and the
 repository, not the other sections of the plan. So each section carries:
 
+- its purpose, for the person who reviews it: the title names the result for the
+  user of the dashboard or the developer, and the description opens, after the
+  "Part of" line, with **Problem** (what goes wrong or is missing today, and
+  when) and **Value** (what is better afterwards), before any code location. A
+  task that holds both a bug fix and a design change names both, each with its
+  reason;
+- for a task that changes what a page of the dashboard looks like, a section
+  **Design** before the code locations: a link to each PNG file in
+  `docs/design/` with what it shows and which part belongs to this task, and to
+  `agency-audit.figcraft` with the page and the frames;
 - the facts it rests on: measurements, file locations, current behaviour, each
   verified in the code or measured, with estimates marked as such;
 - the change, with concrete locations (`file.py:lines`, a migration, a route);
@@ -101,6 +111,18 @@ Priority: High
 
 Part of <parent title>.
 
+**Problem**
+
+<What goes wrong or is missing today, and when.>
+
+**Value**
+
+<What is better afterwards, and for whom.>
+
+**Design**
+
+<Only when a page changes: links to the PNG files and the FigCraft file.>
+
 <Facts: what the code does today, measurements, locations.>
 
 **Change**
@@ -128,8 +150,8 @@ Part of <parent title>.
 
 - [ ] Saved to `docs/prompts/<slug>.md` with the plan title as the `# heading`.
 - [ ] One `## [task]` section per Phorge task, no seams left to split.
-- [ ] Each section stands alone: facts, change with locations, a single-test
-      **Done when**.
+- [ ] Each section stands alone: purpose, design when a page changes, facts,
+      change with locations, a single-test **Done when**.
 - [ ] Each section has a priority; dependencies are listed under **Blocked by**.
 - [ ] Every "already on master" prerequisite has been verified.
 - [ ] A task that leaves code, a setting or a command unused removes it.
