@@ -22,6 +22,12 @@ HealthStartPeriod=30s
 Notify=healthy
 Secret=agency-audit-db-password,type=env,target=AGENCY_AUDIT_PG_PASSWORD
 Secret=agency-audit-phorge-api-token,type=env,target=AGENCY_AUDIT_PHORGE_API_TOKEN
+# The sign-in with Phorge: the secret of the OAuth application "Agency Audit", and
+# the key that signs the session cookies. The client id of the application is not
+# secret: a host sets AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_ID with Environment= in a
+# drop-in file.
+Secret=agency-audit-phorge-oauth-client-secret,type=env,target=AGENCY_AUDIT_PHORGE_OAUTH_CLIENT_SECRET
+Secret=agency-audit-session-secret,type=env,target=AGENCY_AUDIT_SESSION_SECRET
 
 [Service]
 Restart=always
