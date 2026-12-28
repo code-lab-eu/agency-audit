@@ -45,7 +45,8 @@ class ConduitClient:
 
     It authenticates with the Conduit API *token* of an account, sent as
     ``api.token``, or with the OAuth *access_token* of a user who signed in to
-    the dashboard, sent as ``access_token`` instead.
+    the dashboard, sent as ``access_token`` instead. It takes exactly one of
+    them, and raises ``ValueError`` without one or with both.
     """
 
     def __init__(
@@ -58,13 +59,15 @@ class ConduitClient:
         access_token: str = "",
     ) -> None:
         self._base_url = base_url.rstrip("/")
-        self._credential = ("access_token", access_token) if access_token else ("api.token", token)
+        if bool(token) == bool(access_token):
+            raise ValueError("pass either token or access_token")
+        self._auth = {"access_token": access_token} if access_token else {"api.token": token}
         self._timeout = timeout
         self._transport = transport
 
     async def call(self, method: str, params: Mapping[str, Any]) -> Any:
         """Call *method* and return its ``result``; raise :class:`ConduitError` on an error."""
-        data = dict([self._credential])
+        data: dict[str, str] = dict(self._auth)
         for key, value in params.items():
             data.update(_flatten(key, value))
         async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:

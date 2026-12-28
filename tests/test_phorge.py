@@ -229,6 +229,16 @@ async def test_user_whoami_sends_oauth_access_token(fake_conduit: FakeConduit) -
     assert "api.token" not in form
 
 
+@pytest.mark.parametrize(
+    "credentials", [{}, {"token": ""}, {"token": "tok", "access_token": "oauth-token"}]
+)
+def test_client_requires_exactly_one_credential(credentials: dict[str, str]) -> None:
+    """Without a credential the client would send an empty ``api.token``; with both
+    it would send only one of them."""
+    with pytest.raises(ValueError, match="either token or access_token"):
+        ConduitClient("https://phorge.test", **credentials)
+
+
 async def test_call_raises_on_error_code(fake_conduit: FakeConduit) -> None:
     fake_conduit.responses.append(
         httpx.Response(
