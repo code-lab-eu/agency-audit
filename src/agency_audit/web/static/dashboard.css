@@ -172,6 +172,18 @@
     --bs-btn-disabled-border-color: var(--aa-accent-default);
 }
 
+/* The primary button of components.png (Button, Kind=Primary), as in the Real
+ * Estate Radar card: Body/Small in SemiBold, padding 6 by 12 px inside its
+ * 1 px border, 32 px high, radius 6 px. */
+.btn-primary.btn-sm {
+    --bs-btn-padding-y: 5px;
+    --bs-btn-padding-x: 11px;
+    --bs-btn-font-size: 0.8125rem;
+    --bs-btn-font-weight: 600;
+    --bs-btn-line-height: 1.25rem;
+    --bs-btn-border-radius: 6px;
+}
+
 /* The focus ring of a button is --bs-btn-focus-shadow-rgb at half opacity;
  * Bootstrap sets it to its blue. */
 .btn-primary,
