@@ -194,7 +194,7 @@ async def sign_in(request: Request) -> Response:
     if signed_in_user(request):
         return _redirect(next_path)
     message = MESSAGES.get(request.query_params.get("message", ""))
-    return templates.TemplateResponse(
+    response: Response = templates.TemplateResponse(
         request,
         "sign_in.html",
         {
@@ -202,6 +202,7 @@ async def sign_in(request: Request) -> Response:
             "phorge_url": f"/auth/phorge?{urlencode({'next': next_path})}",
         },
     )
+    return response
 
 
 @router.get("/auth/phorge")

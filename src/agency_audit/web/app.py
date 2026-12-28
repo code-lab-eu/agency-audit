@@ -1400,9 +1400,10 @@ async def htmx_phorge_task(request: Request, website_id: int):
     website = data["website"]
 
     def render(**context: Any) -> HTMLResponse:
-        return templates.TemplateResponse(
+        response: HTMLResponse = templates.TemplateResponse(
             request, "_phorge_task.html", {"website_id": website_id, **context}
         )
+        return response
 
     if website["phorge_task_id"] is not None:
         return render(task_id=website["phorge_task_id"])
@@ -1453,7 +1454,7 @@ async def _render_identity_overrides(
     """Re-render the overrides with a *message* of success, an *error*, a
     *notice* that nothing changed, or the website that *blocked* an exclusion."""
     pool = await get_pool()
-    return templates.TemplateResponse(
+    response: HTMLResponse = templates.TemplateResponse(
         request,
         "_identity_overrides.html",
         {
@@ -1465,6 +1466,7 @@ async def _render_identity_overrides(
             "blocked": blocked,
         },
     )
+    return response
 
 
 @app.post("/htmx/identity/add", response_class=HTMLResponse)
