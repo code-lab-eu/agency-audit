@@ -21,8 +21,10 @@ of the user, and nothing else once the sign-in is complete. It ends 14 days afte
 the sign-in, or at "Sign out". The access token is used once, for
 ``user.whoami``, and never stored.
 
-Every page stays readable without a session; ``signed_in_user`` tells who is
-signed in.
+Every other page needs a session: :class:`RequireSignIn`, an ASGI middleware
+inside ``SessionMiddleware``, refuses a request without one unless its path is
+public (:data:`PUBLIC_PATHS`, :data:`PUBLIC_PREFIXES`), so a new route is
+protected without a line of code. ``signed_in_user`` tells who is signed in.
 """
 
 from __future__ import annotations
@@ -32,13 +34,14 @@ import logging
 import unicodedata
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agency_audit.config import settings
 from agency_audit.phorge import CONDUIT_TIMEOUT, ConduitClient, ConduitError
@@ -111,9 +114,11 @@ def signed_in_user(request: Request) -> User | None:
 templates.env.globals["signed_in_user"] = signed_in_user
 
 
-def sign_in_url(message: str, next_path: str | None = None) -> str:
-    """The address of the sign-in page with *message*, and with *next_path* when given."""
-    params = {"message": message}
+def sign_in_url(message: str | None = None, next_path: str | None = None) -> str:
+    """The address of the sign-in page, with *message* and *next_path* when given."""
+    params: dict[str, str] = {}
+    if message is not None:
+        params["message"] = message
     if next_path is not None:
         params["next"] = next_path
     return f"/sign-in?{urlencode(params)}"
@@ -182,6 +187,80 @@ async def _phorge_user(request: Request) -> User:
     if isinstance(user_name, str) and user_name:
         return User(phid=phid, name=user_name)
     raise SignInError("user.whoami answered without a realName")
+
+
+# --- The sign-in that every page requires -----------------------------------------
+
+#: The paths that answer without a session: ``/health`` for the monitoring, ``/mcp``,
+#: which the reverse proxy protects with its password, and the steps of the sign-in.
+PUBLIC_PATHS = frozenset({"/health", "/mcp", "/sign-in", "/auth/phorge", "/auth/callback"})
+
+#: The prefixes of the paths that answer without a session: the stylesheet of the
+#: sign-in page.
+PUBLIC_PREFIXES = ("/static/",)
+
+
+def is_public(path: str) -> bool:
+    """Whether a request for *path* answers without a session."""
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def _path_and_query(path: str, query: str) -> str:
+    return f"{path or '/'}?{query}" if query else path or "/"
+
+
+def refusal(request: Request) -> Response:
+    """The answer to *request*, which needs a session and has none.
+
+    - An htmx request gets 401 with ``HX-Redirect`` to the sign-in page with
+      "Your session has ended." and, as ``next``, the page open in the browser
+      (``HX-Current-URL``): htmx follows ``HX-Redirect`` before it looks at the
+      status, and swaps nothing. htmx ignores ``HX-Redirect`` when it restores a
+      page of its history, so that request is answered as a GET.
+    - A GET or HEAD gets 303 to the sign-in page, with the page asked for as
+      ``next``.
+    - Any other method, such as "Sign out" on a page left open, gets 303 to the
+      sign-in page with "Your session has ended.", without ``next``: the sign-in
+      cannot repeat the action.
+    """
+    headers = request.headers
+    if "hx-request" in headers and "hx-history-restore-request" not in headers:
+        current = headers.get("hx-current-url")
+        next_path = None
+        if current is not None:
+            parts = urlsplit(current)
+            next_path = _path_and_query(parts.path, parts.query)
+        return Response(status_code=401, headers={"HX-Redirect": sign_in_url("ended", next_path)})
+    if request.method in ("GET", "HEAD"):
+        return _redirect(
+            sign_in_url(next_path=_path_and_query(request.url.path, request.url.query))
+        )
+    return _redirect(sign_in_url("ended"))
+
+
+class RequireSignIn:
+    """The ASGI middleware that requires a session for every path but the public ones.
+
+    It runs inside ``SessionMiddleware``, which puts the session in the scope. A
+    refused request never reaches its route; :func:`refusal` answers it. A plain
+    ASGI class rather than ``BaseHTTPMiddleware``, so that the MCP application gets
+    its requests unchanged. Every scope other than ``http`` passes unchanged: the
+    ``lifespan`` scope, which has no path and no session, starts the session manager
+    of ``/mcp``.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or is_public(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        if signed_in_user(request) is not None:
+            await self.app(scope, receive, send)
+            return
+        await refusal(request)(scope, receive, send)
 
 
 # --- Routes ------------------------------------------------------------------------

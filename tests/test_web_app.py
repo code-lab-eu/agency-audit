@@ -15,6 +15,7 @@ cleanup is needed and exact-count assertions are safe.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -25,13 +26,17 @@ from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlencode
 
 import asyncpg
 import fastmcp
 import httpx
+import itsdangerous
 import pytest
+from fastapi.routing import iter_route_contexts
 from fastmcp.client.transports import StreamableHttpTransport
 from starlette.datastructures import QueryParams
+from starlette.middleware.sessions import SessionMiddleware
 
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.config import settings
@@ -60,19 +65,43 @@ from tests.db_helpers import insert_city, link_city
 # ──────────────────────────────────────────────────────────────────────
 
 
-def _app_client() -> httpx.AsyncClient:
-    """A client that runs the app on the test's event loop."""
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+#: The user of the session of the ``client`` fixture.
+USER = {"phid": "PHID-USER-ana", "name": "Ana Ivanova"}
+
+
+def _session_cookie(session: dict[str, Any]) -> str:
+    """The cookie of *session*, signed as ``SessionMiddleware`` signs it: the base64
+    of its JSON, signed with a timestamp with the secret key of the app."""
+    [middleware] = [m for m in app.user_middleware if m.cls is SessionMiddleware]
+    signer = itsdangerous.TimestampSigner(str(middleware.kwargs["secret_key"]))
+    return signer.sign(base64.b64encode(json.dumps(session).encode())).decode()
+
+
+def _app_client(*, signed_in: bool) -> httpx.AsyncClient:
+    """A client that runs the app on the test's event loop, with the session of
+    :data:`USER` when *signed_in*, else without a session."""
+    cookies = {"session": _session_cookie({"user": USER})} if signed_in else None
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", cookies=cookies
+    )
 
 
 @pytest.fixture
 async def client(pool_conn: asyncpg.Connection) -> AsyncIterator[httpx.AsyncClient]:
-    """A client of the app, whose ``get_pool()`` returns the pool of ``pool_conn``.
+    """A client of the app signed in as :data:`USER`, whose ``get_pool()`` returns the
+    pool of ``pool_conn``.
 
     ``TestClient`` would run the app on an event loop of its own, which cannot
     use the test's connection.
     """
-    async with _app_client() as client:
+    async with _app_client(signed_in=True) as client:
+        yield client
+
+
+@pytest.fixture
+async def anonymous_client(pool_conn: asyncpg.Connection) -> AsyncIterator[httpx.AsyncClient]:
+    """A client of the app without a session, as the ``client`` fixture otherwise."""
+    async with _app_client(signed_in=False) as client:
         yield client
 
 
@@ -437,8 +466,10 @@ async def test_overview_reloads_its_stats_and_places_every_minute(
     assert (
         '<div id="recent-activity" hx-get="/htmx/recent-activity" hx-trigger="every 60s">' in html
     )
-    assert "<button" not in html
-    assert "htmx-indicator" not in html
+    # The top bar holds the button of the user menu.
+    main = html.split('<main class="page">', 1)[1]
+    assert "<button" not in main
+    assert "htmx-indicator" not in main
 
 
 def _score_bars(html: str) -> list[tuple[str, str, str, str]]:
@@ -1048,7 +1079,7 @@ async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_find
 
     await refresh("other")
 
-    async with _app_client() as client:
+    async with _app_client(signed_in=True) as client:
         country = (await client.get("/countries/bulgaria")).text
         city = (await client.get("/countries/bulgaria/sofia")).text
         linked_page = (await client.get(f"/website/{linked}")).text
@@ -3150,9 +3181,9 @@ async def test_overview_shows_the_places_found(
 # ──────────────────────────────────────────────────────────────────────
 
 
-async def test_health_healthy(client: httpx.AsyncClient) -> None:
-    """Health endpoint returns 200 when database is reachable."""
-    response = await client.get("/health")
+async def test_health_healthy(anonymous_client: httpx.AsyncClient) -> None:
+    """Health endpoint returns 200 when database is reachable, without a session."""
+    response = await anonymous_client.get("/health")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
@@ -3170,7 +3201,7 @@ async def test_health_unhealthy(caplog: pytest.LogCaptureFixture) -> None:
     ):
         mock_get_pool.side_effect = RuntimeError("connection refused")
 
-        async with _app_client() as client:
+        async with _app_client(signed_in=False) as client:
             response = await client.get("/health")
     assert response.status_code == 503
     data = response.json()
@@ -3181,6 +3212,184 @@ async def test_health_unhealthy(caplog: pytest.LogCaptureFixture) -> None:
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None
     assert str(record.exc_info[1]) == "connection refused"
+
+
+# ──────────────────────────────────────────────────────────────────────
+# The sign-in that every page requires (auth.RequireSignIn)
+# ──────────────────────────────────────────────────────────────────────
+
+#: The paths of the routes that answer without a session; ``/static`` stands for the
+#: paths below ``/static/``.
+PUBLIC_ROUTES = {"/health", "/mcp", "/sign-in", "/auth/phorge", "/auth/callback", "/static"}
+
+
+def _protected_requests() -> list[tuple[str, str]]:
+    """The method and path of each request that a route outside :data:`PUBLIC_ROUTES`
+    answers, with 1 for each path parameter. ``iter_route_contexts`` includes the
+    routes of the included routers, of which ``app.routes`` holds one object each."""
+    requests = []
+    for context in iter_route_contexts(app.routes):
+        if context.path in PUBLIC_ROUTES:
+            continue
+        path = re.sub(r"\{[^}]+\}", "1", context.path_format)
+        for method in sorted(context.methods or {"GET"}):
+            requests.append((method, path))
+    return requests
+
+
+def test_protected_requests_include_the_routes_of_routers() -> None:
+    requests = _protected_requests()
+
+    assert ("POST", "/sign-out") in requests
+    assert ("GET", "/api/docs") in requests
+    assert ("GET", "/openapi.json") in requests
+    assert ("GET", "/api/stats") in requests
+    assert ("POST", "/htmx/website/1/audit") in requests
+    assert not [path for _, path in requests if path in PUBLIC_ROUTES]
+
+
+@pytest.mark.parametrize(("method", "path"), _protected_requests())
+async def test_every_route_without_session_leads_to_sign_in(
+    anonymous_client: httpx.AsyncClient, method: str, path: str
+) -> None:
+    """A new route needs a session too: the test walks over the routes of the app."""
+    response = await anonymous_client.request(method, path)
+
+    assert response.status_code == 303
+    if method in ("GET", "HEAD"):
+        expected = f"/sign-in?{urlencode({'next': path})}"
+    else:
+        expected = "/sign-in?message=ended"
+    assert response.headers["location"] == expected
+    assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/unknown", "/health/", "/mcp/", "/static", "/sign-in/x"])
+async def test_unknown_path_without_session_leads_to_sign_in(
+    anonymous_client: httpx.AsyncClient, path: str
+) -> None:
+    response = await anonymous_client.get(path, params={"x": "1"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/sign-in?{urlencode({'next': f'{path}?x=1'})}"
+
+
+async def test_public_paths_answer_without_session(anonymous_client: httpx.AsyncClient) -> None:
+    """``/health`` and the stylesheet; ``test_mcp_endpoint_serves_the_read_only_tools``
+    reads ``/mcp`` without a session too."""
+    health = await anonymous_client.get("/health")
+    css = await anonymous_client.get("/static/dashboard.css")
+    sign_in = await anonymous_client.get("/sign-in")
+
+    assert (health.status_code, health.json()["status"]) == (200, "healthy")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert sign_in.status_code == 200
+
+
+async def test_signed_in_client_reaches_the_pages(client: httpx.AsyncClient) -> None:
+    response = await client.get("/countries")
+
+    assert response.status_code == 200
+    assert '<span class="topbar-user-name">Ana Ivanova</span>' in response.text
+
+
+async def test_session_without_user_leads_to_sign_in(pool_conn: asyncpg.Connection) -> None:
+    """A session that a sign-in left unfinished, with its state and ``next``, is no
+    sign-in."""
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        cookies={"session": _session_cookie({"next": "/countries", "user": "Ana"})},
+    ) as anonymous:
+        response = await anonymous.get("/countries")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sign-in?next=%2Fcountries"
+
+
+async def test_htmx_action_without_session_changes_nothing(
+    anonymous_client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    """htmx follows ``HX-Redirect`` to the sign-in page, which returns to the open page
+    after the sign-in; the audit does not start."""
+    before = await _fetch_website(pool_conn, _seed_bg_website)
+
+    with patch("agency_audit.loop.audits.retry", new_callable=AsyncMock) as mock_retry:
+        response = await anonymous_client.post(
+            f"/htmx/website/{_seed_bg_website}/audit",
+            headers={
+                "HX-Request": "true",
+                "HX-Current-URL": "http://testserver/countries/bulgaria?page=2",
+            },
+        )
+
+    assert response.status_code == 401
+    assert response.headers["hx-redirect"] == (
+        "/sign-in?message=ended&next=%2Fcountries%2Fbulgaria%3Fpage%3D2"
+    )
+    assert response.text == ""
+    mock_retry.assert_not_awaited()
+    row = await _fetch_website(pool_conn, _seed_bg_website)
+    assert row["audit_status"] == before["audit_status"] == "audited"
+    assert row["audit_attempts"] == before["audit_attempts"]
+
+
+@pytest.mark.parametrize(
+    ("current_url", "expected"),
+    [
+        ("http://testserver/", "/sign-in?message=ended&next=%2F"),
+        ("http://testserver", "/sign-in?message=ended&next=%2F"),
+        (None, "/sign-in?message=ended"),
+    ],
+)
+async def test_htmx_poll_without_session_redirects_the_open_page(
+    anonymous_client: httpx.AsyncClient, current_url: str | None, expected: str
+) -> None:
+    """The Overview polls its figures: the open page notices the end of the session."""
+    headers = {"HX-Request": "true"}
+    if current_url is not None:
+        headers["HX-Current-URL"] = current_url
+
+    response = await anonymous_client.get("/htmx/stats", headers=headers)
+
+    assert response.status_code == 401
+    assert response.headers["hx-redirect"] == expected
+
+
+async def test_htmx_history_restore_without_session_is_a_get(
+    anonymous_client: httpx.AsyncClient,
+) -> None:
+    """htmx ignores ``HX-Redirect`` when it restores a page of its history."""
+    response = await anonymous_client.get(
+        "/websites",
+        params={"country": "BG"},
+        headers={
+            "HX-Request": "true",
+            "HX-History-Restore-Request": "true",
+            "HX-Current-URL": "http://testserver/countries",
+        },
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sign-in?next=%2Fwebsites%3Fcountry%3DBG"
+
+
+async def test_lifespan_passes_the_sign_in_middleware() -> None:
+    """The ``lifespan`` scope, sent through the whole app with its middleware, starts
+    the session manager of ``/mcp``: it has no path and no session."""
+    received = [{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return received.pop(0)
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await app({"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
+
+    assert sent == [{"type": "lifespan.startup.complete"}, {"type": "lifespan.shutdown.complete"}]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -3832,7 +4041,8 @@ async def test_mcp_endpoint_serves_the_read_only_tools(pool_conn: asyncpg.Connec
     lifespan of the app, which starts the session manager of the MCP server.
     The client follows redirects and reads server-sent events as well, so the
     test checks each response: a JSON answer to ``POST /mcp``, with no redirect
-    and no session.
+    and no session. The client has no session of the dashboard either: the
+    reverse proxy protects ``/mcp``.
     """
     await pool_conn.execute(
         """

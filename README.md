@@ -391,7 +391,13 @@ A person signs in with their Phorge account: "Sign in with Phorge" on `/sign-in`
 leads to Phorge, and back to the page asked for. The top bar shows the name of
 the signed-in person, which opens a menu with "Sign out". A session ends with
 "Sign out" or 14 days after the sign-in; "Sign out" does not sign out of Phorge.
-Every page stays readable without a session for now.
+
+Every page needs a session, except `/health` for the monitoring, `/mcp` (see
+[MCP server](#mcp-server)), the steps of the sign-in and `/static/`. A request
+without one leads to the sign-in page, and from there back to the page asked
+for; an action on a page left open until its session ended, such as an htmx
+request or "Sign out", changes nothing and leads to the sign-in page with "Your
+session has ended.". A new route needs a session without a line of code.
 
 To sign in on a development machine:
 
@@ -441,9 +447,9 @@ them.
 ### MCP server
 
 The web app serves a FastMCP server over Streamable HTTP at `/mcp`, for agents
-that read the production data: `http://agencyaudit.lan/mcp`, behind the basic
-auth of the reverse proxy. It is stateless and answers in JSON. Its tools only
-read:
+that read the production data: `http://agencyaudit.lan/mcp`. It needs no sign-in
+with Phorge: the basic auth of the reverse proxy protects it, and only it. It is
+stateless and answers in JSON. Its tools only read:
 
 - `get_stats`: the websites discovered, audited and pending, and their average
   score

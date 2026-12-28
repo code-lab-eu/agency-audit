@@ -10,8 +10,9 @@ ContainerName=agency-audit
 Image=agency-audit.build
 Environment=AGENCY_AUDIT_PG_HOST=db
 Network=agency-audit.network
-# Loopback only by default: the dashboard has no login. A host sets its own
-# address and port in a drop-in file.
+# Loopback only by default: the dashboard requires a sign-in with Phorge, but
+# /mcp has no protection of its own; the reverse proxy gives it a password. A
+# host sets its own address and port in a drop-in file.
 PublishPort=127.0.0.1:8000:8000
 HealthCmd=curl -f http://localhost:8000/health
 HealthInterval=10s
