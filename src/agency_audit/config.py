@@ -83,10 +83,11 @@ class Settings(BaseSettings):
     sitemap_timeout: int = 20
     socket_connect_timeout: int = 10
     audit_concurrency: int = 5
-    # The longest time in seconds that the audit of one website takes, retries
-    # included; then it is stopped and stored as failed. The timeouts above limit
-    # one request or one read, not the number of requests or the length of an
-    # answer. Of 198 audits in production the longest took 280 s.
+    # Seconds after which the audit of one website, retries included, is stopped
+    # and counts as failed: in `agency-audit tick`, `run`, `run-all`, `reaudit` and
+    # the dashboard. The timeouts above limit one request or one read, not the
+    # number of requests or the length of an answer. Of 198 audits in production
+    # the longest took 280 s.
     audit_max_seconds: int = 900
 
     # -- Row claims -----------------------------------------------------------
