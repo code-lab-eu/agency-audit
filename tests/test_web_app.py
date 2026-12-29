@@ -1401,6 +1401,22 @@ async def _stylesheet_rules(client: httpx.AsyncClient) -> tuple[str, dict[str, s
     return css, rules
 
 
+async def test_top_bar_follows_the_design(client: httpx.AsyncClient) -> None:
+    """docs/design/user-menu.png: the logo before the name, in the accent colour, and the
+    current tab in the primary text colour, over a line in the accent colour."""
+    html = (await client.get("/")).text
+    _css, rules = await _stylesheet_rules(client)
+
+    assert re.search(
+        r'<a class="topbar-mark" href="/">\s*<svg .*?</svg>\s*Agency Audit\s*</a>', html
+    )
+    logo = rules[".topbar-mark svg,\n.sign-in-brand svg"]
+    assert "color: var(--aa-accent-default);" in logo
+    current = rules['.topbar-tab[aria-current="page"]']
+    assert re.search(r"^\s*color: var\(--aa-text-primary\);", current, re.MULTILINE)
+    assert "border-bottom-color: var(--aa-accent-default);" in current
+
+
 async def test_controls_of_the_theme_are_white_on_the_grey_canvas(
     client: httpx.AsyncClient,
 ) -> None:
