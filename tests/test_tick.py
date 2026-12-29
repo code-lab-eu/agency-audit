@@ -378,6 +378,10 @@ class TestReaudit:
         assert row["audit_status"] == "audited"
         assert (row["score"], row["audit_data"], row["last_audited_at"]) == tuple(before)
         assert (row["audit_last_error"], row["audit_attempts"]) == ("down", 1)
+        failed_at = await pool_conn.fetchval(
+            "SELECT audit_failed_at FROM websites WHERE id = $1", stale
+        )
+        assert failed_at is not None
 
     async def test_third_failed_reaudit_in_a_row_marks_the_website_failed(
         self, pool_conn: asyncpg.Connection

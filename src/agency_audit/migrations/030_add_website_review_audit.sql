@@ -1,4 +1,4 @@
--- 029_add_website_review_audit.sql — Keep the audit results of the moment of a review
+-- 030_add_website_review_audit.sql — Keep the audit results of the moment of a review
 --
 -- The next audit overwrites websites.score, audit_data and last_audited_at
 -- (agency_audit.loop.audits.store_audit_result), and with them what the
