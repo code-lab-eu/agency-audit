@@ -240,6 +240,31 @@ class TestRetry:
         assert log_row["run_type"] == "audit"
 
 
+async def test_audit_without_end_is_stopped_and_stored_as_failed(
+    pool_conn: asyncpg.Connection, seed_test_country: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One website must not keep a tick from ending: its worker goes on with the next."""
+    from agency_audit.db import get_pool
+    from agency_audit.loop.audits import audit_and_store_website
+
+    async def _endless(url: str) -> None:
+        await asyncio.Event().wait()
+
+    website = await _seed_website(pool_conn, "endless", audit_status="auditing")
+    monkeypatch.setattr(settings, "audit_max_seconds", 0.05)
+    monkeypatch.setattr("agency_audit.loop.audits.audit_website", _endless)
+
+    async with asyncio.timeout(10):
+        error = await audit_and_store_website(await get_pool(), website["id"], _test_url("endless"))
+
+    row = await pool_conn.fetchrow(
+        "SELECT audit_status, audit_last_error, audit_attempts FROM websites WHERE id = $1",
+        website["id"],
+    )
+    assert error == "The audit did not end within 0.05 seconds"
+    assert tuple(row) == ("failed", error, 1)
+
+
 # ──────────────────────────────────────────────────────────────────────
 # QC tests
 # ──────────────────────────────────────────────────────────────────────

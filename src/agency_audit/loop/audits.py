@@ -19,6 +19,7 @@ from typing import Any
 import asyncpg
 
 from agency_audit.audit.auditor import audit_website
+from agency_audit.config import settings
 from agency_audit.db import get_pool
 from agency_audit.loop.retry import retry
 
@@ -64,16 +65,25 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
     third marks it ``failed``, so a website that no longer answers leaves the
     audited set, its last score and audit data still readable.
 
+    An audit that takes longer than ``AGENCY_AUDIT_AUDIT_MAX_SECONDS`` fails, so
+    that one website cannot keep a tick from ending.
+
     Returns:
         ``None`` on success, otherwise the error message.
     """
     try:
-        audit_result = await retry(
-            audit_website,
-            url,
-            max_attempts=3,
-            base_delay=2.0,
-        )
+        try:
+            async with asyncio.timeout(settings.audit_max_seconds):
+                audit_result = await retry(
+                    audit_website,
+                    url,
+                    max_attempts=3,
+                    base_delay=2.0,
+                )
+        except TimeoutError:
+            raise TimeoutError(
+                f"The audit did not end within {settings.audit_max_seconds} seconds"
+            ) from None
 
         async with pool.acquire() as c:
             await store_audit_result(c, website_id, audit_result.to_dict(), audit_result.score)

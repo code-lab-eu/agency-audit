@@ -182,8 +182,12 @@ async def _count_from_sitemap(
 
     Deduplicates multilingual URL variants within and across sub-sitemaps:
     language-prefixed URLs (/en/properties/x, /ru/properties/x) collapse to a
-    single normalised path (/properties/x) via a shared set that is threaded
-    through sitemap-index recursion.
+    single normalised path (/properties/x) via a shared set, *normalised_urls*,
+    which an index passes to its sub-sitemaps.
+
+    A sub-sitemap that is an index itself counts 0: the protocol allows no index
+    in an index, and a website that answers every sitemap URL with the same index
+    would be read without end.
 
     Returns:
         (count, confidence)
@@ -197,6 +201,9 @@ async def _count_from_sitemap(
 
         # Check if it's a sitemap index (contains <sitemap> entries)
         if "<sitemapindex" in content:
+            if normalised_urls is not None:
+                return 0, 0.0
+
             # Parse sub-sitemaps
             from selectolax.parser import HTMLParser
 
@@ -207,8 +214,7 @@ async def _count_from_sitemap(
                 if url:
                     sub_sitemaps.append(url)
 
-            if normalised_urls is None:
-                normalised_urls = set()
+            normalised_urls = set()
             fallback_total = 0
             for sub_url in sub_sitemaps[:10]:  # limit to first 10 sub-sitemaps
                 before = len(normalised_urls)
