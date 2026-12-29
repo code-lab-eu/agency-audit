@@ -104,15 +104,17 @@ def task_url(task_id: int) -> str:
 
 
 def website_name(website: Mapping[str, Any]) -> str:
-    """The identity of *website* without its country: its ``url_key`` up to ``|``.
+    """The identity of *website* without its country: its ``url_key`` up to ``|`` or ``#``.
 
     ``tecnocasa.es`` for a website on ``madrid68.tecnocasa.es``, ``foo.webnode.es``
     for a ``split_by_subdomain`` platform, ``engelvoelkers.com`` for
-    ``engelvoelkers.com|ES``.  A task names the website by it, whatever branch
-    page or subdomain its URL is on.
+    ``engelvoelkers.com|ES``, and ``tecnocasa.es`` for ``tecnocasa.es#412``, the
+    key of a reviewed website that another one took
+    (:func:`agency_audit.places.rebuild_websites`).  A task names the website by
+    it, whatever branch page or subdomain its URL is on.
     """
     key: str = website["url_key"]
-    return key.split("|", 1)[0]
+    return key.split("#", 1)[0].split("|", 1)[0]
 
 
 async def find_tasks(client: ConduitClient, host: str) -> list[PhorgeTask]:
