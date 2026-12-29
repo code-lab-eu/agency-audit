@@ -24,6 +24,7 @@ from agency_audit.places import (
     refresh_places,
     remove_identity_override,
 )
+from agency_audit.reviews import NO_REVIEW
 from tests.db_helpers import insert_city, square_wkb
 
 
@@ -700,7 +701,9 @@ async def test_link_phorge_task_records_the_reviewer(db_conn: asyncpg.Connection
     )
     assert recorded is not None
 
-    assert await link_phorge_task(db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    assert await link_phorge_task(
+        db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+    )
 
     [(website_id, outcome, phid, name, reviewed_at)] = await _reviews(db_conn)
     assert (website_id, outcome, phid, name) == (recorded.website_id, "included", *REVIEWER)
@@ -721,11 +724,19 @@ async def test_link_phorge_task_keeps_the_first_link_and_its_reviewer(
         fresh_db, _place("a", url="https://agency-test.es/", city_id=sofia)
     )
     assert recorded is not None
-    assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    assert await link_phorge_task(
+        fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+    )
     first = await _reviews(fresh_db)
 
     linked = await link_phorge_task(
-        fresh_db, recorded.website_id, 8, "PHID-TASK-8", "PHID-USER-ana", "Ana Ivanova"
+        fresh_db,
+        recorded.website_id,
+        8,
+        "PHID-TASK-8",
+        "PHID-USER-ana",
+        "Ana Ivanova",
+        NO_REVIEW,
     )
 
     assert not linked
@@ -750,10 +761,18 @@ async def test_of_two_reviewers_linking_at_the_same_time_the_first_stays(
     try:
         first = fresh_db.transaction()
         await first.start()
-        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+        assert await link_phorge_task(
+            fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+        )
         second = asyncio.create_task(
             link_phorge_task(
-                other, recorded.website_id, 8, "PHID-TASK-8", "PHID-USER-ana", "Ana Ivanova"
+                other,
+                recorded.website_id,
+                8,
+                "PHID-TASK-8",
+                "PHID-USER-ana",
+                "Ana Ivanova",
+                NO_REVIEW,
             )
         )
         await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
@@ -796,7 +815,9 @@ async def test_the_review_keeps_the_audit_results_of_the_inclusion(
         "SELECT last_audited_at FROM websites WHERE id = $1", recorded.website_id
     )
 
-    assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    assert await link_phorge_task(
+        fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+    )
     await store_audit_result(fresh_db, recorded.website_id, {"platform": "wix"}, 30)
 
     website = await fresh_db.fetchrow(
@@ -816,7 +837,9 @@ async def test_the_review_of_a_website_without_an_audit_result_has_none(
     )
     assert recorded is not None
 
-    assert await link_phorge_task(db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    assert await link_phorge_task(
+        db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+    )
 
     assert await _review_audit(db_conn) == (None, None, None)
 
@@ -824,7 +847,7 @@ async def test_the_review_of_a_website_without_an_audit_result_has_none(
 async def test_link_phorge_task_of_a_missing_website_records_no_review(
     db_conn: asyncpg.Connection,
 ) -> None:
-    assert not await link_phorge_task(db_conn, 999999, 7, "PHID-TASK-7", *REVIEWER)
+    assert not await link_phorge_task(db_conn, 999999, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW)
     assert await _reviews(db_conn) == []
 
 
@@ -836,7 +859,9 @@ async def test_the_review_of_a_linked_website_stays_when_a_rebuild_gives_it_anot
         db_conn, _place("a", url="https://madrid.agency-test.es/", city_id=sofia)
     )
     assert recorded is not None
-    assert await link_phorge_task(db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    assert await link_phorge_task(
+        db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+    )
     review = await _reviews(db_conn)
 
     _, rebuilt = await add_identity_override(db_conn, "split_by_subdomain", "agency-test.es")
@@ -862,7 +887,9 @@ async def test_a_phorge_task_linked_before_a_rebuild_keeps_its_website(
     try:
         linking = fresh_db.transaction()
         await linking.start()
-        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+        assert await link_phorge_task(
+            fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW
+        )
         change = asyncio.create_task(
             add_identity_override(other, "split_by_subdomain", "agency-test.es")
         )
@@ -894,7 +921,7 @@ async def test_a_phorge_task_linked_after_a_rebuild_deleted_its_website_is_refus
         await change.start()
         await add_identity_override(fresh_db, "split_by_subdomain", "agency-test.es")
         linking = asyncio.create_task(
-            link_phorge_task(other, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+            link_phorge_task(other, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER, NO_REVIEW)
         )
         await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
         await change.commit()
