@@ -44,6 +44,7 @@ from agency_audit.claims import release_stale_claims
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
+from agency_audit.reviews import NO_REVIEW, ReviewResult, reject_website
 from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
@@ -3901,6 +3902,27 @@ async def test_website_page_shows_the_date_of_the_inclusion_in_utc(
     assert INCLUDED_BEFORE_REVIEWS not in html
 
 
+async def test_website_page_shows_the_inclusion_with_the_highest_id(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+) -> None:
+    """A review stored after a wait can have an earlier date: the ``id`` gives the order."""
+    await _link(pool_conn, _seed_bg_website)
+    await pool_conn.execute(
+        "INSERT INTO website_reviews"
+        " (website_id, outcome, reviewer_phid, reviewer_name, reviewed_at)"
+        " VALUES ($1, 'included', 'PHID-USER-pieter', 'Pieter Frenssen', '2026-12-23 10:00Z'),"
+        " ($1, 'included', 'PHID-USER-ana', 'Ana Ivanova', '2026-12-22 10:00Z')",
+        _seed_bg_website,
+    )
+
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert "Included by Ana Ivanova on 22 December 2026." in html
+    assert "Pieter Frenssen on" not in html
+
+
 async def test_phorge_task_already_linked_shows_its_reviewer(
     client: httpx.AsyncClient,
     pool_conn: asyncpg.Connection,
@@ -3909,7 +3931,13 @@ async def test_phorge_task_already_linked_shows_its_reviewer(
     conduit: MagicMock,
 ) -> None:
     await link_phorge_task(
-        pool_conn, _seed_bg_website, 1426, "PHID-TASK-1426", OTHER_USER["phid"], OTHER_USER["name"]
+        pool_conn,
+        _seed_bg_website,
+        1426,
+        "PHID-TASK-1426",
+        OTHER_USER["phid"],
+        OTHER_USER["name"],
+        NO_REVIEW,
     )
 
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
@@ -3942,6 +3970,7 @@ async def test_phorge_task_of_a_website_included_meanwhile_shows_that_inclusion(
             f"PHID-TASK-{stored}",
             OTHER_USER["phid"],
             OTHER_USER["name"],
+            NO_REVIEW,
         )
         return PhorgeTask(1500, "PHID-TASK-new")
 
@@ -4118,6 +4147,40 @@ async def test_phorge_task_of_a_website_rebuilt_meanwhile_is_not_reported_as_lin
     assert response.status_code == 200
     assert "T1500 exists, but the website was rebuilt meanwhile" in response.text
     assert f'href="{settings.phorge_url}/T1500"' not in response.text
+
+
+async def test_phorge_task_of_a_website_rejected_meanwhile_does_not_link_it(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """The request links the website only in the review state it read at its start."""
+
+    async def create_while_another_reviewer_rejects_the_website(*args: Any) -> PhorgeTask:
+        result = await reject_website(
+            pool_conn,
+            _seed_bg_website,
+            ["fake"],
+            None,
+            None,
+            OTHER_USER["phid"],
+            OTHER_USER["name"],
+            NO_REVIEW,
+        )
+        assert result is ReviewResult.STORED
+        return PhorgeTask(1500, "PHID-TASK-new")
+
+    conduit.maniphest_edit.side_effect = create_while_another_reviewer_rejects_the_website
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert response.status_code == 200
+    assert "T1500 exists, but the website was reviewed meanwhile" in response.text
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
+    outcomes = await pool_conn.fetch("SELECT outcome FROM website_reviews")
+    assert [r["outcome"] for r in outcomes] == ["rejected"]
 
 
 # ──────────────────────────────────────────────────────────────────────

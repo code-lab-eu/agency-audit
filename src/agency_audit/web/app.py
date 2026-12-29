@@ -39,6 +39,7 @@ from agency_audit.places import (
     link_phorge_task,
     remove_identity_override,
 )
+from agency_audit.reviews import review_state
 from agency_audit.urls import OVERRIDE_RULES
 from agency_audit.web import auth
 from agency_audit.web.templating import templates
@@ -1128,12 +1129,13 @@ async def _country_detail(pool: asyncpg.Pool, country_slug: str) -> dict[str, An
 async def _included_review(conn: asyncpg.Connection, website_id: int) -> dict[str, Any] | None:
     """The latest review ``included`` of the website: the ``reviewer_name`` and
     ``reviewed_at``; ``None`` for a website that nobody included since reviews are
-    recorded, such as one linked before."""
+    recorded, such as one linked before.  The latest is the one with the highest
+    ``id`` (:mod:`agency_audit.reviews`)."""
     row = await conn.fetchrow(
         """
         SELECT reviewer_name, reviewed_at FROM website_reviews
         WHERE website_id = $1 AND outcome = 'included'
-        ORDER BY reviewed_at DESC, id DESC
+        ORDER BY id DESC
         LIMIT 1
         """,
         website_id,
@@ -1143,8 +1145,10 @@ async def _included_review(conn: asyncpg.Connection, website_id: int) -> dict[st
 
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
     """The website page of *website_id*: the website, its cities, its places, whether
-    a source found it (``found``) and the review that included it (``review``, see
-    :func:`_included_review`); ``None`` when the website does not exist."""
+    a source found it (``found``), the review that included it (``review``, see
+    :func:`_included_review`) and its review state (``review_state``, see
+    :class:`agency_audit.reviews.ReviewState`); ``None`` when the website does not
+    exist."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
@@ -1197,6 +1201,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         )
 
         review = await _included_review(conn, website_id)
+        state = await review_state(conn, website_id)
 
     import json
 
@@ -1210,6 +1215,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
         "review": review,
+        "review_state": state,
     }
 
 
@@ -1564,9 +1570,12 @@ async def htmx_phorge_task(request: Request, website_id: int):
     listed for the developer to pick in Phorge; nothing is stored then.  A Conduit
     error stores nothing either.
 
-    A website that another reviewer included meanwhile keeps that inclusion, which
-    the answer shows.  Two requests at the same time can both create a task in
-    Phorge: when the task stored is another one, a warning names both.
+    The website is linked only in the review state that the request read at its
+    start (:func:`agency_audit.places.link_phorge_task`).  A website that another
+    reviewer included meanwhile keeps that inclusion, which the answer shows; one
+    that another reviewer rejected meanwhile stays unlinked.  Two requests at the
+    same time can both create a task in Phorge: when the task stored is another
+    one, a warning names both.
     """
     user = auth.signed_in_user(request)
     if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
@@ -1612,14 +1621,20 @@ async def htmx_phorge_task(request: Request, website_id: int):
         return render(error=f"Phorge: {exc}")
 
     async with pool.acquire() as conn:
-        linked = await link_phorge_task(conn, website_id, task.id, task.phid, user.phid, user.name)
+        linked = await link_phorge_task(
+            conn, website_id, task.id, task.phid, user.phid, user.name, data["review_state"]
+        )
         if linked:
             return render(task_id=task.id, review=await _included_review(conn, website_id))
     data = await _website_detail(pool, website_id)
-    if data is None or data["website"]["phorge_task_id"] is None:
+    if data is None:
         return render(
             error=f"T{task.id} exists, but the website was rebuilt meanwhile:"
             " link the task from its new website."
+        )
+    if data["website"]["phorge_task_id"] is None:
+        return render(
+            error=f"T{task.id} exists, but the website was reviewed meanwhile: reload the page."
         )
     stored = data["website"]["phorge_task_id"]
     if stored != task.id:

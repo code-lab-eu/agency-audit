@@ -26,11 +26,15 @@ rows of ``website_identity_overrides``; :func:`add_identity_override` and
 Lock order: a transaction that changes the overrides, refreshes the places of
 a country or rebuilds the websites holds ``website_identity_overrides`` in
 SHARE ROW EXCLUSIVE mode, before it writes a place, and :func:`record_place`
-and :func:`link_phorge_task` hold it in SHARE mode.
+and :func:`link_phorge_task` hold it in SHARE mode; :func:`link_phorge_task` and
+the actions of :mod:`agency_audit.reviews` then lock the row of the website
+``FOR UPDATE`` (:func:`agency_audit.reviews.lock_website`).
 Recording places goes on in parallel, a rebuild waits for the places being
 recorded, and a place is recorded before a rule change and its rebuild or after
 them, by the new rules.  A Phorge task is linked before a rebuild, which then
-keeps the website, or after it, to a website that still exists.
+keeps the website, or after it, to a website that still exists; a rejection is
+stored before a rebuild or after it, to a website that still exists.  Of two
+reviews of one website, the second waits for the first and sees it.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ import asyncpg
 
 from agency_audit.cities import locate, within
 from agency_audit.config import settings
+from agency_audit.reviews import ReviewState, lock_website
 from agency_audit.urls import (
     OVERRIDE_RULES,
     IdentityRules,
@@ -726,34 +731,45 @@ async def link_phorge_task(
     task_phid: str,
     reviewer_phid: str,
     reviewer_name: str,
+    shown: ReviewState,
 ) -> bool:
     """Link the website *website_id* to its Phorge scraping task and record who included it.
 
-    The website is linked only when it has no task yet, and the review
-    ``included`` of the reviewer (``website_reviews``), with the Phorge
-    *reviewer_phid* and the *reviewer_name* shown on the dashboard, is inserted
-    only when the website was linked, in the same transaction: of two reviewers
-    who include a website at the same time, the first one stays, with their
-    task.
+    The website is linked only when it has no task yet, its review state is
+    still *shown*, the state that the page showed, and it is not rejected
+    (:mod:`agency_audit.reviews`).  The review ``included`` of the reviewer
+    (``website_reviews``), with the Phorge *reviewer_phid* and the
+    *reviewer_name* shown on the dashboard, is inserted only when the website
+    was linked, in the same transaction: of two reviewers who include or reject
+    a website at the same time, the first one stays.
 
     The review keeps the score, the date and the data of the last audit of the
     website at that moment (``websites.score``, ``last_audited_at`` and
     ``audit_data``), which the next audit overwrites on the website; all three
     stay NULL when the website has no audit result (``last_audited_at`` NULL).
 
-    A rebuild that runs at the same time either sees the link and keeps the
+    The website is locked as :func:`agency_audit.reviews.lock_website` locks it:
+    a rebuild that runs at the same time either sees the link and keeps the
     website, or runs first and may delete it (see the lock order above).
 
     Returns:
-        Whether the website still exists, had no task and was linked.
+        Whether the website still exists, had no task, was in the review state
+        *shown*, was not rejected, and was linked.
     """
     async with conn.transaction():
-        await conn.execute("LOCK TABLE website_identity_overrides IN SHARE MODE")
-        linked = await conn.fetchval(
+        website = await lock_website(conn, website_id)
+        if (
+            website is None
+            or website.phorge_task_id is not None
+            or website.state != shown
+            or website.rejected
+        ):
+            return False
+        await conn.execute(
             """
             WITH linked AS (
                 UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3
-                WHERE id = $1 AND phorge_task_id IS NULL
+                WHERE id = $1
                 RETURNING id, score, last_audited_at, audit_data
             )
             INSERT INTO website_reviews
@@ -764,7 +780,6 @@ async def link_phorge_task(
                    last_audited_at,
                    CASE WHEN last_audited_at IS NOT NULL THEN audit_data END
             FROM linked
-            RETURNING website_id
             """,
             website_id,
             task_id,
@@ -772,4 +787,4 @@ async def link_phorge_task(
             reviewer_phid,
             reviewer_name,
         )
-    return linked is not None
+    return True
