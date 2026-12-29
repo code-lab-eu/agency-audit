@@ -13,7 +13,10 @@
     {% block body %}
     <header class="topbar">
         <nav class="topbar-inner" aria-label="Main">
-            <a class="topbar-mark" href="/">Agency Audit</a>
+            <a class="topbar-mark" href="/">
+                {% include "_logo.html" %}
+                Agency Audit
+            </a>
             <ul class="topbar-tabs">
                 {% for tab, href, label in [
                     ("overview", "/", "Overview"),
