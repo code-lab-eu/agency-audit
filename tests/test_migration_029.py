@@ -122,6 +122,7 @@ async def test_only_a_review_newer_than_the_last_audit_gets_its_results(
         (65, None, "{}"),
         (65, AUDITED, None),
         (None, AUDITED, "{}"),
+        (None, AUDITED, None),
         (None, None, "{}"),
     ],
 )
