@@ -1365,7 +1365,7 @@ def _stylesheet_href(html: str) -> str:
 
 async def test_browser_reuses_the_stylesheet_without_a_request(client: httpx.AsyncClient) -> None:
     """The URL in the page holds the hash of the content, so the browser may keep the file
-    for a year. A URL without the current hash is not kept: it can outlive its content."""
+    for a year. Under a URL without the current hash it asks the server before each reuse."""
     css = await client.get(_stylesheet_href((await client.get("/")).text))
 
     assert css.status_code == 200
@@ -1377,10 +1377,14 @@ async def test_browser_reuses_the_stylesheet_without_a_request(client: httpx.Asy
 async def test_changed_stylesheet_has_another_url(
     client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page of a new version never shows with the stylesheet of the previous one."""
-    before = _stylesheet_href((await client.get("/")).text)
-    (tmp_path / "dashboard.css").write_text("body { color: red; }")
+    """A page never shows with the previous stylesheet, also after an edit of the file
+    without a restart."""
     monkeypatch.setattr("agency_audit.web.app.STATIC_DIR", tmp_path)
+    stylesheet = tmp_path / "dashboard.css"
+    stylesheet.write_text("body { color: red; }")
+    before = _stylesheet_href((await client.get("/")).text)
+
+    stylesheet.write_text("body { color: blue; }")
 
     assert _stylesheet_href((await client.get("/")).text) != before
 
