@@ -1253,13 +1253,15 @@ async def _recent_audits(pool: asyncpg.Pool, limit: int = 15) -> list[dict[str, 
     (``claims.release_stale_claims``) changes neither, so the website keeps the
     date and result of the audit before it. Each website comes with its name,
     URL, score, error and the city of its display place (``_DISPLAY_PLACE``) with
-    the slugs of its page.
+    the slugs of its page. ``last_failed`` tells whether its last audit failed, by
+    the same test as its date, so an empty error counts as a failure too.
     """
     rows = await pool.fetch(
         f"""
         WITH recent AS (
             SELECT w.*, CASE WHEN w.audit_last_error IS NOT NULL THEN w.audit_failed_at
-                             ELSE w.last_audited_at END AS audited_at
+                             ELSE w.last_audited_at END AS audited_at,
+                   w.audit_last_error IS NOT NULL AS last_failed
             FROM websites w
             WHERE w.audit_status IN ('audited', 'failed')
         ), latest AS (
@@ -1269,7 +1271,7 @@ async def _recent_audits(pool: asyncpg.Pool, limit: int = 15) -> list[dict[str, 
             LIMIT $1
         )
         SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score,
-               w.last_audited_at, w.audit_last_error, w.audited_at,
+               w.last_audited_at, w.audit_last_error, w.last_failed, w.audited_at,
                ci.label AS city_label, ci.slug AS city_slug, co.slug AS country_slug
         FROM latest w{_DISPLAY_PLACE}
         ORDER BY w.audited_at DESC, w.id DESC

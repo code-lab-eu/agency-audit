@@ -3380,6 +3380,16 @@ async def test_recent_audits_lists_the_last_audit_of_each_website_newest_first(
         audit_last_error="Server <disconnected>",
         audit_failed_at=at("08:59"),
     )
+    # An exception without a message leaves an empty error.
+    await website(
+        "silent",
+        "audited",
+        score=33,
+        last_audited_at=at("08:00") - timedelta(days=10),
+        audit_attempts=1,
+        audit_last_error="",
+        audit_failed_at=at("08:55"),
+    )
     # Two claims newer than the last audit, which a killed tick left.
     await website(
         "released-ok", "auditing", score=62, last_audited_at=at("08:57"), audit_claimed_at=claimed
@@ -3411,6 +3421,7 @@ async def test_recent_audits_lists_the_last_audit_of_each_website_newest_first(
             "24 Dec, 08:58 Succeeded https://succeeded.example/ Sofia 41",
             "24 Dec, 08:57 Released-ok https://released-ok.example/ — 62",
             "24 Dec, 08:56 Released-failed https://released-failed.example/ — Failed",
+            "24 Dec, 08:55 Silent https://silent.example/ — Failed",
         ], url
         assert 'title="Server &lt;disconnected&gt;"><span class="audit-status-dot"' in section
         assert 'title="refused"' in section

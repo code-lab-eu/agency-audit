@@ -15,7 +15,7 @@
             </td>
             <td>{% if w.city_label %}<a class="text-decoration-none" href="/countries/{{ w.country_slug }}/{{ w.city_slug }}">{{ w.city_label }}</a>{% else %}—{% endif %}</td>
             <td class="text-nowrap">
-                {% if w.audit_last_error %}
+                {% if w.last_failed %}
                 <span class="audit-status audit-status-failed" title="{{ w.audit_last_error }}"><span class="audit-status-dot" aria-hidden="true"></span>Failed</span>
                 {% else %}{{ w.score | score_badge(w.last_audited_at) }}{% endif %}
             </td>
