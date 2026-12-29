@@ -422,15 +422,16 @@ Without `AGENCY_AUDIT_SESSION_SECRET` every restart of the dashboard ends the
 sessions, such as each reload of `--reload`.
 
 The Overview (`/`) shows the alert of each failed places refresh of an active
-country, and an alert that no tick has finished since the end of the last one
-once that is more than 2 hours ago (the limit of the Uptime Kuma monitor "Agency
-Audit tick"). Then come the websites discovered, audited, failed, waiting for
+country, and an alert with the end of the last tick once no tick has finished
+for more than 2 hours (the limit of the Uptime Kuma monitor "Agency Audit
+tick"). Then come the websites discovered, audited, failed, waiting for
 their audit (pending or auditing) and in Real Estate Radar, the cities covered
 of the active countries against the target of 20%, the city coverage of each
 active country, the score distribution, the websites audited last, with the
 result of their last audit, failed ones included, and the places discovered
-last. Its alerts, figures and lists reload every minute; `/api/stats` returns
-its figures as JSON.
+last. The tick alert, the figures and the two lists reload every minute, the
+alerts of failed refreshes with the page; `/api/stats` returns its figures as
+JSON.
 
 The page `/countries` lists every country in `discovery_rank` order: whether it
 is active (`countries.active`), a bar of its cities of at least
