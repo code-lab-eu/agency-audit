@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from agency_audit.cli import app
 from agency_audit.config import settings
+from agency_audit.loop.audits import store_audit_result
 from agency_audit.places import (
     Place,
     RebuildResult,
@@ -771,6 +772,53 @@ async def test_of_two_reviewers_linking_at_the_same_time_the_first_stays(
         )
         == 7
     )
+
+
+async def _review_audit(conn: asyncpg.Connection) -> tuple[object, ...]:
+    """The score, the date and the audit data of the only review."""
+    row = await conn.fetchrow("SELECT score, audited_at, audit_data FROM website_reviews")
+    assert row is not None
+    score, audited_at, audit_data = row
+    return score, audited_at, None if audit_data is None else json.loads(audit_data)
+
+
+async def test_the_review_keeps_the_audit_results_of_the_inclusion(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    """A later audit changes the website, not what the reviewer saw."""
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    await store_audit_result(fresh_db, recorded.website_id, {"platform": "wordpress"}, 65)
+    first_audit = await fresh_db.fetchval(
+        "SELECT last_audited_at FROM websites WHERE id = $1", recorded.website_id
+    )
+
+    assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    await store_audit_result(fresh_db, recorded.website_id, {"platform": "wix"}, 30)
+
+    website = await fresh_db.fetchrow(
+        "SELECT score, last_audited_at FROM websites WHERE id = $1", recorded.website_id
+    )
+    assert website["score"] == 30
+    assert website["last_audited_at"] > first_audit
+    assert await _review_audit(fresh_db) == (65, first_audit, {"platform": "wordpress"})
+
+
+async def test_the_review_of_a_website_without_an_audit_result_has_none(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    recorded = await record_place(
+        db_conn, _place("a", url="https://agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+
+    assert await link_phorge_task(db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+
+    assert await _review_audit(db_conn) == (None, None, None)
 
 
 async def test_link_phorge_task_of_a_missing_website_records_no_review(
