@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from html import unescape
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlencode
@@ -1345,15 +1346,47 @@ async def test_every_page_has_the_top_bar_and_a_page_header(
 async def test_pages_load_the_stylesheet_of_the_theme(client: httpx.AsyncClient) -> None:
     """The colours and text styles live in the stylesheet, not in an inline style."""
     html = (await client.get("/")).text
-    assert '<link rel="stylesheet" href="/static/dashboard.css">' in html
     assert '<link rel="stylesheet" href="https://rsms.me/inter/inter.css">' in html
     assert "<style>" not in html
 
-    css = await client.get("/static/dashboard.css")
+    css = await client.get(_stylesheet_href(html))
     assert css.status_code == 200
     assert css.headers["content-type"].startswith("text/css")
     assert "--aa-bg-canvas: #f6f7f9;" in css.text
     assert "--bs-primary: var(--aa-accent-default);" in css.text
+
+
+def _stylesheet_href(html: str) -> str:
+    """The URL of dashboard.css in the page *html*."""
+    match = re.search(r'<link rel="stylesheet" href="(/static/dashboard\.css[^"]*)">', html)
+    assert match
+    return match[1]
+
+
+async def test_browser_reuses_the_stylesheet_without_a_request(client: httpx.AsyncClient) -> None:
+    """The URL in the page holds the hash of the content, so the browser may keep the file
+    for a year. Under a URL without the current hash it asks the server before each reuse."""
+    css = await client.get(_stylesheet_href((await client.get("/")).text))
+
+    assert css.status_code == 200
+    assert css.headers["cache-control"] == "public, max-age=31536000, immutable"
+    for url in ("/static/dashboard.css", "/static/dashboard.css?v=0123456789ab"):
+        assert (await client.get(url)).headers["cache-control"] == "no-cache"
+
+
+async def test_changed_stylesheet_has_another_url(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page never shows with the previous stylesheet, also after an edit of the file
+    without a restart."""
+    monkeypatch.setattr("agency_audit.web.app.STATIC_DIR", tmp_path)
+    stylesheet = tmp_path / "dashboard.css"
+    stylesheet.write_text("body { color: red; }")
+    before = _stylesheet_href((await client.get("/")).text)
+
+    stylesheet.write_text("body { color: blue; }")
+
+    assert _stylesheet_href((await client.get("/")).text) != before
 
 
 async def _stylesheet_rules(client: httpx.AsyncClient) -> tuple[str, dict[str, str]]:
