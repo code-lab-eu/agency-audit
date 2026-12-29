@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import os
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -21,6 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from markupsafe import Markup
 from starlette.datastructures import QueryParams
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import Response
+from starlette.types import Scope
 
 from agency_audit import phorge
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
@@ -69,8 +73,48 @@ app.add_middleware(
     secret_key=settings.session_secret or secrets.token_urlsafe(32),
     https_only=settings.base_url.startswith("https://"),
 )
+
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _content_hash(path: Path) -> str:
+    """The hash of a static file in its URL. It is computed on every use, so that an edit
+    of the file changes its URL without a restart."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+
+
+def _static_url(name: str) -> str:
+    """The URL of the static file *name*, which changes with its content."""
+    return f"/static/{name}?v={_content_hash(STATIC_DIR / name)}"
+
+
+class VersionedStaticFiles(StaticFiles):
+    """Static files that a browser reuses for a year without a request, under the URL of
+    ``_static_url``: a changed file has another URL.
+
+    Under any other URL, such as one with the hash of a previous version, the browser
+    asks the server before it reuses its copy.
+    """
+
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        current = QueryParams(scope["query_string"]).get("v") == _content_hash(Path(full_path))
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if current else "no-cache"
+        )
+        return response
+
+
 # The stylesheet of the dashboard; the libraries and the font come from CDNs.
-app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+app.mount("/static", VersionedStaticFiles(directory=STATIC_DIR), name="static")
+templates.env.globals["static_url"] = _static_url
 
 
 # --- Template helpers ----------------------------------------------------------
