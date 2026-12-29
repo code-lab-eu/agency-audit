@@ -215,6 +215,28 @@ class TestPropertyCountCoverage:
         assert count > 0
         assert conf == 0.8
 
+    async def test_count_from_sitemap_index_that_lists_itself(self):
+        """A website that answers every sitemap URL with the same index is read once
+        per sub-sitemap; following it further kept a tick running for five days."""
+        index_xml = (
+            '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            "<sitemap><loc>https://example.com/sitemap1.xml</loc></sitemap>\n"
+            "<sitemap><loc>https://example.com/sitemap2.xml</loc></sitemap>\n"
+            "</sitemapindex>"
+        )
+        requested: list[str] = []
+
+        async def handler(req: httpx.Request) -> httpx.Response:
+            requested.append(req.url.path)
+            assert len(requested) <= 3, "an index in an index was followed"
+            return httpx.Response(200, text=index_xml, request=req)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            count, conf = await _count_from_sitemap("https://example.com/sitemap.xml", client)
+
+        assert (count, conf) == (0, 0.0)
+        assert requested == ["/sitemap.xml", "/sitemap1.xml", "/sitemap2.xml"]
+
     async def test_count_from_sitemap_index_dedup_multilingual(self):
         """_count_from_sitemap index deduplicates multilingual variants across sub-sitemaps.
 

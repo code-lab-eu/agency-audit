@@ -138,6 +138,7 @@ class TestSettingsDefaults:
         assert s.sitemap_timeout == 20
         assert s.socket_connect_timeout == 10
         assert s.audit_concurrency == 5
+        assert s.audit_max_seconds == 900
 
     def test_tick_defaults(self, cd_tmp_path, monkeypatch):
         for var in ("AGENCY_AUDIT_TICK_AUDIT_LIMIT", "AGENCY_AUDIT_REAUDIT_DAYS"):
