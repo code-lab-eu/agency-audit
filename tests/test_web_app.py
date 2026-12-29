@@ -44,7 +44,13 @@ from agency_audit.claims import release_stale_claims
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
-from agency_audit.reviews import NO_REVIEW, ReviewResult, reject_website
+from agency_audit.reviews import (
+    NO_REVIEW,
+    ReviewResult,
+    reject_website,
+    review_state,
+    withdraw_rejection,
+)
 from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
@@ -4181,6 +4187,65 @@ async def test_phorge_task_of_a_website_rejected_meanwhile_does_not_link_it(
     assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
     outcomes = await pool_conn.fetch("SELECT outcome FROM website_reviews")
     assert [r["outcome"] for r in outcomes] == ["rejected"]
+
+
+async def _reject_as_other_user(pool_conn: asyncpg.Connection, website_id: int) -> None:
+    result = await reject_website(
+        pool_conn,
+        website_id,
+        ["fake"],
+        None,
+        None,
+        OTHER_USER["phid"],
+        OTHER_USER["name"],
+        await review_state(pool_conn, website_id),
+    )
+    assert result is ReviewResult.STORED
+
+
+async def test_phorge_task_of_a_rejected_website_makes_no_conduit_call(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """A website rejected before the request is refused before Phorge is asked."""
+    await _reject_as_other_user(pool_conn, _seed_bg_website)
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert response.status_code == 200
+    assert "The website is rejected: withdraw the rejection to include it." in response.text
+    conduit.maniphest_search.assert_not_awaited()
+    conduit.maniphest_edit.assert_not_awaited()
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
+    outcomes = await pool_conn.fetch("SELECT outcome FROM website_reviews")
+    assert [r["outcome"] for r in outcomes] == ["rejected"]
+
+
+async def test_phorge_task_of_a_website_whose_rejection_is_withdrawn_links_it(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    await _reject_as_other_user(pool_conn, _seed_bg_website)
+    result = await withdraw_rejection(
+        pool_conn,
+        _seed_bg_website,
+        OTHER_USER["phid"],
+        OTHER_USER["name"],
+        await review_state(pool_conn, _seed_bg_website),
+    )
+    assert result is ReviewResult.STORED
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert f'href="{settings.phorge_url}/T1500"' in response.text
+    conduit.maniphest_edit.assert_awaited_once()
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (1500, "PHID-TASK-new")
 
 
 # ──────────────────────────────────────────────────────────────────────

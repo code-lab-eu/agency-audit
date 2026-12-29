@@ -39,7 +39,7 @@ from agency_audit.places import (
     link_phorge_task,
     remove_identity_override,
 )
-from agency_audit.reviews import review_state
+from agency_audit.reviews import latest_review
 from agency_audit.urls import OVERRIDE_RULES
 from agency_audit.web import auth
 from agency_audit.web.templating import templates
@@ -1146,9 +1146,10 @@ async def _included_review(conn: asyncpg.Connection, website_id: int) -> dict[st
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
     """The website page of *website_id*: the website, its cities, its places, whether
     a source found it (``found``), the review that included it (``review``, see
-    :func:`_included_review`) and its review state (``review_state``, see
-    :class:`agency_audit.reviews.ReviewState`); ``None`` when the website does not
-    exist."""
+    :func:`_included_review`), its review state (``review_state``, see
+    :class:`agency_audit.reviews.ReviewState`) and whether it is rejected
+    (``rejected``, see :class:`agency_audit.reviews.LatestReview`); ``None`` when
+    the website does not exist."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
@@ -1201,7 +1202,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         )
 
         review = await _included_review(conn, website_id)
-        state = await review_state(conn, website_id)
+        latest = await latest_review(conn, website_id)
 
     import json
 
@@ -1215,7 +1216,8 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
         "review": review,
-        "review_state": state,
+        "review_state": latest.state,
+        "rejected": latest.rejected,
     }
 
 
@@ -1573,9 +1575,11 @@ async def htmx_phorge_task(request: Request, website_id: int):
     The website is linked only in the review state that the request read at its
     start (:func:`agency_audit.places.link_phorge_task`).  A website that another
     reviewer included meanwhile keeps that inclusion, which the answer shows; one
-    that another reviewer rejected meanwhile stays unlinked.  Two requests at the
-    same time can both create a task in Phorge: when the task stored is another
-    one, a warning names both.
+    that another reviewer rejected meanwhile stays unlinked.  A website that is
+    already rejected when the request starts is refused before any Conduit call,
+    so that no task is created for it.  Two requests at the same time can both
+    create a task in Phorge: when the task stored is another one, a warning names
+    both.
     """
     user = auth.signed_in_user(request)
     if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
@@ -1594,6 +1598,8 @@ async def htmx_phorge_task(request: Request, website_id: int):
 
     if website["phorge_task_id"] is not None:
         return render(task_id=website["phorge_task_id"], review=data["review"])
+    if data["rejected"]:
+        return render(error="The website is rejected: withdraw the rejection to include it.")
     if not settings.phorge_api_token:
         return render(error="No Phorge API token configured")
     if website["audit_status"] != "audited":

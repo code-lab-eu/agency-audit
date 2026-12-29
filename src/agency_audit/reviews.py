@@ -170,17 +170,10 @@ async def _latest_review(conn: asyncpg.Connection, website_id: int) -> asyncpg.R
     return row
 
 
-async def review_state(conn: asyncpg.Connection, website_id: int) -> ReviewState:
-    """The review state of the website *website_id*, without a lock: what a page shows."""
-    return _state(await _latest_review(conn, website_id))
-
-
 @dataclass(frozen=True)
-class LockedWebsite:
-    """A website locked by :func:`lock_website`: its Phorge task and its latest review
-    (``latest``, ``None`` without a review)."""
+class LatestReview:
+    """The latest review of a website (``latest``, ``None`` without a review)."""
 
-    phorge_task_id: int | None
     latest: asyncpg.Record | None
 
     @property
@@ -196,6 +189,23 @@ class LockedWebsite:
             and self.latest["outcome"] == "rejected"
             and self.latest["withdrawn_at"] is None
         )
+
+
+async def latest_review(conn: asyncpg.Connection, website_id: int) -> LatestReview:
+    """The latest review of the website *website_id*, without a lock: what a page shows."""
+    return LatestReview(await _latest_review(conn, website_id))
+
+
+async def review_state(conn: asyncpg.Connection, website_id: int) -> ReviewState:
+    """The review state of the website *website_id*, without a lock: what a page shows."""
+    return (await latest_review(conn, website_id)).state
+
+
+@dataclass(frozen=True)
+class LockedWebsite(LatestReview):
+    """A website locked by :func:`lock_website`: its latest review and its Phorge task."""
+
+    phorge_task_id: int | None
 
 
 async def lock_website(conn: asyncpg.Connection, website_id: int) -> LockedWebsite | None:
@@ -214,7 +224,10 @@ async def lock_website(conn: asyncpg.Connection, website_id: int) -> LockedWebsi
     )
     if website is None:
         return None
-    return LockedWebsite(website["phorge_task_id"], await _latest_review(conn, website_id))
+    return LockedWebsite(
+        latest=await _latest_review(conn, website_id),
+        phorge_task_id=website["phorge_task_id"],
+    )
 
 
 def _text(value: str | None) -> str | None:
