@@ -1730,6 +1730,7 @@ async def test_htmx_audit_website_failure_marks_failed(
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert row["audit_status"] == "failed"
     assert row["audit_last_error"] == "Server disconnected"
+    assert row["audit_failed_at"] is not None
     assert row["audit_attempts"] == 1
 
 
@@ -1750,6 +1751,7 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert (row["audit_status"], row["score"]) == ("audited", 42)
+    assert row["audit_failed_at"] is not None
 
     row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert 'title="Last audit failed: Server &lt;disconnected&gt;"' in row_html
@@ -1774,6 +1776,8 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
     row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert ">77<" in row_html
     assert "Last audit failed" not in row_html
+    row = await _fetch_website(pool_conn, _seed_bg_website)
+    assert (row["audit_last_error"], row["audit_failed_at"]) == (None, None)
     assert "Last Audit Error" not in (await client.get(f"/website/{_seed_bg_website}")).text
 
 
@@ -1798,10 +1802,11 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
             42,
             "db gone",
         )
+        assert row["audit_failed_at"] is not None
 
         await pool_conn.execute(
             "UPDATE websites SET audit_status = 'failed', audit_attempts = 3,"
-            " audit_last_error = NULL WHERE id = $1",
+            " audit_last_error = NULL, audit_failed_at = NULL WHERE id = $1",
             _seed_bg_website,
         )
         await client.post(f"/htmx/website/{_seed_bg_website}/audit")
@@ -1810,7 +1815,8 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
 
         await pool_conn.execute(
             "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL,"
-            " audit_attempts = 0, audit_last_error = NULL WHERE id = $1",
+            " audit_attempts = 0, audit_last_error = NULL, audit_failed_at = NULL"
+            " WHERE id = $1",
             _seed_bg_website,
         )
         await client.post(f"/htmx/website/{_seed_bg_website}/audit")

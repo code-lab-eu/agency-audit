@@ -208,11 +208,14 @@ class TestRetry:
         await mark_failed_website(ws["id"], "test error message")
 
         row = await pool_conn.fetchrow(
-            "SELECT audit_status, audit_last_error, audit_attempts FROM websites WHERE id = $1",
+            "SELECT audit_status, audit_last_error, audit_attempts,"
+            " audit_failed_at > now() - interval '1 minute' AS failed_now"
+            " FROM websites WHERE id = $1",
             ws["id"],
         )
         assert row["audit_status"] == "failed"
         assert row["audit_last_error"] == "test error message"
+        assert row["failed_now"]
         # audit_attempts was 1, should now be 2 (incremented)
         assert row["audit_attempts"] == 2
 

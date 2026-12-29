@@ -393,7 +393,8 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     # Its re-audits failed 3 times in a row (agency_audit.loop.audits).
     await db_conn.execute(
         "UPDATE websites SET audit_status = 'failed', last_audited_at = now(),"
-        " audit_attempts = 3, audit_last_error = 'timeout' WHERE id = $1",
+        " audit_attempts = 3, audit_last_error = 'timeout', audit_failed_at = now()"
+        " WHERE id = $1",
         linked,
     )
 
@@ -407,10 +408,11 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     # failed one: a stale claim of that audit returns it to pending
     # (agency_audit.claims), and claim_websites takes it again.
     row = await db_conn.fetchrow(
-        "SELECT last_audited_at, audit_attempts, audit_last_error FROM websites WHERE id = $1",
+        "SELECT last_audited_at, audit_attempts, audit_last_error, audit_failed_at"
+        " FROM websites WHERE id = $1",
         linked,
     )
-    assert tuple(row) == (None, 0, None)
+    assert tuple(row) == (None, 0, None, None)
 
 
 async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_places(

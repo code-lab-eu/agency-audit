@@ -1040,7 +1040,8 @@ async def _run_website_audit(website_id: int, url: str) -> None:
             await conn.execute(
                 "UPDATE websites SET audit_status = CASE WHEN last_audited_at IS NULL"
                 " OR audit_attempts >= 3 THEN 'failed' ELSE 'audited' END,"
-                " audit_last_error = $1 WHERE id = $2 AND audit_status = 'auditing'",
+                " audit_last_error = $1, audit_failed_at = now()"
+                " WHERE id = $2 AND audit_status = 'auditing'",
                 str(exc)[:500],
                 website_id,
             )
