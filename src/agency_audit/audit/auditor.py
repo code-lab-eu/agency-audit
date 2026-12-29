@@ -32,6 +32,7 @@ import httpx
 
 from agency_audit.audit.anti_scraping import detect_anti_scraping
 from agency_audit.audit.api_detection import detect_api
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.listing_quality import assess_listing_quality
 from agency_audit.audit.models import AuditData
 from agency_audit.audit.platform_detection import detect_platform, platform_label
@@ -73,12 +74,10 @@ def _detect_language(html_text: str, headers: httpx.Headers) -> str | None:
         return content_lang.split(",")[0].strip().lower()
 
     # Check <html lang="...">
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
     html_el = tree.css_first("html")
     if html_el:
-        lang = html_el.attributes.get("lang", "")
+        lang: str | None = html_el.attributes.get("lang")
         if lang:
             return lang.strip().lower()[:2]
 

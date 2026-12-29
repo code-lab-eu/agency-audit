@@ -14,6 +14,7 @@ import re
 
 import httpx
 
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.models import AntiScrapingResult
 from agency_audit.config import settings
 
@@ -95,9 +96,7 @@ def _check_cloudflare_body(html_text: str) -> bool:
 
 def _check_js_only_rendering(html_text: str) -> bool:
     """Detect JS-only rendering: page has minimal content and JS requirements."""
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
     body = tree.css_first("body")
     if body is None:
         # selectolax may auto-add body to incomplete HTML, so also check

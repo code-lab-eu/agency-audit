@@ -14,6 +14,7 @@ import re
 
 import httpx
 
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.models import ApiDetectionResult
 from agency_audit.config import settings
 
@@ -96,9 +97,7 @@ def _check_jsonld_structured_data(html_text: str) -> tuple[bool, list[str]]:
     Returns:
         (has_realestate_jsonld, list of schema types found)
     """
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
     scripts = tree.css('script[type="application/ld+json"]')
 
     found_types = []

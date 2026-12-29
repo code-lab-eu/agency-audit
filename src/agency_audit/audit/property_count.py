@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.models import PropertyCountResult
 from agency_audit.config import settings
 
@@ -102,14 +103,8 @@ def _count_from_html(html_text: str) -> tuple[int, float]:
     Returns:
         (count, confidence) — confidence is 0.0-1.0.
     """
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
-
     # Try to find a count in visible text (not script tags)
-    from selectolax.parser import HTMLParser as _HP
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
 
     # Get visible text (remove script/style content)
     for script_tag in tree.css("script"):
@@ -140,7 +135,7 @@ def _count_from_html(html_text: str) -> tuple[int, float]:
     # Check JSON data embedded in page (lower confidence)
     json_patterns = [p for p in LISTING_COUNT_PATTERNS if p.startswith('"')]
     # Re-parse original HTML to get script tags (we decomposed them above)
-    orig_tree = _HP(html_text)
+    orig_tree = parse_html(html_text)
     scripts = orig_tree.css("script")
     for script in scripts:
         text = script.text()
@@ -157,14 +152,12 @@ def _count_from_html(html_text: str) -> tuple[int, float]:
 
 def _find_listing_page_url(base_url: str, html_text: str) -> str | None:
     """Find a listing page URL from the homepage HTML."""
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
 
     # Check nav links for listing page patterns
     for pattern in LISTING_PATH_PATTERNS:
         for link in tree.css("a"):
-            href = link.attributes.get("href", "")
+            href: str | None = link.attributes.get("href")
             if href and re.search(pattern, href, re.IGNORECASE):
                 if href.startswith("http"):
                     return href
@@ -205,9 +198,7 @@ async def _count_from_sitemap(
                 return 0, 0.0
 
             # Parse sub-sitemaps
-            from selectolax.parser import HTMLParser
-
-            tree = HTMLParser(content)
+            tree = parse_html(content)
             sub_sitemaps = []
             for loc in tree.css("sitemap > loc"):
                 url = loc.text(strip=True)

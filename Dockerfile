@@ -4,13 +4,6 @@ FROM python:3.15-slim AS builder
 
 WORKDIR /build
 
-# Install build tools: selectolax 0.4 has no pre-built wheel for
-# Python 3.15 and needs compilation from source (its 1.0 removes the
-# Modest parser, selectolax.parser.HTMLParser, that the audits use).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential \
-    && rm -rf /var/lib/apt/lists/*
-
 # Copy project files needed for installation
 COPY pyproject.toml ./
 COPY requirements.txt ./

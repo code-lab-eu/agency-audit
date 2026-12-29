@@ -516,8 +516,7 @@ stops, so that the change can be reviewed and staged.
 To run `agency-audit` on the host rather than in the Compose stack, you need
 Python 3.15+, [uv](https://docs.astral.sh/uv/) and a PostgreSQL 16+ server with
 the `agency_audit` database. uv takes the Python version from `.python-version`,
-so a new worktree needs no `UV_PYTHON`; a C compiler, such as gcc, builds
-selectolax, which has no wheel for 3.15. `docker compose up -d postgres` starts
+so a new worktree needs no `UV_PYTHON`. `docker compose up -d postgres` starts
 one on `localhost:5432`; the values of `.env.example` are its credentials.
 
 ```bash

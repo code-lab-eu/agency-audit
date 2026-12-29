@@ -37,8 +37,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote
 
-from selectolax.parser import HTMLParser
-
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.models import PlatformResult
 
 
@@ -122,7 +121,7 @@ def platform_label(platform_id: str | None) -> str | None:
 
 def _hosts(html_text: str) -> list[str]:
     """Return the hosts named in the URL-decoded src, href and srcset attributes."""
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
     hosts: set[str] = set()
     for element in tree.css(", ".join(f"[{name}]" for name in _URL_ATTRIBUTES)):
         for name in _URL_ATTRIBUTES:

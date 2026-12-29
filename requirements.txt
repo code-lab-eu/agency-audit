@@ -221,7 +221,7 @@ rpds-py==2026.5.1
     #   referencing
 secretstorage==3.5.0
     # via keyring
-selectolax==0.4.10
+selectolax==1.0.2
     # via agency-audit (pyproject.toml)
 shellingham==1.5.4
     # via typer
