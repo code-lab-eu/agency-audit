@@ -213,7 +213,7 @@
         <div class="card mb-3">
             <div class="card-header">Real Estate Radar</div>
             <div class="card-body">
-                {% with website_id = data.website.id, task_id = data.website.phorge_task_id, audited = data.website.audit_status == 'audited' %}{% include "_phorge_task.html" %}{% endwith %}
+                {% with website_id = data.website.id, task_id = data.website.phorge_task_id, review = data.review, audited = data.website.audit_status == 'audited' %}{% include "_phorge_task.html" %}{% endwith %}
             </div>
         </div>
         {% endif %}

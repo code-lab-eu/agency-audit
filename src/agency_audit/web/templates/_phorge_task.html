@@ -1,7 +1,11 @@
 <div id="phorge-task" class="d-flex flex-column align-items-start gap-2">
 {% if task_id %}
 {{ radar_tag(task_id) }}
+{% if review %}
+<p class="mb-0">Included by {{ review.reviewer_name }} on {{ review.reviewed_at | long_date }}.</p>
+{% else %}
 <p class="mb-0 text-secondary">Included before reviews were recorded.</p>
+{% endif %}
 {% elif matches %}
 <p class="mb-0"><span class="text-warning">Several tasks match:</span>
 {% for m in matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>

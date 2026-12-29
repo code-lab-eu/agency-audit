@@ -48,8 +48,9 @@ Maps discovery is removed and will not return: the Google Maps Platform Terms
 allow storing no Places content, so no code may call a Google Maps API.
 
 The one exception is the link between a website and its Phorge scraping task
-(`websites.phorge_task_id`, `phorge_task_phid`): it records a person's decision
-to scrape that website. Every change keeps it on the same website.
+(`websites.phorge_task_id`, `phorge_task_phid`), with the review that included
+the website (`website_reviews`): they record a person's decision to scrape that
+website, and who made it when. Every change keeps them on the same website.
 
 ## QA gate
 

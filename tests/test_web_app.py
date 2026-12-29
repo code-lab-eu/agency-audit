@@ -20,7 +20,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from html import unescape
 from html.parser import HTMLParser
@@ -41,7 +41,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
-from agency_audit.places import Place, record_place, refresh_places
+from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
 from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
@@ -50,6 +50,7 @@ from agency_audit.web.app import (
     _audit_status,
     _count,
     _day_month,
+    _long_date,
     _percent,
     _platform_tag,
     _population,
@@ -77,10 +78,10 @@ def _session_cookie(session: dict[str, Any]) -> str:
     return signer.sign(base64.b64encode(json.dumps(session).encode())).decode()
 
 
-def _app_client(*, signed_in: bool) -> httpx.AsyncClient:
+def _app_client(*, signed_in: bool, user: dict[str, str] = USER) -> httpx.AsyncClient:
     """A client that runs the app on the test's event loop, with the session of
-    :data:`USER` when *signed_in*, else without a session."""
-    cookies = {"session": _session_cookie({"user": USER})} if signed_in else None
+    *user* when *signed_in*, else without a session."""
+    cookies = {"session": _session_cookie({"user": user})} if signed_in else None
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver", cookies=cookies
     )
@@ -3433,11 +3434,26 @@ INCLUDED_BEFORE_REVIEWS = "Included before reviews were recorded."
 INCLUDED_ONCE_AUDITED = "This website can be included once it is audited."
 
 
+#: The user of a second session, who sees what the user of ``client`` did.
+OTHER_USER = {"phid": "PHID-USER-pieter", "name": "Pieter Frenssen"}
+
+
 async def _link(pool_conn: asyncpg.Connection, website_id: int) -> None:
     await pool_conn.execute(
         "UPDATE websites SET phorge_task_id = 1426, phorge_task_phid = 'PHID-TASK-x' WHERE id = $1",
         website_id,
     )
+
+
+async def _included_on(pool_conn: asyncpg.Connection) -> str:
+    """The date of an inclusion now, as the card shows it, e.g. ``22 December 2026``."""
+    return _long_date(await pool_conn.fetchval("SELECT now()"))
+
+
+def test_long_date_is_the_date_in_utc_with_the_month_in_full() -> None:
+    assert _long_date(datetime(2026, 12, 22, 9, 5, tzinfo=UTC)) == "22 December 2026"
+    late_in_the_azores = datetime(2026, 12, 31, 23, 30, tzinfo=timezone(timedelta(hours=-1)))
+    assert _long_date(late_in_the_azores) == "1 January 2027"
 
 
 async def test_website_page_shows_phorge_button(
@@ -3553,12 +3569,125 @@ async def test_phorge_task_one_match_is_stored(
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert f'href="{settings.phorge_url}/T1426"' in response.text
-    assert INCLUDED_BEFORE_REVIEWS in response.text
+    included_on = await _included_on(pool_conn)
+    assert f"Included by Ana Ivanova on {included_on}." in response.text
+    assert INCLUDED_BEFORE_REVIEWS not in response.text
     conduit.maniphest_search.assert_awaited_once_with(
         {"projects": [settings.phorge_project_phid], "query": "test-bg.example.com"}
     )
     conduit.maniphest_edit.assert_not_awaited()
     assert await _phorge_task(pool_conn, _seed_bg_website) == (1426, "PHID-TASK-1426")
+
+
+async def test_an_inclusion_shows_its_reviewer_and_date_to_another_user(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """Ana includes the website; Pieter, signed in on his own, sees her name and the date."""
+    await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    async with _app_client(signed_in=True, user=OTHER_USER) as other:
+        html = (await other.get(f"/website/{_seed_bg_website}")).text
+
+    assert f'href="{settings.phorge_url}/T1500"' in html
+    included_on = await _included_on(pool_conn)
+    assert f"Included by Ana Ivanova on {included_on}." in html
+    assert "Pieter Frenssen" in html  # the top bar of his session
+    assert INCLUDED_BEFORE_REVIEWS not in html
+    review = await pool_conn.fetchrow(
+        "SELECT outcome, reviewer_phid, reviewer_name FROM website_reviews WHERE website_id = $1",
+        _seed_bg_website,
+    )
+    assert tuple(review) == ("included", USER["phid"], USER["name"])
+
+
+async def test_website_page_shows_the_date_of_the_inclusion_in_utc(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+) -> None:
+    """A website waiting for a new audit still shows its inclusion, dated in UTC."""
+    await _link(pool_conn, _seed_bg_website)
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
+    )
+    await pool_conn.execute(
+        "INSERT INTO website_reviews"
+        " (website_id, outcome, reviewer_phid, reviewer_name, reviewed_at)"
+        " VALUES ($1, 'included', 'PHID-USER-pieter', 'Pieter Frenssen',"
+        " '2026-12-22 23:30-02')",
+        _seed_bg_website,
+    )
+
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert "Included by Pieter Frenssen on 23 December 2026." in html
+    assert INCLUDED_BEFORE_REVIEWS not in html
+
+
+async def test_phorge_task_already_linked_shows_its_reviewer(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    await link_phorge_task(
+        pool_conn, _seed_bg_website, 1426, "PHID-TASK-1426", OTHER_USER["phid"], OTHER_USER["name"]
+    )
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert f'href="{settings.phorge_url}/T1426"' in response.text
+    included_on = await _included_on(pool_conn)
+    assert f"Included by Pieter Frenssen on {included_on}." in response.text
+    conduit.maniphest_search.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("stored", "warned"), [(1499, True), (1500, False)])
+async def test_phorge_task_of_a_website_included_meanwhile_shows_that_inclusion(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    stored: int,
+    warned: bool,
+) -> None:
+    """Another reviewer included the website while the task was created: the first
+    reviewer stays, and a task other than the one stored is reported as a duplicate."""
+
+    async def create_while_another_reviewer_includes_the_website(*args: Any) -> PhorgeTask:
+        await link_phorge_task(
+            pool_conn,
+            _seed_bg_website,
+            stored,
+            f"PHID-TASK-{stored}",
+            OTHER_USER["phid"],
+            OTHER_USER["name"],
+        )
+        return PhorgeTask(1500, "PHID-TASK-new")
+
+    conduit.maniphest_edit.side_effect = create_while_another_reviewer_includes_the_website
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert f'href="{settings.phorge_url}/T{stored}"' in response.text
+    included_on = await _included_on(pool_conn)
+    assert f"Included by Pieter Frenssen on {included_on}." in response.text
+    assert "Ana Ivanova on" not in response.text
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (stored, f"PHID-TASK-{stored}")
+    reviewers = await pool_conn.fetch("SELECT reviewer_name FROM website_reviews")
+    assert [r["reviewer_name"] for r in reviewers] == ["Pieter Frenssen"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    duplicate = [w for w in warnings if "duplicate" in w]
+    assert bool(duplicate) == warned
+    assert all("T1499" in w and "T1500" in w for w in duplicate)
 
 
 async def test_phorge_task_on_a_branch_subdomain_finds_the_domain_task(
