@@ -9,7 +9,7 @@ changed frames again.
 | File | Shows |
 |---|---|
 | `foundations.png` | Text styles |
-| `components.png` | Components: score badge, status, platform tag, In Real Estate Radar tag, button, filter trigger, search field, navigation tab, dropdown option, website table header and row, stat card, user, user menu, alert, sign-in card, detail row, Real Estate Radar card, Rejected tag, checkbox, text field, earlier review, earlier reviews, rejection form |
+| `components.png` | Components: score badge, status, platform tag, In Real Estate Radar tag, button, filter trigger, search field, navigation tab, dropdown option, website table header and row, stat card, Audited card, user, user menu, alert, sign-in card, detail row, Real Estate Radar card, Rejected tag, checkbox, text field, earlier review, earlier reviews, rejection form |
 | `sign-in.png` | The sign-in page |
 | `sign-in-messages.png` | The sign-in card after a sign-out, at the end of a session, after a cancelled and after a failed sign-in |
 | `user-menu.png` | The top bar with the user menu open |
@@ -22,7 +22,9 @@ changed frames again.
 | `websites.png` | `/websites` with a filter set |
 | `websites-platform-filter.png` | `/websites` with the Platform filter open |
 | `websites-in-radar-filter.png` | The In Real Estate Radar filter, open |
-| `overview.png` | `/` with a failed places refresh |
+| `overview.png` | `/` |
+| `overview-no-tick-finished.png` | `/` when no tick has finished for 2 hours |
+| `overview-refresh-failed.png` | The alert above the stat cards after a failed places refresh |
 | `overview-refresh-retry-queued.png` | The refresh alert after "Retry at the next tick" |
 
 Figures and names in the frames are sample values.
@@ -38,7 +40,7 @@ The FigCraft variables, one CSS custom property each.
 | `bg/sunken` | `#F1F3F5` | Table header rows, bar tracks |
 | `bg/hover` | `#F3F5F7` | Hovered rows and options |
 | `border/default` | `#E3E6EA` | Card and row borders |
-| `border/strong` | `#CDD2D8` | Inputs, secondary buttons |
+| `border/strong` | `#CDD2D8` | Inputs, secondary buttons; websites that wait for their audit |
 | `text/primary` | `#111827` | Body text, figures |
 | `text/secondary` | `#4B5563` | Labels, subtitles |
 | `text/muted` | `#5F6673` | Captions, table header labels |
@@ -95,3 +97,12 @@ Spacing is a multiple of 2 px; corner radii are 4, 6, 8 or fully round.
 - Overview: a failed places refresh shows as an alert with a "Retry at the next
   tick" button; progress is the city coverage per country (cities with a website
   in Real Estate Radar) against its target of 20 %.
+- Overview: an alert says since when no tick has finished, once that is 2 hours
+  ago. The date of the last audit does not trigger it: that date is also old
+  when no website is due. The alert has no button, because the dashboard cannot
+  start a tick.
+- The bar of the Audited card shows the audited, failed and waiting websites as
+  parts of the websites discovered. The card leaves out the time of the last
+  audit, which "Recently audited websites" shows.
+- "Recently audited websites" lists failed audits too, so that a tick whose
+  audits all fail does not look like a tick without audits.
