@@ -3685,8 +3685,9 @@ async def test_phorge_task_of_a_website_included_meanwhile_shows_that_inclusion(
     reviewers = await pool_conn.fetch("SELECT reviewer_name FROM website_reviews")
     assert [r["reviewer_name"] for r in reviewers] == ["Pieter Frenssen"]
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    duplicate = [w for w in warnings if "T1499" in w and "T1500" in w]
+    duplicate = [w for w in warnings if "duplicate" in w]
     assert bool(duplicate) == warned
+    assert all("T1499" in w and "T1500" in w for w in duplicate)
 
 
 async def test_phorge_task_on_a_branch_subdomain_finds_the_domain_task(
