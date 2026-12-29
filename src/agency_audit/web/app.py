@@ -1322,7 +1322,7 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
     return (
         f"Websites rebuilt: {rebuilt.places_rekeyed} places re-keyed, "
         f"{rebuilt.places_deleted} places on excluded domains deleted, "
-        f"{rebuilt.websites_moved} websites of agencies in Real Estate Radar moved, "
+        f"{rebuilt.websites_moved} reviewed websites moved, "
         f"{rebuilt.websites_deleted} websites deleted, {rebuilt.websites_created} created."
     )
 

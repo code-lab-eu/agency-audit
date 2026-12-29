@@ -1160,6 +1160,26 @@ async def test_website_page_of_a_website_without_places_says_no_source_finds_it(
     ) in html
 
 
+async def test_website_page_of_a_rejected_website_without_places_says_it_was_reviewed(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """A rejected website stays when its places are gone (agency_audit.places.rebuild_websites)."""
+    website_id = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label)"
+        " VALUES ('https://gone-test.example.com/', 'gone-test.example.com', 'Gone')"
+        " RETURNING id"
+    )
+    result = await reject_website(
+        pool_conn, website_id, ["fake"], None, None, "PHID-USER-anna", "Anna Peeters", NO_REVIEW
+    )
+    assert result is ReviewResult.STORED
+
+    html = (await client.get(f"/website/{website_id}")).text
+
+    assert "No longer found by any source. This website is kept because it was reviewed." in html
+    assert "kept because its agency is in Real Estate Radar" not in html
+
+
 async def test_website_with_a_phorge_task_stays_in_its_lists_when_no_source_finds_it(
     fresh_db: asyncpg.Connection,
 ) -> None:
