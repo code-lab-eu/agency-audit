@@ -40,9 +40,17 @@ from starlette.datastructures import QueryParams
 from starlette.middleware.sessions import SessionMiddleware
 
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
+from agency_audit.claims import release_stale_claims
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
+from agency_audit.reviews import (
+    NO_REVIEW,
+    ReviewResult,
+    reject_website,
+    review_state,
+    withdraw_rejection,
+)
 from agency_audit.sources import due_refresh, store_failure, store_refresh
 from agency_audit.web.app import (
     WebsiteFilters,
@@ -377,12 +385,14 @@ def _coverage_rows(html: str) -> dict[str, str]:
 
 
 def _stat_cards(html: str) -> dict[str, tuple[str, str]]:
-    """The figure and the caption of each stat card in *html*, by its label."""
+    """The figure and the text below it of each stat card in *html*, by its label: the
+    caption, or the text of the bar of the Audited card for screen readers and its
+    legend."""
     return {
-        label: (_text(figure), _text(caption))
-        for label, figure, caption in re.findall(
+        label: (_text(figure), _text(below))
+        for label, figure, below in re.findall(
             r'<div class="stat-label">(.*?)</div>\s*<div class="stat-figure">(.*?)</div>'
-            r'\s*<div class="stat-caption">(.*?)</div>',
+            r"(.*?)</div></div>",
             html,
             re.DOTALL,
         )
@@ -421,13 +431,69 @@ async def test_overview_lists_the_city_coverage_of_each_active_country(
         assert "Cities covered · target 20 %" in html
         assert _stat_cards(html) == {
             "Websites discovered": ("1", "in 4 countries and 21 cities"),
-            "Audited": ("1", "100 % of the websites discovered"),
+            "Audited": (
+                "1",
+                "1 audited, 0 failed and 0 waiting of 1 websites discovered 0 failed 0 waiting",
+            ),
             "Cities covered": ("1", "5 % of 21 cities, target 20 %"),
             "Average score": ("61.0", "of the audited websites, out of 100"),
             "In Real Estate Radar": ("1", "websites chosen for Real Estate Radar"),
         }
         assert "chart" not in html.lower()
         assert "<canvas" not in html
+
+
+async def _log_tick(conn: asyncpg.Connection, run_type: str, ago: timedelta) -> datetime:
+    """Write the ``audit_log`` row of a run of *run_type* that finished *ago*, as
+    ``loop/tracking.py`` writes it at the end of the run; return its end, to the
+    minute."""
+    finished_at = (datetime.now(UTC) - ago).replace(second=0, microsecond=0)
+    await conn.execute(
+        "INSERT INTO audit_log (run_type, started_at, finished_at, duration_seconds)"
+        " VALUES ($1, $2::timestamptz - interval '20 seconds', $2, 20)",
+        run_type,
+        finished_at,
+    )
+    return finished_at
+
+
+def _tick_alert(html: str) -> str | None:
+    """The text of the alert that no tick has finished in *html*, or None."""
+    match = re.search(
+        r'<div class="alert alert-danger tick-alert" role="alert" id="tick-alert">(.*?)</div>',
+        html,
+        re.DOTALL,
+    )
+    return _text(match[1]) if match else None
+
+
+async def test_overview_says_since_when_no_tick_has_finished(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The alert names the end of the last tick once it is more than 2 hours ago, above
+    the stat cards; a newer run of another kind changes nothing, and without any tick,
+    as in a new installation, there is no alert."""
+
+    async def alerts() -> list[str | None]:
+        return [_tick_alert((await client.get(url)).text) for url in ("/", "/htmx/stats")]
+
+    # A run of another kind is not a tick.
+    await _log_tick(pool_conn, "audit", timedelta(hours=5))
+    assert await alerts() == [None, None]
+
+    last_tick = await _log_tick(pool_conn, "tick", timedelta(hours=3))
+    await _log_tick(pool_conn, "tick", timedelta(hours=4))
+    await _log_tick(pool_conn, "audit", timedelta(minutes=5))
+    expected = (
+        f"No tick has finished since {last_tick.day} {last_tick:%b %Y, %H:%M}. One normally"
+        " finishes every hour, so audits and places refreshes may have stopped."
+    )
+    assert await alerts() == [expected, expected]
+    html = (await client.get("/")).text
+    assert html.index('id="tick-alert"') < html.index('class="stat-label"')
+
+    await _log_tick(pool_conn, "tick", timedelta(hours=1))
+    assert await alerts() == [None, None]
 
 
 async def test_overview_shows_the_failed_refreshes_of_the_active_countries(
@@ -458,13 +524,16 @@ async def test_overview_shows_the_failed_refreshes_of_the_active_countries(
     assert "Germany" not in html
 
 
-async def test_overview_reloads_its_stats_and_places_every_minute(
+async def test_overview_reloads_its_stats_audits_and_places_every_minute(
     client: httpx.AsyncClient,
 ) -> None:
-    """The stats and the places discovered last reload every 60 seconds, without a button."""
+    """The stats, the websites audited last and the places discovered last reload every
+    60 seconds, without a button."""
     html = (await client.get("/")).text
 
     assert '<div id="overview-stats" hx-get="/htmx/stats" hx-trigger="every 60s">' in html
+    assert '<div id="recent-audits" hx-get="/htmx/recent-audits" hx-trigger="every 60s">' in html
+    assert html.index('id="recent-audits"') < html.index('id="recent-activity"')
     assert (
         '<div id="recent-activity" hx-get="/htmx/recent-activity" hx-trigger="every 60s">' in html
     )
@@ -472,6 +541,51 @@ async def test_overview_reloads_its_stats_and_places_every_minute(
     main = html.split('<main class="page">', 1)[1]
     assert "<button" not in main
     assert "htmx-indicator" not in main
+
+
+async def test_audited_card_shows_the_failed_and_waiting_websites(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The bar of the Audited card has a part for the audited, failed and waiting
+    websites, as long as its count; waiting is pending and auditing. ``/api/stats``
+    returns the same counts."""
+    html = (await client.get("/htmx/stats")).text
+    assert re.search(r'<div class="audited-bar audited-bar-empty" id="audited-bar">\s*<span', html)
+
+    await pool_conn.execute(
+        """
+        INSERT INTO websites (url, url_key, label, audit_status, last_audited_at,
+                              audit_claimed_at)
+        SELECT 'https://' || s || '.example', s || '.example', s, s,
+               CASE WHEN s = 'audited' THEN now() END,
+               CASE WHEN s = 'auditing' THEN now() END
+        FROM unnest(ARRAY['pending', 'auditing', 'audited', 'failed']) AS s
+        """
+    )
+
+    for url in ("/", "/htmx/stats"):
+        html = (await client.get(url)).text
+        assert _stat_cards(html)["Audited"] == (
+            "1",
+            "1 audited, 1 failed and 2 waiting of 4 websites discovered 1 failed 2 waiting",
+        ), url
+        assert re.findall(
+            r'<div class="audited-bar-(\w+)" style="flex-grow: (\d+)"></div>', html
+        ) == [
+            ("audited", "1"),
+            ("failed", "1"),
+            ("waiting", "2"),
+        ]
+        assert '<span class="audit-status audit-status-failed">' in html
+
+    data = (await client.get("/api/stats")).json()
+    assert (
+        data["websites_total"],
+        data["websites_audited"],
+        data["websites_failed"],
+        data["websites_pending"],
+        data["websites_waiting"],
+    ) == (4, 1, 1, 1, 2)
 
 
 def _score_bars(html: str) -> list[tuple[str, str, str, str]]:
@@ -1730,6 +1844,7 @@ async def test_htmx_audit_website_failure_marks_failed(
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert row["audit_status"] == "failed"
     assert row["audit_last_error"] == "Server disconnected"
+    assert row["audit_failed_at"] is not None
     assert row["audit_attempts"] == 1
 
 
@@ -1750,6 +1865,7 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
 
     row = await _fetch_website(pool_conn, _seed_bg_website)
     assert (row["audit_status"], row["score"]) == ("audited", 42)
+    assert row["audit_failed_at"] is not None
 
     row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert 'title="Last audit failed: Server &lt;disconnected&gt;"' in row_html
@@ -1774,6 +1890,8 @@ async def test_htmx_failed_audit_with_a_previous_result_shows_its_error(
     row_html = (await client.get(f"/htmx/website/{_seed_bg_website}/row")).text
     assert ">77<" in row_html
     assert "Last audit failed" not in row_html
+    row = await _fetch_website(pool_conn, _seed_bg_website)
+    assert (row["audit_last_error"], row["audit_failed_at"]) == (None, None)
     assert "Last Audit Error" not in (await client.get(f"/website/{_seed_bg_website}")).text
 
 
@@ -1798,10 +1916,11 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
             42,
             "db gone",
         )
+        assert row["audit_failed_at"] is not None
 
         await pool_conn.execute(
             "UPDATE websites SET audit_status = 'failed', audit_attempts = 3,"
-            " audit_last_error = NULL WHERE id = $1",
+            " audit_last_error = NULL, audit_failed_at = NULL WHERE id = $1",
             _seed_bg_website,
         )
         await client.post(f"/htmx/website/{_seed_bg_website}/audit")
@@ -1810,7 +1929,8 @@ async def test_htmx_audit_website_unexpected_error_does_not_leave_row_auditing(
 
         await pool_conn.execute(
             "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL,"
-            " audit_attempts = 0, audit_last_error = NULL WHERE id = $1",
+            " audit_attempts = 0, audit_last_error = NULL, audit_failed_at = NULL"
+            " WHERE id = $1",
             _seed_bg_website,
         )
         await client.post(f"/htmx/website/{_seed_bg_website}/audit")
@@ -3226,6 +3346,116 @@ async def test_overview_shows_the_places_found(
         assert re.search(r"<td class=\"text-nowrap\">\d{1,2} [A-Z][a-z]{2}, \d\d:\d\d</td>", html)
 
 
+async def test_recent_audits_lists_the_last_audit_of_each_website_newest_first(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """A failed audit counts by its time and shows "Failed" with its error, also when
+    the website keeps its earlier result; a claim released without a result keeps the
+    date and result of the audit before it. Websites waiting for an audit and failures
+    without a known time are absent."""
+
+    async def website(key: str, status: str, **columns: Any) -> int:
+        """Insert the website *key* with *status* and the values of *columns*."""
+        columns = {"audit_status": status, **columns}
+        names = ", ".join(columns)
+        values = ", ".join(f"${i}" for i in range(4, 4 + len(columns)))
+        website_id: int = await pool_conn.fetchval(
+            f"INSERT INTO websites (url, url_key, label, {names})"
+            f" VALUES ($1, $2, $3, {values}) RETURNING id",
+            f"https://{key}.example/",
+            f"{key}.example",
+            key.capitalize(),
+            *columns.values(),
+        )
+        return website_id
+
+    def at(moment: str) -> datetime:
+        return datetime.fromisoformat(f"2026-12-24T{moment}:00+00:00")
+
+    claimed = datetime.now(UTC) - timedelta(hours=3)
+    succeeded = await website("succeeded", "audited", score=41, last_audited_at=at("08:58"))
+    await link_city(pool_conn, succeeded, sofia_city_id)
+    await website(
+        "first", "failed", audit_attempts=1, audit_last_error="timeout", audit_failed_at=at("09:00")
+    )
+    await website(
+        "reaudit",
+        "audited",
+        score=55,
+        last_audited_at=at("08:00") - timedelta(days=20),
+        audit_attempts=1,
+        audit_last_error="Server <disconnected>",
+        audit_failed_at=at("08:59"),
+    )
+    # An exception without a message leaves an empty error.
+    await website(
+        "silent",
+        "audited",
+        score=33,
+        last_audited_at=at("08:00") - timedelta(days=10),
+        audit_attempts=1,
+        audit_last_error="",
+        audit_failed_at=at("08:55"),
+    )
+    # Two claims newer than the last audit, which a killed tick left.
+    await website(
+        "released-ok", "auditing", score=62, last_audited_at=at("08:57"), audit_claimed_at=claimed
+    )
+    await website(
+        "released-failed",
+        "auditing",
+        score=20,
+        last_audited_at=at("08:00") - timedelta(days=30),
+        audit_attempts=1,
+        audit_last_error="refused",
+        audit_failed_at=at("08:56"),
+        audit_claimed_at=claimed,
+    )
+    # Absent: waiting for an audit, and a failure from before audit_failed_at.
+    await website("pending", "pending")
+    await website("auditing", "auditing", audit_claimed_at=datetime.now(UTC))
+    await website("undated", "failed", audit_attempts=3, audit_last_error="gone")
+    assert await release_stale_claims(120) == 2
+
+    for url in ("/", "/htmx/recent-audits"):
+        html = (await client.get(url)).text
+        # The list in the Overview; the partial is the list alone.
+        section = html.split('id="recent-audits"', 1)[-1].split('id="recent-activity"', 1)[0]
+        assert [_text(row) for row in re.findall(r"<tr>(.*?)</tr>", section, re.DOTALL)] == [
+            "When Website City Result",
+            "24 Dec, 09:00 First https://first.example/ — Failed",
+            "24 Dec, 08:59 Reaudit https://reaudit.example/ — Failed",
+            "24 Dec, 08:58 Succeeded https://succeeded.example/ Sofia 41",
+            "24 Dec, 08:57 Released-ok https://released-ok.example/ — 62",
+            "24 Dec, 08:56 Released-failed https://released-failed.example/ — Failed",
+            "24 Dec, 08:55 Silent https://silent.example/ — Failed",
+        ], url
+        assert 'title="Server &lt;disconnected&gt;"><span class="audit-status-dot"' in section
+        assert 'title="refused"' in section
+        assert f'href="/website/{succeeded}">Succeeded</a>' in section
+        assert (
+            '<a class="text-decoration-none" href="/countries/bulgaria/sofia">Sofia</a>' in section
+        )
+
+
+async def test_recent_audits_without_audits_says_so(client: httpx.AsyncClient) -> None:
+    assert "No websites audited yet" in (await client.get("/htmx/recent-audits")).text
+
+
+async def test_recent_audits_shows_15_websites(
+    _app_pool: asyncpg.Pool, pool_conn: asyncpg.Connection
+) -> None:
+    from agency_audit.web.app import _recent_audits
+
+    await pool_conn.execute(
+        "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)"
+        " SELECT 'https://s' || i || '.example', 's' || i || '.example', 'S' || i, 30,"
+        " 'audited', now() - make_interval(mins => i) FROM generate_series(1, 20) AS i"
+    )
+
+    assert [r["label"] for r in await _recent_audits(_app_pool)] == [f"S{i}" for i in range(1, 16)]
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Health endpoint
 # ──────────────────────────────────────────────────────────────────────
@@ -3678,6 +3908,27 @@ async def test_website_page_shows_the_date_of_the_inclusion_in_utc(
     assert INCLUDED_BEFORE_REVIEWS not in html
 
 
+async def test_website_page_shows_the_inclusion_with_the_highest_id(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+) -> None:
+    """A review stored after a wait can have an earlier date: the ``id`` gives the order."""
+    await _link(pool_conn, _seed_bg_website)
+    await pool_conn.execute(
+        "INSERT INTO website_reviews"
+        " (website_id, outcome, reviewer_phid, reviewer_name, reviewed_at)"
+        " VALUES ($1, 'included', 'PHID-USER-pieter', 'Pieter Frenssen', '2026-12-23 10:00Z'),"
+        " ($1, 'included', 'PHID-USER-ana', 'Ana Ivanova', '2026-12-22 10:00Z')",
+        _seed_bg_website,
+    )
+
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert "Included by Ana Ivanova on 22 December 2026." in html
+    assert "Pieter Frenssen on" not in html
+
+
 async def test_phorge_task_already_linked_shows_its_reviewer(
     client: httpx.AsyncClient,
     pool_conn: asyncpg.Connection,
@@ -3686,7 +3937,13 @@ async def test_phorge_task_already_linked_shows_its_reviewer(
     conduit: MagicMock,
 ) -> None:
     await link_phorge_task(
-        pool_conn, _seed_bg_website, 1426, "PHID-TASK-1426", OTHER_USER["phid"], OTHER_USER["name"]
+        pool_conn,
+        _seed_bg_website,
+        1426,
+        "PHID-TASK-1426",
+        OTHER_USER["phid"],
+        OTHER_USER["name"],
+        NO_REVIEW,
     )
 
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
@@ -3719,6 +3976,7 @@ async def test_phorge_task_of_a_website_included_meanwhile_shows_that_inclusion(
             f"PHID-TASK-{stored}",
             OTHER_USER["phid"],
             OTHER_USER["name"],
+            NO_REVIEW,
         )
         return PhorgeTask(1500, "PHID-TASK-new")
 
@@ -3895,6 +4153,99 @@ async def test_phorge_task_of_a_website_rebuilt_meanwhile_is_not_reported_as_lin
     assert response.status_code == 200
     assert "T1500 exists, but the website was rebuilt meanwhile" in response.text
     assert f'href="{settings.phorge_url}/T1500"' not in response.text
+
+
+async def test_phorge_task_of_a_website_rejected_meanwhile_does_not_link_it(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """The request links the website only in the review state it read at its start."""
+
+    async def create_while_another_reviewer_rejects_the_website(*args: Any) -> PhorgeTask:
+        result = await reject_website(
+            pool_conn,
+            _seed_bg_website,
+            ["fake"],
+            None,
+            None,
+            OTHER_USER["phid"],
+            OTHER_USER["name"],
+            NO_REVIEW,
+        )
+        assert result is ReviewResult.STORED
+        return PhorgeTask(1500, "PHID-TASK-new")
+
+    conduit.maniphest_edit.side_effect = create_while_another_reviewer_rejects_the_website
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert response.status_code == 200
+    assert "T1500 exists, but the website was reviewed meanwhile" in response.text
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
+    outcomes = await pool_conn.fetch("SELECT outcome FROM website_reviews")
+    assert [r["outcome"] for r in outcomes] == ["rejected"]
+
+
+async def _reject_as_other_user(pool_conn: asyncpg.Connection, website_id: int) -> None:
+    result = await reject_website(
+        pool_conn,
+        website_id,
+        ["fake"],
+        None,
+        None,
+        OTHER_USER["phid"],
+        OTHER_USER["name"],
+        await review_state(pool_conn, website_id),
+    )
+    assert result is ReviewResult.STORED
+
+
+async def test_phorge_task_of_a_rejected_website_makes_no_conduit_call(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """A website rejected before the request is refused before Phorge is asked."""
+    await _reject_as_other_user(pool_conn, _seed_bg_website)
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert response.status_code == 200
+    assert "The website is rejected: withdraw the rejection to include it." in response.text
+    conduit.maniphest_search.assert_not_awaited()
+    conduit.maniphest_edit.assert_not_awaited()
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
+    outcomes = await pool_conn.fetch("SELECT outcome FROM website_reviews")
+    assert [r["outcome"] for r in outcomes] == ["rejected"]
+
+
+async def test_phorge_task_of_a_website_whose_rejection_is_withdrawn_links_it(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    await _reject_as_other_user(pool_conn, _seed_bg_website)
+    result = await withdraw_rejection(
+        pool_conn,
+        _seed_bg_website,
+        OTHER_USER["phid"],
+        OTHER_USER["name"],
+        await review_state(pool_conn, _seed_bg_website),
+    )
+    assert result is ReviewResult.STORED
+
+    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+
+    assert f'href="{settings.phorge_url}/T1500"' in response.text
+    conduit.maniphest_edit.assert_awaited_once()
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (1500, "PHID-TASK-new")
 
 
 # ──────────────────────────────────────────────────────────────────────

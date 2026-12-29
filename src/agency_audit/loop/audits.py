@@ -37,7 +37,8 @@ async def store_audit_result(
     Every path that stores an audit result calls it: the audit of a claimed
     website and ``agency-audit audit --output db``. A success ends the run of
     failures, so it resets ``audit_attempts`` and clears ``audit_last_error``,
-    which the third failure in a row and the dashboard's ⚠ read.
+    which the third failure in a row and the dashboard's ⚠ read, and its time
+    ``audit_failed_at``.
     """
     await conn.execute(
         """UPDATE websites
@@ -46,7 +47,8 @@ async def store_audit_result(
                audit_status = 'audited',
                last_audited_at = now(),
                audit_attempts = 0,
-               audit_last_error = NULL
+               audit_last_error = NULL,
+               audit_failed_at = NULL
            WHERE id = $3""",
         json.dumps(audit_data),
         score,
@@ -58,8 +60,8 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
     """Audit one website (retrying up to 3 times) and store the outcome.
 
     On success the score and audit data are saved and the row is marked
-    ``audited``; on failure the error is recorded and the ``audit_attempts``
-    counter is incremented. A website without a previous result
+    ``audited``; on failure the error and its time (``audit_failed_at``) are
+    recorded and the ``audit_attempts`` counter is incremented. A website without a previous result
     (``last_audited_at`` NULL) is marked ``failed``. One with a previous result
     keeps it and stays ``audited`` for its first two failures in a row; the
     third marks it ``failed``, so a website that no longer answers leaves the
@@ -99,6 +101,7 @@ async def audit_and_store_website(pool: asyncpg.Pool, website_id: int, url: str)
                                              OR audit_attempts + 1 >= 3
                                            THEN 'failed' ELSE 'audited' END,
                        audit_last_error = $1,
+                       audit_failed_at = now(),
                        audit_attempts = audit_attempts + 1
                    WHERE id = $2""",
                 str(exc)[:500],

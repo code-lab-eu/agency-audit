@@ -30,7 +30,9 @@ the components of the page Components.
 4. **Check the copy against AGENTS.md.** The dashboard speaks of websites in
    Real Estate Radar, never of the mechanism that brings their listings there
    (scrapers, feeds). Every label, menu group and message follows this; a
-   promise of time names no clock time ("within the hour").
+   promise of time names no clock time ("within the hour"). A text tells the
+   reader something that the controls and the other cards of the page do not
+   show; leave out every other text.
 5. **Audit.** `design.audit` on the page reports no high finding and no contrast
    finding. The file is configured for a 2 px grid and radii 4, 6, 8 and 999.
 6. **Export.** `file.export {ids, format: "png", scale: 2, path}` for each

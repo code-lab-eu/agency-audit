@@ -115,6 +115,7 @@ async def mark_failed_website(website_id: int, error: str) -> None:
             """UPDATE websites
                SET audit_status = 'failed',
                    audit_last_error = $1,
+                   audit_failed_at = now(),
                    audit_attempts = audit_attempts + 1
                WHERE id = $2""",
             error,

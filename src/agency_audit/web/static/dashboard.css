@@ -465,11 +465,17 @@
 }
 
 /* The info and the error alert of the design: no border, 12 by 16 px of padding. */
-.sign-in-alert {
+.sign-in-alert,
+.tick-alert {
     margin: 0;
     padding: 12px 16px;
     border: 0;
     border-radius: 8px;
+}
+
+/* The alert of the Overview that no tick has finished, above the stat cards. */
+.tick-alert {
+    margin-bottom: 20px;
 }
 
 .sign-in-button {
@@ -553,6 +559,45 @@
     color: var(--aa-text-muted);
     font-size: 0.75rem;
     line-height: 1rem;
+}
+
+/* The bar of the Audited card: the audited, failed and waiting websites as parts of
+ * the websites discovered, 2 px apart; a part that is not 0 stays 4 px wide. The
+ * template sets the flex-grow of each part to its count. */
+.audited-bar {
+    display: flex;
+    gap: 2px;
+    height: 8px;
+    margin-bottom: 4px;
+    border-radius: 999px;
+    overflow: hidden;
+}
+
+.audited-bar > div {
+    flex-basis: 0;
+    min-width: 4px;
+}
+
+.audited-bar-empty {
+    background: var(--aa-bg-sunken);
+}
+
+.audited-bar-audited {
+    background: var(--aa-score-high);
+}
+
+.audited-bar-failed {
+    background: var(--aa-score-low);
+}
+
+.audited-bar-waiting {
+    background: var(--aa-border-strong);
+}
+
+.audited-legend {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
 }
 
 /* A bar of the score distribution: the label of its bucket, the bar on a track in
