@@ -2,9 +2,10 @@
 
 The test builds a private database at migration 018 with Google places, an
 Overture place, Google discovery_log rows and websites whose labels are the
-names of Google places, applies 019, then rebuilds the websites as ``db-init``
-does after the migrations.  No Google place, Google name or Google log row is
-left; the websites only Google found are deleted unless they have a Phorge task.
+names of Google places, applies 019 and the migrations after it, then rebuilds
+the websites as ``db-init`` does after the migrations.  No Google place, Google
+name or Google log row is left; the websites only Google found are deleted
+unless they have a Phorge task.
 """
 
 from __future__ import annotations
@@ -117,6 +118,12 @@ async def test_google_content_is_deleted(db_at_018: asyncpg.Connection) -> None:
         )
 
     await conn.execute(MIGRATION_019.read_text(encoding="utf-8"))
+    logs = await conn.fetch("SELECT agent, search_query FROM discovery_log ORDER BY 1")
+    assert [tuple(r) for r in logs] == [("overture", "Overture Name B @ both.es")]
+    # db-init applies every migration before the rebuild, which writes their columns.
+    for sql in sorted(MIGRATIONS.glob("*.sql")):
+        if sql.name > MIGRATION_019.name:
+            await conn.execute(sql.read_text(encoding="utf-8"))
     await rebuild_websites(conn)
 
     assert await conn.fetchval("SELECT count(*) FROM places WHERE source = 'google'") == 0
@@ -134,8 +141,6 @@ async def test_google_content_is_deleted(db_at_018: asyncpg.Connection) -> None:
         placeless: None,
     }
     assert google_only not in labels
-    logs = await conn.fetch("SELECT agent, search_query FROM discovery_log ORDER BY 1")
-    assert [tuple(r) for r in logs] == [("overture", "Overture Name B @ both.es")]
 
 
 async def test_google_is_no_place_source(db_at_018: asyncpg.Connection) -> None:
