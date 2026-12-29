@@ -9,12 +9,16 @@ changed frames again.
 | File | Shows |
 |---|---|
 | `foundations.png` | Text styles |
-| `components.png` | Components: score badge, status, platform tag, In Real Estate Radar tag, button, filter trigger, search field, navigation tab, dropdown option, website table header and row, stat card, user, user menu, alert, sign-in card, detail row, Real Estate Radar card |
+| `components.png` | Components: score badge, status, platform tag, In Real Estate Radar tag, button, filter trigger, search field, navigation tab, dropdown option, website table header and row, stat card, user, user menu, alert, sign-in card, detail row, Real Estate Radar card, Rejected tag, checkbox, text field, earlier review, earlier reviews, rejection form |
 | `sign-in.png` | The sign-in page |
 | `sign-in-messages.png` | The sign-in card after a sign-out, at the end of a session, after a cancelled and after a failed sign-in |
 | `user-menu.png` | The top bar with the user menu open |
 | `website.png` | `/website/{id}` of a website in Real Estate Radar, down to its cities |
-| `website-radar-states.png` | The Real Estate Radar card: to include, included, included before reviews were recorded, not audited |
+| `website-radar-states.png` | The Real Estate Radar card: to review, included, included before reviews were recorded, not audited |
+| `website-rejecting.png` | `/website/{id}` with the rejection form open and filled in |
+| `website-rejected.png` | `/website/{id}` of a rejected website with an earlier review |
+| `website-rejection-form.png` | The rejection form: without a reason, "Other" without a text, after a failed save, after "Change" |
+| `website-rejection-states.png` | The Real Estate Radar card: rejected before the first audit, rejected by a colleague in the meantime, after "Withdraw" |
 | `websites.png` | `/websites` with a filter set |
 | `websites-platform-filter.png` | `/websites` with the Platform filter open |
 | `websites-in-radar-filter.png` | The In Real Estate Radar filter, open |
@@ -78,6 +82,10 @@ Spacing is a multiple of 2 px; corner radii are 4, 6, 8 or fully round.
 - A page is a title, a one-line subtitle, then cards on the canvas colour.
 - The dashboard speaks of websites in Real Estate Radar (a website with a Phorge
   task), never of scraping.
+- A form opens in the card of its button, in place of the buttons, so that the
+  rest of the page stays readable. Its messages stand above its buttons; a
+  message about one field stands below that field.
+- Rejected is grey, not red: red is for errors and low scores.
 - Websites: every filter is a dropdown in one bar above the table; a set filter
   shows its value in the accent colour. The Platform filter is a checkbox list
   grouped by support (supported, detected but not supported, no platform), with
