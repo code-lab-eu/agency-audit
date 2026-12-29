@@ -9,7 +9,7 @@ import os
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
@@ -223,6 +223,16 @@ def _day_month(moment: datetime) -> str:
 templates.env.filters["day_month"] = _day_month
 
 
+def _date_time(moment: datetime) -> str:
+    """The date and time of *moment* in UTC, like the other dates of the dashboard,
+    e.g. ``24 Dec 2026, 09:01``."""
+    utc = moment.astimezone(UTC)
+    return f"{utc.day} {utc:%b %Y, %H:%M}"
+
+
+templates.env.filters["date_time"] = _date_time
+
+
 def _long_date(moment: datetime) -> str:
     """The date of *moment* in UTC, like the other dates of the dashboard, with the
     month in full, e.g. ``22 December 2026``."""
@@ -303,7 +313,9 @@ async def _overview_stats(
     cities covered (``cities_covered``) are the sums of *active*, the
     :func:`~agency_audit.countries.country_list` of the active countries, read when
     not given. The websites of every country count: ``websites_total``, those
-    ``audited`` and ``pending``, those in Real Estate Radar (``websites_in_radar``:
+    ``audited``, ``failed`` and ``pending``, those waiting for their audit
+    (``websites_waiting``: ``pending`` and ``auditing``, so that audited, failed and
+    waiting add up to the total), those in Real Estate Radar (``websites_in_radar``:
     with a Phorge task), the average score of the audited ones (``avg_score``) and
     their count per score bucket (``score_distribution``).
     """
@@ -314,7 +326,10 @@ async def _overview_stats(
             """
             SELECT COUNT(*) AS total,
                    COUNT(*) FILTER (WHERE audit_status = 'audited') AS audited,
+                   COUNT(*) FILTER (WHERE audit_status = 'failed') AS failed,
                    COUNT(*) FILTER (WHERE audit_status = 'pending') AS pending,
+                   COUNT(*) FILTER (WHERE audit_status IN ('pending', 'auditing'))
+                       AS waiting,
                    COUNT(*) FILTER (WHERE phorge_task_id IS NOT NULL) AS in_radar,
                    COALESCE(AVG(score) FILTER (WHERE audit_status = 'audited'), 0)
                        ::numeric(10,2) AS avg_score
@@ -344,7 +359,9 @@ async def _overview_stats(
         "cities_covered": sum(c["cities_covered"] for c in active),
         "websites_total": websites["total"],
         "websites_audited": websites["audited"],
+        "websites_failed": websites["failed"],
         "websites_pending": websites["pending"],
+        "websites_waiting": websites["waiting"],
         "websites_in_radar": websites["in_radar"],
         "avg_score": float(websites["avg_score"]),
         "score_distribution": [dict(r) for r in dist],
@@ -385,12 +402,37 @@ the current one reaches it. Today a website with a Phorge task counts: the
 task records the decision to include the agency."""
 
 
+TICK_OVERDUE = timedelta(hours=2)
+"""How long after the end of the last tick the Overview says that no tick has
+finished. The timer starts a tick every hour (``systemd/agency-audit-tick.timer``),
+so a second hour without one means that the ticks hang or fail. The monitor
+"Agency Audit tick" of Uptime Kuma uses the same limit."""
+
+
+async def _last_tick_finished_at(pool: asyncpg.Pool) -> datetime | None:
+    """When the last tick finished, or None without any tick.
+
+    The tick writes its ``audit_log`` row at its end (``loop/tracking.py``,
+    ``log_tick_run``); a tick that hangs, is killed or raises leaves none. So this
+    is the end of the last tick that finished, not whether one runs now.
+    """
+    finished_at: datetime | None = await pool.fetchval(
+        "SELECT max(finished_at) FROM audit_log WHERE run_type = 'tick'"
+    )
+    return finished_at
+
+
 async def _overview_context(pool: asyncpg.Pool) -> dict[str, Any]:
-    """The context of ``_stats.html``: the stat cards, the city coverage of each
-    active country and the score distribution."""
+    """The context of ``_stats.html``: the alert that no tick has finished for
+    ``TICK_OVERDUE`` (``tick_overdue_since``: the end of the last tick, None when
+    the last tick is recent or there is none), the stat cards, the city coverage of
+    each active country and the score distribution."""
     active = await country_list(pool, active_only=True)
     stats = await _overview_stats(pool, active)
+    last_tick = await _last_tick_finished_at(pool)
+    overdue = last_tick is not None and datetime.now(UTC) - last_tick > TICK_OVERDUE
     return {
+        "tick_overdue_since": last_tick if overdue else None,
         "stats": stats,
         "countries": active,
         "score_bars": _score_bars(stats["score_distribution"]),
@@ -1198,6 +1240,45 @@ async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str
     return [dict(r) for r in rows]
 
 
+async def _recent_audits(pool: asyncpg.Pool, limit: int = 15) -> list[dict[str, Any]]:
+    """The websites audited most recently, newest first, those whose last audit
+    failed included.
+
+    A website is ``audited`` or ``failed``. Its date (``audited_at``) is the time of
+    its last failed audit (``audit_failed_at``) when the error of that audit
+    (``audit_last_error``) is set, else the end of its last successful audit
+    (``last_audited_at``): ``websites`` holds only the last audit. A website
+    without that date is left out, such as a failure from before
+    ``audit_failed_at`` existed. A claim that ended without a result
+    (``claims.release_stale_claims``) changes neither, so the website keeps the
+    date and result of the audit before it. Each website comes with its name,
+    URL, score, error and the city of its display place (``_DISPLAY_PLACE``) with
+    the slugs of its page.
+    """
+    rows = await pool.fetch(
+        f"""
+        WITH recent AS (
+            SELECT w.*, CASE WHEN w.audit_last_error IS NOT NULL THEN w.audit_failed_at
+                             ELSE w.last_audited_at END AS audited_at
+            FROM websites w
+            WHERE w.audit_status IN ('audited', 'failed')
+        ), latest AS (
+            SELECT * FROM recent
+            WHERE audited_at IS NOT NULL
+            ORDER BY audited_at DESC, id DESC
+            LIMIT $1
+        )
+        SELECT w.id, w.url, coalesce(wp.name, w.label) AS label, w.score,
+               w.last_audited_at, w.audit_last_error, w.audited_at,
+               ci.label AS city_label, ci.slug AS city_slug, co.slug AS country_slug
+        FROM latest w{_DISPLAY_PLACE}
+        ORDER BY w.audited_at DESC, w.id DESC
+        """,
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
 #: The identity overrides as the dashboard shows them: title and meaning of each rule.
 OVERRIDE_RULE_TEXT = {
     "excluded_domains": (
@@ -1241,18 +1322,25 @@ def _rebuild_summary(rebuilt: RebuildResult) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 async def overview(request: Request):
-    """The Overview: the failed refreshes of the active countries, the stats and the
-    places discovered last."""
+    """The Overview: the failed refreshes of the active countries, the stats, the
+    websites audited last and the places discovered last."""
     pool = await get_pool()
     context = await _overview_context(pool)
     async with pool.acquire() as conn:
         of_countries = await refreshes(conn)
     failures = [r for rs in of_countries.values() for r in rs if r["active"] and r["failed_at"]]
     activity = await _recent_activity(pool, 15)
+    audits = await _recent_audits(pool)
     return templates.TemplateResponse(
         request,
         "overview.html",
-        {**context, "failures": failures, "activity": activity, "page": "overview"},
+        {
+            **context,
+            "failures": failures,
+            "audits": audits,
+            "activity": activity,
+            "page": "overview",
+        },
     )
 
 
@@ -1610,6 +1698,15 @@ async def htmx_remove_identity_override(
     if rule == "excluded_domains":
         message += " Its places return with the next discovery."
     return await _render_identity_overrides(request, message=message)
+
+
+@app.get("/htmx/recent-audits", response_class=HTMLResponse)
+async def htmx_recent_audits(request: Request):
+    """Partial: the websites audited last, which the Overview reloads every minute."""
+    pool = await get_pool()
+    return templates.TemplateResponse(
+        request, "_recent_audits.html", {"audits": await _recent_audits(pool)}
+    )
 
 
 @app.get("/htmx/recent-activity", response_class=HTMLResponse)

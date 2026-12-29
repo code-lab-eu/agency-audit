@@ -1,6 +1,12 @@
-{# The stats of the Overview, which reloads them every minute: the stat cards, the city
-   coverage of each active country and the score distribution. #}
+{# The stats of the Overview, which reloads them every minute: the alert that no tick
+   has finished for 2 hours, the stat cards, the city coverage of each active country
+   and the score distribution. #}
 {% set s = stats %}
+{% if tick_overdue_since %}
+<div class="alert alert-danger tick-alert" role="alert" id="tick-alert">
+    No tick has finished since {{ tick_overdue_since | date_time }}. One normally finishes every hour, so audits and places refreshes may have stopped.
+</div>
+{% endif %}
 <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-5 g-3">
     <div class="col">
         <div class="card stat-card h-100"><div class="card-body">
@@ -13,7 +19,17 @@
         <div class="card stat-card h-100"><div class="card-body">
             <div class="stat-label">Audited</div>
             <div class="stat-figure">{{ s.websites_audited | count }}</div>
-            <div class="stat-caption">{{ percent(s.websites_audited, s.websites_total) }} of the websites discovered</div>
+            {# The audited, failed and waiting websites as parts of the websites discovered. #}
+            <div class="audited-bar{{ ' audited-bar-empty' if not s.websites_total }}" id="audited-bar">
+                {% for part, number in [('audited', s.websites_audited), ('failed', s.websites_failed), ('waiting', s.websites_waiting)] if number %}
+                <div class="audited-bar-{{ part }}" style="flex-grow: {{ number }}"></div>
+                {% endfor %}
+                <span class="visually-hidden">{{ s.websites_audited | count }} audited, {{ s.websites_failed | count }} failed and {{ s.websites_waiting | count }} waiting of {{ s.websites_total | count }} websites discovered</span>
+            </div>
+            <div class="audited-legend">
+                <span class="audit-status audit-status-failed"><span class="audit-status-dot" aria-hidden="true"></span>{{ s.websites_failed | count }} failed</span>
+                <span class="audit-status audit-status-pending"><span class="audit-status-dot" aria-hidden="true"></span>{{ s.websites_waiting | count }} waiting</span>
+            </div>
         </div></div>
     </div>
     <div class="col">

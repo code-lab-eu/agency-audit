@@ -40,6 +40,7 @@ from starlette.datastructures import QueryParams
 from starlette.middleware.sessions import SessionMiddleware
 
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
+from agency_audit.claims import release_stale_claims
 from agency_audit.config import settings
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
@@ -377,12 +378,14 @@ def _coverage_rows(html: str) -> dict[str, str]:
 
 
 def _stat_cards(html: str) -> dict[str, tuple[str, str]]:
-    """The figure and the caption of each stat card in *html*, by its label."""
+    """The figure and the text below it of each stat card in *html*, by its label: the
+    caption, or the text of the bar of the Audited card for screen readers and its
+    legend."""
     return {
-        label: (_text(figure), _text(caption))
-        for label, figure, caption in re.findall(
+        label: (_text(figure), _text(below))
+        for label, figure, below in re.findall(
             r'<div class="stat-label">(.*?)</div>\s*<div class="stat-figure">(.*?)</div>'
-            r'\s*<div class="stat-caption">(.*?)</div>',
+            r"(.*?)</div></div>",
             html,
             re.DOTALL,
         )
@@ -421,13 +424,69 @@ async def test_overview_lists_the_city_coverage_of_each_active_country(
         assert "Cities covered · target 20 %" in html
         assert _stat_cards(html) == {
             "Websites discovered": ("1", "in 4 countries and 21 cities"),
-            "Audited": ("1", "100 % of the websites discovered"),
+            "Audited": (
+                "1",
+                "1 audited, 0 failed and 0 waiting of 1 websites discovered 0 failed 0 waiting",
+            ),
             "Cities covered": ("1", "5 % of 21 cities, target 20 %"),
             "Average score": ("61.0", "of the audited websites, out of 100"),
             "In Real Estate Radar": ("1", "websites chosen for Real Estate Radar"),
         }
         assert "chart" not in html.lower()
         assert "<canvas" not in html
+
+
+async def _log_tick(conn: asyncpg.Connection, run_type: str, ago: timedelta) -> datetime:
+    """Write the ``audit_log`` row of a run of *run_type* that finished *ago*, as
+    ``loop/tracking.py`` writes it at the end of the run; return its end, to the
+    minute."""
+    finished_at = (datetime.now(UTC) - ago).replace(second=0, microsecond=0)
+    await conn.execute(
+        "INSERT INTO audit_log (run_type, started_at, finished_at, duration_seconds)"
+        " VALUES ($1, $2::timestamptz - interval '20 seconds', $2, 20)",
+        run_type,
+        finished_at,
+    )
+    return finished_at
+
+
+def _tick_alert(html: str) -> str | None:
+    """The text of the alert that no tick has finished in *html*, or None."""
+    match = re.search(
+        r'<div class="alert alert-danger tick-alert" role="alert" id="tick-alert">(.*?)</div>',
+        html,
+        re.DOTALL,
+    )
+    return _text(match[1]) if match else None
+
+
+async def test_overview_says_since_when_no_tick_has_finished(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The alert names the end of the last tick once it is more than 2 hours ago, above
+    the stat cards; a newer run of another kind changes nothing, and without any tick,
+    as in a new installation, there is no alert."""
+
+    async def alerts() -> list[str | None]:
+        return [_tick_alert((await client.get(url)).text) for url in ("/", "/htmx/stats")]
+
+    # A run of another kind is not a tick.
+    await _log_tick(pool_conn, "audit", timedelta(hours=5))
+    assert await alerts() == [None, None]
+
+    last_tick = await _log_tick(pool_conn, "tick", timedelta(hours=3))
+    await _log_tick(pool_conn, "tick", timedelta(hours=4))
+    await _log_tick(pool_conn, "audit", timedelta(minutes=5))
+    expected = (
+        f"No tick has finished since {last_tick.day} {last_tick:%b %Y, %H:%M}. One normally"
+        " finishes every hour, so audits and places refreshes may have stopped."
+    )
+    assert await alerts() == [expected, expected]
+    html = (await client.get("/")).text
+    assert html.index('id="tick-alert"') < html.index('class="stat-label"')
+
+    await _log_tick(pool_conn, "tick", timedelta(hours=1))
+    assert await alerts() == [None, None]
 
 
 async def test_overview_shows_the_failed_refreshes_of_the_active_countries(
@@ -458,13 +517,16 @@ async def test_overview_shows_the_failed_refreshes_of_the_active_countries(
     assert "Germany" not in html
 
 
-async def test_overview_reloads_its_stats_and_places_every_minute(
+async def test_overview_reloads_its_stats_audits_and_places_every_minute(
     client: httpx.AsyncClient,
 ) -> None:
-    """The stats and the places discovered last reload every 60 seconds, without a button."""
+    """The stats, the websites audited last and the places discovered last reload every
+    60 seconds, without a button."""
     html = (await client.get("/")).text
 
     assert '<div id="overview-stats" hx-get="/htmx/stats" hx-trigger="every 60s">' in html
+    assert '<div id="recent-audits" hx-get="/htmx/recent-audits" hx-trigger="every 60s">' in html
+    assert html.index('id="recent-audits"') < html.index('id="recent-activity"')
     assert (
         '<div id="recent-activity" hx-get="/htmx/recent-activity" hx-trigger="every 60s">' in html
     )
@@ -472,6 +534,51 @@ async def test_overview_reloads_its_stats_and_places_every_minute(
     main = html.split('<main class="page">', 1)[1]
     assert "<button" not in main
     assert "htmx-indicator" not in main
+
+
+async def test_audited_card_shows_the_failed_and_waiting_websites(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection
+) -> None:
+    """The bar of the Audited card has a part for the audited, failed and waiting
+    websites, as long as its count; waiting is pending and auditing. ``/api/stats``
+    returns the same counts."""
+    html = (await client.get("/htmx/stats")).text
+    assert re.search(r'<div class="audited-bar audited-bar-empty" id="audited-bar">\s*<span', html)
+
+    await pool_conn.execute(
+        """
+        INSERT INTO websites (url, url_key, label, audit_status, last_audited_at,
+                              audit_claimed_at)
+        SELECT 'https://' || s || '.example', s || '.example', s, s,
+               CASE WHEN s = 'audited' THEN now() END,
+               CASE WHEN s = 'auditing' THEN now() END
+        FROM unnest(ARRAY['pending', 'auditing', 'audited', 'failed']) AS s
+        """
+    )
+
+    for url in ("/", "/htmx/stats"):
+        html = (await client.get(url)).text
+        assert _stat_cards(html)["Audited"] == (
+            "1",
+            "1 audited, 1 failed and 2 waiting of 4 websites discovered 1 failed 2 waiting",
+        ), url
+        assert re.findall(
+            r'<div class="audited-bar-(\w+)" style="flex-grow: (\d+)"></div>', html
+        ) == [
+            ("audited", "1"),
+            ("failed", "1"),
+            ("waiting", "2"),
+        ]
+        assert '<span class="audit-status audit-status-failed">' in html
+
+    data = (await client.get("/api/stats")).json()
+    assert (
+        data["websites_total"],
+        data["websites_audited"],
+        data["websites_failed"],
+        data["websites_pending"],
+        data["websites_waiting"],
+    ) == (4, 1, 1, 1, 2)
 
 
 def _score_bars(html: str) -> list[tuple[str, str, str, str]]:
@@ -3230,6 +3337,105 @@ async def test_overview_shows_the_places_found(
         assert "Plovdiv" in html
         assert re.search(r"No Site</span>\s*<div class=\"small text-muted\">No website</div>", html)
         assert re.search(r"<td class=\"text-nowrap\">\d{1,2} [A-Z][a-z]{2}, \d\d:\d\d</td>", html)
+
+
+async def test_recent_audits_lists_the_last_audit_of_each_website_newest_first(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    """A failed audit counts by its time and shows "Failed" with its error, also when
+    the website keeps its earlier result; a claim released without a result keeps the
+    date and result of the audit before it. Websites waiting for an audit and failures
+    without a known time are absent."""
+
+    async def website(key: str, status: str, **columns: Any) -> int:
+        """Insert the website *key* with *status* and the values of *columns*."""
+        columns = {"audit_status": status, **columns}
+        names = ", ".join(columns)
+        values = ", ".join(f"${i}" for i in range(4, 4 + len(columns)))
+        website_id: int = await pool_conn.fetchval(
+            f"INSERT INTO websites (url, url_key, label, {names})"
+            f" VALUES ($1, $2, $3, {values}) RETURNING id",
+            f"https://{key}.example/",
+            f"{key}.example",
+            key.capitalize(),
+            *columns.values(),
+        )
+        return website_id
+
+    def at(moment: str) -> datetime:
+        return datetime.fromisoformat(f"2026-12-24T{moment}:00+00:00")
+
+    claimed = datetime.now(UTC) - timedelta(hours=3)
+    succeeded = await website("succeeded", "audited", score=41, last_audited_at=at("08:58"))
+    await link_city(pool_conn, succeeded, sofia_city_id)
+    await website(
+        "first", "failed", audit_attempts=1, audit_last_error="timeout", audit_failed_at=at("09:00")
+    )
+    await website(
+        "reaudit",
+        "audited",
+        score=55,
+        last_audited_at=at("08:00") - timedelta(days=20),
+        audit_attempts=1,
+        audit_last_error="Server <disconnected>",
+        audit_failed_at=at("08:59"),
+    )
+    # Two claims newer than the last audit, which a killed tick left.
+    await website(
+        "released-ok", "auditing", score=62, last_audited_at=at("08:57"), audit_claimed_at=claimed
+    )
+    await website(
+        "released-failed",
+        "auditing",
+        score=20,
+        last_audited_at=at("08:00") - timedelta(days=30),
+        audit_attempts=1,
+        audit_last_error="refused",
+        audit_failed_at=at("08:56"),
+        audit_claimed_at=claimed,
+    )
+    # Absent: waiting for an audit, and a failure from before audit_failed_at.
+    await website("pending", "pending")
+    await website("auditing", "auditing", audit_claimed_at=datetime.now(UTC))
+    await website("undated", "failed", audit_attempts=3, audit_last_error="gone")
+    assert await release_stale_claims(120) == 2
+
+    for url in ("/", "/htmx/recent-audits"):
+        html = (await client.get(url)).text
+        # The list in the Overview; the partial is the list alone.
+        section = html.split('id="recent-audits"', 1)[-1].split('id="recent-activity"', 1)[0]
+        assert [_text(row) for row in re.findall(r"<tr>(.*?)</tr>", section, re.DOTALL)] == [
+            "When Website City Result",
+            "24 Dec, 09:00 First https://first.example/ — Failed",
+            "24 Dec, 08:59 Reaudit https://reaudit.example/ — Failed",
+            "24 Dec, 08:58 Succeeded https://succeeded.example/ Sofia 41",
+            "24 Dec, 08:57 Released-ok https://released-ok.example/ — 62",
+            "24 Dec, 08:56 Released-failed https://released-failed.example/ — Failed",
+        ], url
+        assert 'title="Server &lt;disconnected&gt;"><span class="audit-status-dot"' in section
+        assert 'title="refused"' in section
+        assert f'href="/website/{succeeded}">Succeeded</a>' in section
+        assert (
+            '<a class="text-decoration-none" href="/countries/bulgaria/sofia">Sofia</a>' in section
+        )
+
+
+async def test_recent_audits_without_audits_says_so(client: httpx.AsyncClient) -> None:
+    assert "No websites audited yet" in (await client.get("/htmx/recent-audits")).text
+
+
+async def test_recent_audits_shows_15_websites(
+    _app_pool: asyncpg.Pool, pool_conn: asyncpg.Connection
+) -> None:
+    from agency_audit.web.app import _recent_audits
+
+    await pool_conn.execute(
+        "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)"
+        " SELECT 'https://s' || i || '.example', 's' || i || '.example', 'S' || i, 30,"
+        " 'audited', now() - make_interval(mins => i) FROM generate_series(1, 20) AS i"
+    )
+
+    assert [r["label"] for r in await _recent_audits(_app_pool)] == [f"S{i}" for i in range(1, 16)]
 
 
 # ──────────────────────────────────────────────────────────────────────
