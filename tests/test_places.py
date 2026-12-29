@@ -677,6 +677,129 @@ async def test_a_rebuild_waits_for_a_place_being_recorded(fresh_db: asyncpg.Conn
     assert await fresh_db.fetchval("SELECT url_key FROM websites") == "agency-test.es"
 
 
+REVIEWER = ("PHID-USER-pieter", "Pieter Frenssen")
+"""The Phorge phid and the name of the reviewer who links a website in the tests."""
+
+
+async def _reviews(conn: asyncpg.Connection) -> list[tuple[object, ...]]:
+    """The reviews: website, outcome, reviewer phid and name, and date, oldest first."""
+    rows = await conn.fetch(
+        "SELECT website_id, outcome, reviewer_phid, reviewer_name, reviewed_at"
+        " FROM website_reviews ORDER BY id"
+    )
+    return [tuple(r) for r in rows]
+
+
+async def test_link_phorge_task_records_the_reviewer(db_conn: asyncpg.Connection) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    recorded = await record_place(
+        db_conn, _place("a", url="https://agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+
+    assert await link_phorge_task(db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+
+    [(website_id, outcome, phid, name, reviewed_at)] = await _reviews(db_conn)
+    assert (website_id, outcome, phid, name) == (recorded.website_id, "included", *REVIEWER)
+    assert reviewed_at == await db_conn.fetchval("SELECT now()")
+    row = await db_conn.fetchrow(
+        "SELECT phorge_task_id, phorge_task_phid FROM websites WHERE id = $1",
+        recorded.website_id,
+    )
+    assert tuple(row) == (7, "PHID-TASK-7")
+
+
+async def test_link_phorge_task_keeps_the_first_link_and_its_reviewer(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    """A website that is linked already keeps its task, its reviewer and the date."""
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    first = await _reviews(fresh_db)
+
+    linked = await link_phorge_task(
+        fresh_db, recorded.website_id, 8, "PHID-TASK-8", "PHID-USER-ana", "Ana Ivanova"
+    )
+
+    assert not linked
+    assert await _reviews(fresh_db) == first
+    assert first[0][2:4] == REVIEWER
+    row = await fresh_db.fetchrow(
+        "SELECT phorge_task_id, phorge_task_phid FROM websites WHERE id = $1",
+        recorded.website_id,
+    )
+    assert tuple(row) == (7, "PHID-TASK-7")
+
+
+async def test_of_two_reviewers_linking_at_the_same_time_the_first_stays(
+    fresh_db: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(fresh_db, "sofia")
+    recorded = await record_place(
+        fresh_db, _place("a", url="https://agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    other = await asyncpg.connect(dsn=settings.dsn)
+    try:
+        first = fresh_db.transaction()
+        await first.start()
+        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+        second = asyncio.create_task(
+            link_phorge_task(
+                other, recorded.website_id, 8, "PHID-TASK-8", "PHID-USER-ana", "Ana Ivanova"
+            )
+        )
+        await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
+        await first.commit()
+        linked = await second
+    finally:
+        await other.close()
+
+    assert not linked
+    assert [r[:4] for r in await _reviews(fresh_db)] == [
+        (recorded.website_id, "included", *REVIEWER)
+    ]
+    assert (
+        await fresh_db.fetchval(
+            "SELECT phorge_task_id FROM websites WHERE id = $1", recorded.website_id
+        )
+        == 7
+    )
+
+
+async def test_link_phorge_task_of_a_missing_website_records_no_review(
+    db_conn: asyncpg.Connection,
+) -> None:
+    assert not await link_phorge_task(db_conn, 999999, 7, "PHID-TASK-7", *REVIEWER)
+    assert await _reviews(db_conn) == []
+
+
+async def test_the_review_of_a_linked_website_stays_when_a_rebuild_gives_it_another_key(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    recorded = await record_place(
+        db_conn, _place("a", url="https://madrid.agency-test.es/", city_id=sofia)
+    )
+    assert recorded is not None
+    assert await link_phorge_task(db_conn, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
+    review = await _reviews(db_conn)
+
+    _, rebuilt = await add_identity_override(db_conn, "split_by_subdomain", "agency-test.es")
+
+    assert rebuilt is not None
+    assert rebuilt.websites_moved == 1
+    assert (
+        await db_conn.fetchval("SELECT url_key FROM websites WHERE id = $1", recorded.website_id)
+        == "madrid.agency-test.es"
+    )
+    assert await _reviews(db_conn) == review
+
+
 async def test_a_phorge_task_linked_before_a_rebuild_keeps_its_website(
     fresh_db: asyncpg.Connection,
 ) -> None:
@@ -689,7 +812,7 @@ async def test_a_phorge_task_linked_before_a_rebuild_keeps_its_website(
     try:
         linking = fresh_db.transaction()
         await linking.start()
-        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7")
+        assert await link_phorge_task(fresh_db, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
         change = asyncio.create_task(
             add_identity_override(other, "split_by_subdomain", "agency-test.es")
         )
@@ -721,7 +844,7 @@ async def test_a_phorge_task_linked_after_a_rebuild_deleted_its_website_is_refus
         await change.start()
         await add_identity_override(fresh_db, "split_by_subdomain", "agency-test.es")
         linking = asyncio.create_task(
-            link_phorge_task(other, recorded.website_id, 7, "PHID-TASK-7")
+            link_phorge_task(other, recorded.website_id, 7, "PHID-TASK-7", *REVIEWER)
         )
         await _wait_until_blocked(fresh_db, other.get_server_pid(), fresh_db.get_server_pid())
         await change.commit()

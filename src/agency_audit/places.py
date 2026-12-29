@@ -457,7 +457,8 @@ async def rebuild_websites(conn: asyncpg.Connection) -> RebuildResult:
     The exception is the link to a Phorge scraping task, a person's decision
     that nothing regenerates (AGENTS.md, "Data is disposable"): a website with
     a task is never deleted, and keeps its row, and so its id, which the task
-    description links to.  When the key of its places changed, it takes the
+    description links to and its reviews (``website_reviews``) refer to.
+    When the key of its places changed, it takes the
     new key most of its places have, the home page of that key as its URL, and
     waits for a new audit, without the date, failed attempts and error of its
     old URL; a website without a task that holds that key gives way.  When
@@ -718,22 +719,45 @@ async def remove_identity_override(
 
 
 async def link_phorge_task(
-    conn: asyncpg.Connection, website_id: int, task_id: int, task_phid: str
+    conn: asyncpg.Connection,
+    website_id: int,
+    task_id: int,
+    task_phid: str,
+    reviewer_phid: str,
+    reviewer_name: str,
 ) -> bool:
-    """Link the website *website_id* to its Phorge scraping task.
+    """Link the website *website_id* to its Phorge scraping task and record who included it.
+
+    The website is linked only when it has no task yet, and the review
+    ``included`` of the reviewer (``website_reviews``), with the Phorge
+    *reviewer_phid* and the *reviewer_name* shown on the dashboard, is inserted
+    only when the website was linked, in the same transaction: of two reviewers
+    who include a website at the same time, the first one stays, with their
+    task.
 
     A rebuild that runs at the same time either sees the link and keeps the
     website, or runs first and may delete it (see the lock order above).
 
     Returns:
-        Whether the website still exists and was linked.
+        Whether the website still exists, had no task and was linked.
     """
     async with conn.transaction():
         await conn.execute("LOCK TABLE website_identity_overrides IN SHARE MODE")
-        status = await conn.execute(
-            "UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3 WHERE id = $1",
+        linked = await conn.fetchval(
+            """
+            WITH linked AS (
+                UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3
+                WHERE id = $1 AND phorge_task_id IS NULL
+                RETURNING id
+            )
+            INSERT INTO website_reviews (website_id, outcome, reviewer_phid, reviewer_name)
+            SELECT id, 'included', $4, $5 FROM linked
+            RETURNING website_id
+            """,
             website_id,
             task_id,
             task_phid,
+            reviewer_phid,
+            reviewer_name,
         )
-    return bool(status == "UPDATE 1")
+    return linked is not None

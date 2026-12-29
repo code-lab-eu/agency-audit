@@ -178,6 +178,16 @@ def _day_month(moment: datetime) -> str:
 
 
 templates.env.filters["day_month"] = _day_month
+
+
+def _long_date(moment: datetime) -> str:
+    """The date of *moment* in UTC, like the other dates of the dashboard, with the
+    month in full, e.g. ``22 December 2026``."""
+    utc = moment.astimezone(UTC)
+    return f"{utc.day} {utc:%B %Y}"
+
+
+templates.env.filters["long_date"] = _long_date
 templates.env.globals["percent"] = _percent
 
 
@@ -1029,7 +1039,26 @@ async def _country_detail(pool: asyncpg.Pool, country_slug: str) -> dict[str, An
     }
 
 
+async def _included_review(conn: asyncpg.Connection, website_id: int) -> dict[str, Any] | None:
+    """The latest review ``included`` of the website: the ``reviewer_name`` and
+    ``reviewed_at``; ``None`` for a website that nobody included since reviews are
+    recorded, such as one linked before."""
+    row = await conn.fetchrow(
+        """
+        SELECT reviewer_name, reviewed_at FROM website_reviews
+        WHERE website_id = $1 AND outcome = 'included'
+        ORDER BY reviewed_at DESC, id DESC
+        LIMIT 1
+        """,
+        website_id,
+    )
+    return None if row is None else dict(row)
+
+
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
+    """The website page of *website_id*: the website, its cities, its places, whether
+    a source found it (``found``) and the review that included it (``review``, see
+    :func:`_included_review`); ``None`` when the website does not exist."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
@@ -1081,6 +1110,8 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
             website_id,
         )
 
+        review = await _included_review(conn, website_id)
+
     import json
 
     audit_data = row["audit_data"]
@@ -1092,6 +1123,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "cities": [dict(c) for c in cities],
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
+        "review": review,
     }
 
 
@@ -1393,9 +1425,18 @@ async def htmx_website_row(request: Request, website_id: int):
 async def htmx_phorge_task(request: Request, website_id: int):
     """Link the website to its Phorge scraping task: find the existing one, else create it.
 
-    Several matching tasks are listed for the developer to pick in Phorge; nothing
-    is stored then.  A Conduit error stores nothing either.
+    The user of the session is stored as the reviewer who included the website
+    (:func:`agency_audit.places.link_phorge_task`).  Several matching tasks are
+    listed for the developer to pick in Phorge; nothing is stored then.  A Conduit
+    error stores nothing either.
+
+    A website that another reviewer included meanwhile keeps that inclusion, which
+    the answer shows.  Two requests at the same time can both create a task in
+    Phorge: when the task stored is another one, a warning names both.
     """
+    user = auth.signed_in_user(request)
+    if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
+        return auth.refusal(request)
     pool = await get_pool()
     data = await _website_detail(pool, website_id)
     if data is None:
@@ -1409,7 +1450,7 @@ async def htmx_phorge_task(request: Request, website_id: int):
         return response
 
     if website["phorge_task_id"] is not None:
-        return render(task_id=website["phorge_task_id"])
+        return render(task_id=website["phorge_task_id"], review=data["review"])
     if not settings.phorge_api_token:
         return render(error="No Phorge API token configured")
     if website["audit_status"] != "audited":
@@ -1437,13 +1478,25 @@ async def htmx_phorge_task(request: Request, website_id: int):
         return render(error=f"Phorge: {exc}")
 
     async with pool.acquire() as conn:
-        linked = await link_phorge_task(conn, website_id, task.id, task.phid)
-    if not linked:
+        linked = await link_phorge_task(conn, website_id, task.id, task.phid, user.phid, user.name)
+        if linked:
+            return render(task_id=task.id, review=await _included_review(conn, website_id))
+    data = await _website_detail(pool, website_id)
+    if data is None or data["website"]["phorge_task_id"] is None:
         return render(
             error=f"T{task.id} exists, but the website was rebuilt meanwhile:"
             " link the task from its new website."
         )
-    return render(task_id=task.id)
+    stored = data["website"]["phorge_task_id"]
+    if stored != task.id:
+        logger.warning(
+            "Website %d was included meanwhile with Phorge task T%d; T%d, found or created"
+            " for it as well, is a duplicate: close it in Phorge",
+            website_id,
+            stored,
+            task.id,
+        )
+    return render(task_id=stored, review=data["review"])
 
 
 async def _render_identity_overrides(
