@@ -735,6 +735,11 @@ async def link_phorge_task(
     who include a website at the same time, the first one stays, with their
     task.
 
+    The review keeps the score, the date and the data of the last audit of the
+    website at that moment (``websites.score``, ``last_audited_at`` and
+    ``audit_data``), which the next audit overwrites on the website; all three
+    stay NULL when the website has no audit result (``last_audited_at`` NULL).
+
     A rebuild that runs at the same time either sees the link and keeps the
     website, or runs first and may delete it (see the lock order above).
 
@@ -748,10 +753,16 @@ async def link_phorge_task(
             WITH linked AS (
                 UPDATE websites SET phorge_task_id = $2, phorge_task_phid = $3
                 WHERE id = $1 AND phorge_task_id IS NULL
-                RETURNING id
+                RETURNING id, score, last_audited_at, audit_data
             )
-            INSERT INTO website_reviews (website_id, outcome, reviewer_phid, reviewer_name)
-            SELECT id, 'included', $4, $5 FROM linked
+            INSERT INTO website_reviews
+                (website_id, outcome, reviewer_phid, reviewer_name,
+                 score, audited_at, audit_data)
+            SELECT id, 'included', $4, $5,
+                   CASE WHEN last_audited_at IS NOT NULL THEN score END,
+                   last_audited_at,
+                   CASE WHEN last_audited_at IS NOT NULL THEN audit_data END
+            FROM linked
             RETURNING website_id
             """,
             website_id,
