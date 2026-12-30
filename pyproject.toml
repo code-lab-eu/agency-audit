@@ -7,14 +7,14 @@ name = "agency-audit"
 version = "0.1.0"
 description = "Real Estate Radar — Website Discovery & Audit System"
 license = "AGPL-3.0-only"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "asyncpg>=0.30",
     "fastapi>=0.115",
     "uvicorn>=0.34",
     "jinja2>=3.1",
     "httpx>=0.28",
-    "selectolax>=0.3.21",
+    "selectolax>=1.0.2",
     "playwright>=1.49",
     "typer>=0.15",
     "rich>=13.9",
@@ -52,7 +52,7 @@ agency-audit = "agency_audit.cli:app"
 packages = ["src/agency_audit"]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py315"
 line-length = 100
 
 [tool.ruff.lint]
@@ -71,7 +71,7 @@ addopts = "--allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost,postgres -p
 quote-style = "double"
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.15"
 namespace_packages = true
 explicit_package_bases = true
 ignore_missing_imports = true

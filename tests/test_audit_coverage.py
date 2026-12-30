@@ -35,7 +35,12 @@ from agency_audit.audit.auditor import (
     audit_website,
     audit_websites,
 )
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.listing_quality import (
+    DESCRIPTION_SELECTORS,
+    IMAGE_SELECTORS,
+    LOCATION_SELECTORS,
+    PRICE_SELECTORS,
     _check_map,
     _check_structured_data,
     _count_elements,
@@ -479,24 +484,35 @@ class TestListingQualityCoverage:
 
     def test_has_elements_found(self):
         """_has_elements returns True when selector matches."""
-        from selectolax.parser import HTMLParser
-
         html = '<html><body><div class="price">€100k</div></body></html>'
-        tree = HTMLParser(html)
+        tree = parse_html(html)
         assert _has_elements(tree, [".price"]) is True
 
     def test_has_elements_not_found(self):
         """_has_elements returns False when no selector matches."""
-        from selectolax.parser import HTMLParser
-
         html = "<html><body><div>No prices here</div></body></html>"
-        tree = HTMLParser(html)
+        tree = parse_html(html)
         assert _has_elements(tree, [".price"]) is False
+
+    @pytest.mark.parametrize(
+        ("element", "selectors"),
+        [
+            ('<p class="propertyPrice"></p>', PRICE_SELECTORS),
+            ('<p class="searchLocationInfo"></p>', LOCATION_SELECTORS),
+            ('<p itemprop="Address"></p>', LOCATION_SELECTORS),
+            ('<p class="featuredProperty"><img></p>', IMAGE_SELECTORS),
+            ('<img class="featuredProperty">', IMAGE_SELECTORS),
+            ('<p class="shortDescription"></p>', DESCRIPTION_SELECTORS),
+            ('<p itemprop="Description"></p>', DESCRIPTION_SELECTORS),
+        ],
+    )
+    def test_selectors_ignore_case(self, element, selectors):
+        """The attribute selectors match a value in camel case."""
+        tree = parse_html(f"<!DOCTYPE html><html><body>{element}</body></html>")
+        assert _has_elements(tree, selectors) is True
 
     def test_count_elements(self):
         """_count_elements correctly counts across selectors."""
-        from selectolax.parser import HTMLParser
-
         html = (
             "<html><body>"
             '<div class="property"><img src="a.jpg"></div>'
@@ -504,7 +520,7 @@ class TestListingQualityCoverage:
             '<div class="listing"><img src="c.jpg"></div>'
             "</body></html>"
         )
-        tree = HTMLParser(html)
+        tree = parse_html(html)
         count = _count_elements(tree, [".property img", ".listing img"])
         assert count == 3
 

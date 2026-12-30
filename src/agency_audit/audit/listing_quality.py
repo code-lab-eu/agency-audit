@@ -17,17 +17,20 @@ import re
 
 import httpx
 
+from agency_audit.audit.html import parse_html
 from agency_audit.audit.models import ListingQualityResult
 from agency_audit.config import settings
 
 logger = logging.getLogger(__name__)
 
 # CSS selectors for listing quality checks
+# The flag "i" ignores case, so that [class*='price' i] matches the class
+# "propertyPrice".
 PRICE_SELECTORS = [
     ".price",
     ".property-price",
     ".listing-price",
-    "[class*='price']",
+    "[class*='price' i]",
     "[data-price]",
     ".cost",
     ".amount",
@@ -37,8 +40,8 @@ LOCATION_SELECTORS = [
     ".location",
     ".property-location",
     ".address",
-    "[class*='location']",
-    "[itemprop='address']",
+    "[class*='location' i]",
+    "[itemprop='address' i]",
     ".area",
 ]
 
@@ -47,16 +50,16 @@ IMAGE_SELECTORS = [
     ".listing img",
     ".property-card img",
     ".listing-card img",
-    "[class*='property'] img",
-    "img[class*='property']",
+    "[class*='property' i] img",
+    "img[class*='property' i]",
 ]
 
 DESCRIPTION_SELECTORS = [
     ".description",
     ".property-description",
     ".listing-description",
-    "[class*='description']",
-    "[itemprop='description']",
+    "[class*='description' i]",
+    "[itemprop='description' i]",
 ]
 
 MAP_PATTERNS = [
@@ -84,9 +87,7 @@ REALESTATE_SCHEMA_TYPES = {
 
 def _check_structured_data(html_text: str) -> bool:
     """Check for schema.org structured data."""
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
 
     # Check JSON-LD
     scripts = tree.css('script[type="application/ld+json"]')
@@ -150,9 +151,7 @@ def _check_map(html_text: str) -> bool:
             return True
 
     # Check for map div containers (excluding sitemap, footer, etc.)
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html_text)
+    tree = parse_html(html_text)
     # Exclude common false positives
     EXCLUDE_MAP_PATTERNS = ["sitemap", "footer", "imagemap", "sitemap-map"]
     for el in tree.css("div"):
@@ -210,8 +209,6 @@ async def assess_listing_quality(
         client = httpx.AsyncClient(timeout=settings.audit_http_timeout, follow_redirects=True)
 
     try:
-        from selectolax.parser import HTMLParser
-
         # Get homepage HTML
         if homepage_response is None:
             if client is None:
@@ -219,7 +216,7 @@ async def assess_listing_quality(
             homepage_response = await client.get(base_url)
 
         html_text = homepage_response.text
-        tree = HTMLParser(html_text)
+        tree = parse_html(html_text)
 
         # Structured data
         result.has_structured_data = _check_structured_data(html_text)
@@ -242,7 +239,7 @@ async def assess_listing_quality(
 
         # Also check listing page if provided
         if listing_response is not None and listing_response.status_code < 400:
-            listing_tree = HTMLParser(listing_response.text)
+            listing_tree = parse_html(listing_response.text)
             if not result.has_prices:
                 result.has_prices = _has_elements(listing_tree, PRICE_SELECTORS)
             if not result.has_locations:

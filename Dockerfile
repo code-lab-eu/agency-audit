@@ -1,15 +1,8 @@
 # Multi-stage Docker build for agency-audit
 # Stage 1: builder — installs Python deps + packages the project, then discarded
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /build
-
-# Install build tools: some packages may not have pre-built wheels
-# for Python 3.14 yet and need compilation from source (selectolax,
-# cryptography, greenlet, asyncpg, pydantic-core, etc.).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential \
-    && rm -rf /var/lib/apt/lists/*
 
 # Copy project files needed for installation
 COPY pyproject.toml ./
@@ -27,7 +20,7 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --no-build-isolation .
 
 # Stage 2: minimal runtime image
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # Create non-root app user
 RUN groupadd --system app && useradd --system --gid app --create-home app

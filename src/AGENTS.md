@@ -13,7 +13,7 @@
 third-party → local). No tool checks the conventions below.
 
 - **Imports:** `from __future__ import annotations` at the top of every
-  type-annotated module (targets Python ≥3.14)
+  type-annotated module (targets Python ≥3.15)
 - **Types:** Pydantic `BaseSettings` for config, dataclasses for audit result
   models, type hints on all public functions
 - **Async:** All database operations and HTTP calls are `async`. The connection

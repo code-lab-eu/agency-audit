@@ -58,14 +58,14 @@ run() {
 }
 
 # Tools run through the project's dev env (`uv run --extra dev`) so they execute
-# under the project's Python interpreter (3.14), exactly like CI.
+# under the project's Python interpreter (3.15), exactly like CI.
 #
 # Do NOT use `uvx --from mypy mypy` here. mypy parses source with the AST of the
 # interpreter it runs under and has no backport parser for new syntax, so under
 # uvx's default (older) Python it cannot parse PEP 695 type-parameter syntax
 # (`def retry[T](...)`, src/agency_audit/loop/retry.py) and reports a false
 # `Expected '('` syntax error. The mypy version is irrelevant — the same mypy
-# 2.1.0 passes under 3.14. See https://github.com/python/mypy/issues/15238.
+# 2.1.0 passes under 3.15. See https://github.com/python/mypy/issues/15238.
 
 # --- Optional auto-fix pass -------------------------------------------------
 if [ "$FIX" -eq 1 ]; then
