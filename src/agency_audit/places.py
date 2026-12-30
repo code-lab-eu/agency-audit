@@ -681,7 +681,7 @@ async def _move_reviewed_websites(
             final[website["id"]] = f"{key}#{website['id']}"
         else:
             final[website["id"]] = website["url_key"]
-        if website["phorge_task_id"] is not None:
+        if website["phorge_task_id"] is not None and final[website["id"]] == website["url_key"]:
             logger.warning(
                 "Website %d (%s) of Phorge task T%d becomes %s, which has another Phorge task;"
                 " it keeps its key %s: close the duplicate task in Phorge",
@@ -689,6 +689,19 @@ async def _move_reviewed_websites(
                 website["url"],
                 website["phorge_task_id"],
                 key,
+                website["url_key"],
+            )
+        elif website["phorge_task_id"] is not None:
+            logger.warning(
+                "Website %d (%s) of Phorge task T%d becomes %s, which has another Phorge task;"
+                " website %d takes its key %s, so its key becomes %s:"
+                " close the duplicate task in Phorge",
+                website["id"],
+                website["url"],
+                website["phorge_task_id"],
+                key,
+                holders[website["url_key"]]["id"],
+                website["url_key"],
                 final[website["id"]],
             )
         elif final[website["id"]] != website["url_key"]:

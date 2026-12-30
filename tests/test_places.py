@@ -465,6 +465,49 @@ async def test_rebuild_websites_keeps_a_duplicate_phorge_task_website_with_a_war
     assert any("T5 becomes redpiso.es" in w for w in warnings)
 
 
+async def test_a_duplicate_phorge_task_website_whose_key_another_website_takes_gets_its_id(
+    db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The warning names the key it had and the ``#<id>`` key it gets, not a key it keeps."""
+    sofia = await _city_id(db_conn, "sofia")
+    await _override(db_conn, "split_by_subdomain", "tecnocasa-test.es")
+    holder = await _stored(
+        db_conn, "tc-www", "https://www.tecnocasa-test.es/", "tecnocasa-test.es", sofia, 4
+    )
+    loser = await _stored(
+        db_conn,
+        "tc-a",
+        "https://www.tecnocasa-test.es/a",
+        "madrid68.tecnocasa-test.es",
+        sofia,
+        5,
+    )
+    # A rejected website without places on a key of older rules, whose URL now
+    # has the key of the loser.
+    rejected = await db_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label)"
+        " VALUES ('https://madrid68.tecnocasa-test.es/', 'madrid68.tecnocasa-test.es/old',"
+        " 'tc-68') RETURNING id"
+    )
+    await _review(db_conn, rejected, "2026-12-01")
+
+    result = await rebuild_websites(db_conn)
+
+    assert (result.websites_moved, result.websites_deleted) == (2, 0)
+    assert await _keys(db_conn) == {
+        holder: "tecnocasa-test.es",
+        loser: f"tecnocasa-test.es#{loser}",
+        rejected: "madrid68.tecnocasa-test.es",
+    }
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        f"Website {loser} (https://www.tecnocasa-test.es/a) of Phorge task T5 becomes"
+        f" tecnocasa-test.es, which has another Phorge task; website {rejected} takes its key"
+        f" madrid68.tecnocasa-test.es, so its key becomes tecnocasa-test.es#{loser}:"
+        " close the duplicate task in Phorge"
+    ]
+
+
 async def test_rebuild_websites_keeps_a_phorge_task_website_that_loses_its_places(
     db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
