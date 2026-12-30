@@ -24,7 +24,7 @@ from agency_audit.places import (
     refresh_places,
     remove_identity_override,
 )
-from agency_audit.reviews import NO_REVIEW
+from agency_audit.reviews import NO_REVIEW, ReviewResult, latest_review, reject_website
 from tests.db_helpers import insert_city, square_wkb
 
 
@@ -463,6 +463,49 @@ async def test_rebuild_websites_keeps_a_duplicate_phorge_task_website_with_a_war
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any("T3 becomes tecnocasa.es" in w and "keeps its key" in w for w in warnings)
     assert any("T5 becomes redpiso.es" in w for w in warnings)
+
+
+async def test_a_duplicate_phorge_task_website_whose_key_another_website_takes_gets_its_id(
+    db_conn: asyncpg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The warning names the key it had and the ``#<id>`` key it gets, not a key it keeps."""
+    sofia = await _city_id(db_conn, "sofia")
+    await _override(db_conn, "split_by_subdomain", "tecnocasa-test.es")
+    holder = await _stored(
+        db_conn, "tc-www", "https://www.tecnocasa-test.es/", "tecnocasa-test.es", sofia, 4
+    )
+    loser = await _stored(
+        db_conn,
+        "tc-a",
+        "https://www.tecnocasa-test.es/a",
+        "madrid68.tecnocasa-test.es",
+        sofia,
+        5,
+    )
+    # A rejected website without places on a key of older rules, whose URL now
+    # has the key of the loser.
+    rejected = await db_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label)"
+        " VALUES ('https://madrid68.tecnocasa-test.es/', 'madrid68.tecnocasa-test.es/old',"
+        " 'tc-68') RETURNING id"
+    )
+    await _review(db_conn, rejected, "2026-12-01")
+
+    result = await rebuild_websites(db_conn)
+
+    assert (result.websites_moved, result.websites_deleted) == (2, 0)
+    assert await _keys(db_conn) == {
+        holder: "tecnocasa-test.es",
+        loser: f"tecnocasa-test.es#{loser}",
+        rejected: "madrid68.tecnocasa-test.es",
+    }
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        f"Website {loser} (https://www.tecnocasa-test.es/a) of Phorge task T5 becomes"
+        f" tecnocasa-test.es, which has another Phorge task; website {rejected} takes its key"
+        f" madrid68.tecnocasa-test.es, so its key becomes tecnocasa-test.es#{loser}:"
+        " close the duplicate task in Phorge"
+    ]
 
 
 async def test_rebuild_websites_keeps_a_phorge_task_website_that_loses_its_places(
@@ -1332,3 +1375,280 @@ async def test_refresh_places_without_places_changes_nothing(
 
     assert list(await _place_rows(db_conn)) == ["a"]
     assert await db_conn.fetchval("SELECT count(*) FROM websites") == 1
+
+
+# --- reviewed websites (see agency_audit.places.rebuild_websites) -------------------
+
+
+async def _review(
+    conn: asyncpg.Connection, website_id: int, reviewed_at: str, withdrawn_at: str | None = None
+) -> None:
+    """Store a rejection of *website_id* made on *reviewed_at*, withdrawn on *withdrawn_at*.
+
+    The dates are explicit: in the one transaction of ``db_conn``, ``now()``
+    gives every review the same date.
+    """
+    await conn.execute(
+        """
+        INSERT INTO website_reviews
+            (website_id, outcome, reviewer_phid, reviewer_name, reasons, reviewed_at,
+             withdrawn_at, withdrawn_by_phid, withdrawn_by_name)
+        VALUES ($1, 'rejected', 'PHID-USER-anna', 'Anna Peeters', ARRAY['fake'],
+                $2::text::timestamptz, $3::text::timestamptz,
+                CASE WHEN $3::text IS NOT NULL THEN 'PHID-USER-pieter' END,
+                CASE WHEN $3::text IS NOT NULL THEN 'Pieter Frenssen' END)
+        """,
+        website_id,
+        reviewed_at,
+        withdrawn_at,
+    )
+
+
+async def _cities(conn: asyncpg.Connection, website_id: int) -> list[int]:
+    rows = await conn.fetch(
+        "SELECT city_id FROM website_cities WHERE website_id = $1 ORDER BY city_id", website_id
+    )
+    return [r["city_id"] for r in rows]
+
+
+async def _keys(conn: asyncpg.Connection) -> dict[int, str]:
+    return {r["id"]: r["url_key"] for r in await conn.fetch("SELECT id, url_key FROM websites")}
+
+
+async def test_a_rejected_website_that_the_sources_lose_and_find_again_is_still_rejected(
+    db_conn: asyncpg.Connection,
+) -> None:
+    sofia = await _city_id(db_conn, "sofia")
+    await refresh_places(db_conn, "overture", "BG", [_found("rejected"), _found("other")])
+    website = await db_conn.fetchval("SELECT id FROM websites WHERE url_key = 'rejected-test.bg'")
+    stored = await reject_website(
+        db_conn, website, ["fake"], None, None, "PHID-USER-anna", "Anna Peeters", NO_REVIEW
+    )
+    assert stored is ReviewResult.STORED
+
+    lost = await refresh_places(db_conn, "overture", "BG", [_found("other")])
+
+    assert (lost.deleted, lost.websites.websites_deleted) == (1, 0)
+    assert await _keys(db_conn) == {
+        website: "rejected-test.bg",
+        await db_conn.fetchval("SELECT id FROM websites WHERE url_key = 'other-test.bg'"): (
+            "other-test.bg"
+        ),
+    }
+    assert await _cities(db_conn, website) == []
+
+    found = await refresh_places(db_conn, "overture", "BG", [_found("rejected"), _found("other")])
+
+    assert found.websites.websites_created == 0
+    assert (
+        await db_conn.fetchval("SELECT id FROM websites WHERE url_key = 'rejected-test.bg'")
+        == website
+    )
+    assert (await latest_review(db_conn, website)).rejected
+    assert await _cities(db_conn, website) == [sofia]
+
+
+async def test_excluding_the_domain_of_a_rejected_website_keeps_it_without_places(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """Only a website with a Phorge task refuses the exclusion of its domain."""
+    sofia = await _city_id(db_conn, "sofia")
+    place = _place("a", url="https://www.agency-test.es/sofia", city_id=sofia)
+    website = (await record_place(db_conn, place)).website_id
+    await _review(db_conn, website, "2026-12-01")
+
+    _, rebuilt = await add_identity_override(db_conn, "excluded_domains", "agency-test.es")
+
+    assert rebuilt is not None
+    assert (rebuilt.places_deleted, rebuilt.websites_deleted) == (1, 0)
+    assert await db_conn.fetchval("SELECT count(*) FROM places") == 0
+    assert await _keys(db_conn) == {website: "agency-test.es"}
+    assert await db_conn.fetchval("SELECT count(*) FROM website_reviews") == 1
+    assert (await latest_review(db_conn, website)).rejected
+
+    await remove_identity_override(db_conn, "excluded_domains", "agency-test.es")
+    recorded = await record_place(db_conn, place)
+
+    assert recorded is not None
+    assert (recorded.website_id, recorded.website_created) == (website, False)
+    assert await _cities(db_conn, website) == [sofia]
+    assert (await latest_review(db_conn, website)).rejected
+
+
+@pytest.mark.parametrize(
+    ("held_reviews", "other_reviews", "other_task", "winner"),
+    [
+        pytest.param([("2026-12-03", None)], [], 7, "other", id="a-task-against-a-rejection"),
+        pytest.param(
+            [("2026-12-01", "2026-12-02")],
+            [("2026-12-03", None)],
+            None,
+            "other",
+            id="a-rejection-after-a-withdrawal",
+        ),
+        pytest.param(
+            [("2026-12-01", "2026-12-03")],
+            [("2026-12-02", None)],
+            None,
+            "held",
+            id="a-withdrawal-after-a-rejection",
+        ),
+    ],
+)
+async def test_of_two_reviewed_websites_that_want_one_key_the_first_takes_it(
+    db_conn: asyncpg.Connection,
+    held_reviews: list[tuple[str, str | None]],
+    other_reviews: list[tuple[str, str | None]],
+    other_task: int | None,
+    winner: str,
+) -> None:
+    """A task goes first, then the latest decision, a withdrawal included.
+
+    ``held`` holds the key of both places; ``other``, on a key of older rules,
+    wants it too.  The one that does not get it keeps its key, or gets the
+    wanted key with its id when the other one takes its key.
+    """
+    sofia = await _city_id(db_conn, "sofia")
+    held = await _stored(db_conn, "held", "https://www.redpiso-test.es/", "redpiso-test.es", sofia)
+    other = await _stored(
+        db_conn, "other", "https://www.redpiso-test.es/a", "redpiso-test.es/a", sofia, other_task
+    )
+    for website, reviews in ((held, held_reviews), (other, other_reviews)):
+        for reviewed_at, withdrawn_at in reviews:
+            await _review(db_conn, website, reviewed_at, withdrawn_at)
+
+    result = await rebuild_websites(db_conn)
+
+    assert result.websites_deleted == 0
+    if winner == "other":
+        assert await _websites(db_conn) == [
+            (other, "https://www.redpiso-test.es/", "redpiso-test.es", "pending", other_task),
+            (held, "https://www.redpiso-test.es/", f"redpiso-test.es#{held}", "audited", None),
+        ]
+    else:
+        assert await _websites(db_conn) == [
+            (held, "https://www.redpiso-test.es/", "redpiso-test.es", "audited", None),
+            (other, "https://www.redpiso-test.es/a", "redpiso-test.es/a", "audited", None),
+        ]
+    reviews = await db_conn.fetch(
+        "SELECT website_id, count(*) AS n FROM website_reviews GROUP BY website_id"
+    )
+    expected = {held: len(held_reviews), other: len(other_reviews)}
+    assert {r["website_id"]: r["n"] for r in reviews} == {k: v for k, v in expected.items() if v}
+
+
+async def test_a_rejected_website_without_places_follows_a_new_key_of_its_url(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """Only its key changes: its URL is the same, and so is its audit result."""
+    website = await db_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label, score, audit_status, last_audited_at)"
+        " VALUES ('https://shop.hosting-test.es/', 'hosting-test.es', 'Shop', 65, 'audited',"
+        " '2026-12-01') RETURNING id"
+    )
+    await _review(db_conn, website, "2026-12-02")
+
+    _, rebuilt = await add_identity_override(db_conn, "split_by_subdomain", "hosting-test.es")
+
+    assert rebuilt is not None
+    assert (rebuilt.websites_moved, rebuilt.websites_deleted) == (1, 0)
+    row = await db_conn.fetchrow(
+        "SELECT id, url, url_key, score, audit_status, last_audited_at::date::text AS audited"
+        " FROM websites"
+    )
+    assert tuple(row) == (
+        website,
+        "https://shop.hosting-test.es/",
+        "shop.hosting-test.es",
+        65,
+        "audited",
+        "2026-12-01",
+    )
+
+
+async def test_reviews_of_two_subdomains_return_to_their_places_when_the_split_returns(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """The later rejection takes the merged key, though its website has fewer places;
+    the other website keeps its key, without places, until the domain is split again."""
+    sofia = await _city_id(db_conn, "sofia")
+    plovdiv = await _city_id(db_conn, "plovdiv")
+    await _override(db_conn, "split_by_subdomain", "hosting-test.es")
+    for source_id, url, city in [
+        ("a1", "https://a.hosting-test.es/", sofia),
+        ("a2", "https://a.hosting-test.es/x", sofia),
+        ("b1", "https://b.hosting-test.es/", plovdiv),
+    ]:
+        await record_place(db_conn, _place(source_id, url=url, city_id=city))
+    keys = {key: website for website, key in (await _keys(db_conn)).items()}
+    older, later = keys["a.hosting-test.es"], keys["b.hosting-test.es"]
+    await _review(db_conn, older, "2026-12-01")
+    await _review(db_conn, later, "2026-12-02")
+
+    await remove_identity_override(db_conn, "split_by_subdomain", "hosting-test.es")
+
+    assert await _keys(db_conn) == {older: "a.hosting-test.es", later: "hosting-test.es"}
+    assert await _cities(db_conn, older) == []
+    assert await _cities(db_conn, later) == sorted([sofia, plovdiv])
+    assert await rebuild_websites(db_conn) == RebuildResult(0, 0, 0, 0, 0)
+
+    await add_identity_override(db_conn, "split_by_subdomain", "hosting-test.es")
+
+    assert await _keys(db_conn) == {older: "a.hosting-test.es", later: "b.hosting-test.es"}
+    places = await db_conn.fetch(
+        "SELECT w.id, array_agg(p.source_id ORDER BY p.source_id) AS places"
+        " FROM websites w JOIN places p ON p.url_key = w.url_key GROUP BY w.id"
+    )
+    assert {r["id"]: r["places"] for r in places} == {older: ["a1", "a2"], later: ["b1"]}
+    reviewed = await db_conn.fetch(
+        "SELECT website_id, reviewed_at::date::text AS reviewed FROM website_reviews"
+    )
+    assert {r["website_id"]: r["reviewed"] for r in reviewed} == {
+        older: "2026-12-01",
+        later: "2026-12-02",
+    }
+    assert await db_conn.fetchval("SELECT url FROM websites WHERE id = $1", later) == (
+        "https://b.hosting-test.es/"
+    )
+
+
+async def test_a_rejected_website_that_loses_its_key_to_a_task_gets_the_key_with_its_id(
+    db_conn: asyncpg.Connection,
+) -> None:
+    madrid = await insert_city(db_conn, "madrid-test", 3000000, country="ES", label="Madrid")
+    await _override(db_conn, "split_by_country", "engelvoelkers-test.com")
+    rejected = await _stored(
+        db_conn,
+        "ev-es",
+        "https://www.engelvoelkers-test.com/es/madrid",
+        "engelvoelkers-test.com|ES",
+        madrid,
+    )
+    await _review(db_conn, rejected, "2026-12-01")
+    # A website with a task on a key of older rules, whose place now has the key
+    # of the rejected website.
+    linked = await _stored(
+        db_conn,
+        "ev-old",
+        "https://www.engelvoelkers-test.com/es/old",
+        "engelvoelkers-test.com/es/old",
+        madrid,
+        7,
+    )
+
+    result = await rebuild_websites(db_conn)
+
+    assert (result.websites_moved, result.websites_deleted) == (2, 0)
+    assert await _keys(db_conn) == {
+        linked: "engelvoelkers-test.com|ES",
+        rejected: f"engelvoelkers-test.com|ES#{rejected}",
+    }
+    assert await _cities(db_conn, linked) == [madrid]
+    assert await _cities(db_conn, rejected) == []
+    # Its URL and audit stay.
+    row = await db_conn.fetchrow("SELECT url, audit_status FROM websites WHERE id = $1", rejected)
+    assert tuple(row) == ("https://www.engelvoelkers-test.com/es/madrid", "audited")
+
+    before = await db_conn.fetch("SELECT * FROM websites ORDER BY id")
+    assert await rebuild_websites(db_conn) == RebuildResult(0, 0, 0, 0, 0)
+    assert await db_conn.fetch("SELECT * FROM websites ORDER BY id") == before

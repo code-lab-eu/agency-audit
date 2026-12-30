@@ -333,24 +333,26 @@ amount of work:
    city that contains them, or the nearest city within 20 km when none does (an
    agency on a pier lies outside the area of its city); the places of the source
    and country that the refresh did not find are deleted, with the websites left
-   without places and their audits. A website with a Phorge task is never
-   deleted and stays in the lists of its cities and countries: its last place in
-   a city, or in the country when the place has no city, is kept, and the
-   website page shows it as no longer found. It stays queued for audits. The
-   release and the refresh time are stored per country and source
-   (`place_refreshes`). A failed refresh changes nothing; it is stored with its
-   error (`place_refresh_failures`), and the country is tried again after 7
-   days, once the countries whose refresh did not fail have the release, so the
-   next run refreshes the next due country. The dashboard shows both per
-   country. `/countries` shows the date of the last refresh and a "Refresh
-   failed" badge. The page of the country shows the release and date of the last
-   refresh of each source, and the attempt that failed since, with its error and
-   the date of the next automatic try. Its button "Retry at the next tick" (an
-   active country only) makes that refresh due before every other, so the next
-   run, within the hour, tries it again; a retry that fails again waits 7 days
-   again. The Overview (`/`) shows the same alert, with its button, for each
-   failed refresh of an active country. When every active country has the latest
-   release, the run only audits.
+   without places and their audits. A reviewed website, one with a Phorge task
+   or a review such as a rejection, is never deleted and stays queued for
+   audits. A website with a Phorge task also stays in the lists of its cities
+   and countries: its last place in a city, or in the country when the place has
+   no city, is kept, and the website page shows it as no longer found. A
+   rejected website may lose its places and its cities; when they return, it
+   gets them back and is still rejected. The release and the refresh time are
+   stored per country and source (`place_refreshes`). A failed refresh changes
+   nothing; it is stored with its error (`place_refresh_failures`), and the
+   country is tried again after 7 days, once the countries whose refresh did not
+   fail have the release, so the next run refreshes the next due country. The
+   dashboard shows both per country. `/countries` shows the date of the last
+   refresh and a "Refresh failed" badge. The page of the country shows the
+   release and date of the last refresh of each source, and the attempt that
+   failed since, with its error and the date of the next automatic try. Its
+   button "Retry at the next tick" (an active country only) makes that refresh
+   due before every other, so the next run, within the hour, tries it again; a
+   retry that fails again waits 7 days again. The Overview (`/`) shows the same
+   alert, with its button, for each failed refresh of an active country. When
+   every active country has the latest release, the run only audits.
 3. Audit up to `AGENCY_AUDIT_TICK_AUDIT_LIMIT` (default 100) pending websites of
    the active countries, lowest `discovery_rank` first; within a country, the
    websites of the most populous city first, then those without a city.

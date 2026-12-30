@@ -251,7 +251,7 @@
                     </thead>
                     <tbody>
                         {% if not data.found %}
-                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source. This website is kept because its agency is in Real Estate Radar.</td></tr>
+                        <tr><td colspan="2" class="text-muted text-center py-3">No longer found by any source. {% if data.website.phorge_task_id is not none %}This website is kept because its agency is in Real Estate Radar.{% else %}This website is kept because it was reviewed.{% endif %}</td></tr>
                         {% endif %}
                         {% for p in data.places %}
                         <tr>

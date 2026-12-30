@@ -289,6 +289,9 @@ def _search_hit(task_id: int, name: str, description: str = "") -> dict[str, Any
         ("tecnocasa.es", "tecnocasa.es"),
         ("foo.webnode.es", "foo.webnode.es"),
         ("engelvoelkers.com|ES", "engelvoelkers.com"),
+        # The key of a reviewed website that another reviewed website took.
+        ("tecnocasa.es#412", "tecnocasa.es"),
+        ("engelvoelkers.com|ES#412", "engelvoelkers.com"),
     ],
 )
 def test_website_name_is_the_key_without_country(url_key: str, name: str) -> None:

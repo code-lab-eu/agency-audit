@@ -43,8 +43,9 @@ async def claim_websites(limit: int, country: str | None = None) -> list[asyncpg
     Args:
         limit: Maximum number of websites to claim.
         country: ISO code; when given, only the websites with a place in that
-            country are claimed, and those without any place: a website with a
-            Phorge task that no source finds any more stays queued.
+            country are claimed, and those without any place: a reviewed
+            website that no source finds any more stays queued
+            (:func:`agency_audit.places.rebuild_websites`).
 
     Returns:
         The claimed rows (id, url, label), now
@@ -106,8 +107,8 @@ REAUDIT_DUE = """
 Format it with the placeholders of the parameters ``days``, the age in days of
 the last audit, and ``countries``, the ISO codes of the countries whose
 websites are due, or NULL for every website. As in :func:`claim_websites`, a
-website without any place belongs to every country: a website with a Phorge
-task that no source finds any more is re-audited too.
+website without any place belongs to every country: a reviewed website that
+no source finds any more is re-audited too.
 """
 
 
