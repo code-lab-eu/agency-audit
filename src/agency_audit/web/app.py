@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlencode
 
 import asyncpg
@@ -39,7 +39,18 @@ from agency_audit.places import (
     link_phorge_task,
     remove_identity_override,
 )
-from agency_audit.reviews import latest_review
+from agency_audit.reviews import (
+    NO_REVIEW,
+    OTHER,
+    REASON_CODES,
+    REASON_GROUPS,
+    LatestReview,
+    ReviewResult,
+    ReviewState,
+    latest_review,
+    reason_labels,
+    reject_website,
+)
 from agency_audit.urls import OVERRIDE_RULES
 from agency_audit.web import auth
 from agency_audit.web.templating import templates
@@ -198,8 +209,22 @@ def _radar_tag(task_id: int) -> Markup:
     ).format(phorge.task_url(task_id), task_id, _CHECK_MARK, task_id)
 
 
+# A cross, 8 by 8 px, as in the design.
+_CROSS = Markup(
+    '<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">'
+    '<path d="M0 0 8 8M8 0 0 8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>'
+)
+
+
+def _rejected_tag() -> Markup:
+    """The Rejected tag of a rejected website: a cross and the word, grey, because red
+    is for errors and low scores."""
+    return Markup('<span class="rejected-tag">{}Rejected</span>').format(_CROSS)
+
+
 templates.env.globals["platform_tag"] = _platform_tag
 templates.env.globals["radar_tag"] = _radar_tag
+templates.env.globals["rejected_tag"] = _rejected_tag
 
 
 def _population(population: int | None) -> str:
@@ -1146,10 +1171,10 @@ async def _included_review(conn: asyncpg.Connection, website_id: int) -> dict[st
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
     """The website page of *website_id*: the website, its cities, its places, whether
     a source found it (``found``), the review that included it (``review``, see
-    :func:`_included_review`), its review state (``review_state``, see
-    :class:`agency_audit.reviews.ReviewState`) and whether it is rejected
-    (``rejected``, see :class:`agency_audit.reviews.LatestReview`); ``None`` when
-    the website does not exist."""
+    :func:`_included_review`), its latest review (``latest``, see
+    :class:`agency_audit.reviews.LatestReview`), its review state
+    (``review_state``, see :class:`agency_audit.reviews.ReviewState`) and whether
+    it is rejected (``rejected``); ``None`` when the website does not exist."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
@@ -1216,9 +1241,101 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
         "review": review,
+        "latest": latest,
         "review_state": latest.state,
         "rejected": latest.rejected,
     }
+
+
+@dataclass(frozen=True)
+class RadarCard:
+    """The content of the card "Real Estate Radar" of a website page
+    (``_phorge_task.html``), which htmx puts in place of ``#phorge-task``.
+
+    The card shows, in this order of precedence: the Phorge task of a website in
+    Real Estate Radar (*task_id*) with the review that included it
+    (*inclusion*); the present rejection (*rejection*); else the several
+    matching tasks (*matches*) or an error of the inclusion (*error*), the
+    sentence that the website can be included once audited, "Include in Real
+    Estate Radar" for an *audited* website and "Reject".  Without a Phorge token
+    (*phorge*) the sentence and "Include in Real Estate Radar" are left out.
+    *meanwhile* names the person who reviewed the website after the page showed
+    it, above the rest; a website that is *gone* offers no action.
+
+    Attributes:
+        website_id: The id of the website.
+        review_state: The review state that the card shows, which its actions send.
+        audited: Whether the website is audited (``audit_status`` ``audited``).
+        phorge: Whether a Phorge token is configured.
+        task_id: The Phorge task of the website, if any.
+        inclusion: The ``reviewer_name`` and ``reviewed_at`` of the review that
+            included the website, None when nobody recorded it.
+        rejection: The present rejection: ``reviewer_name``, ``reviewed_at``,
+            ``reasons`` (their labels, ``other`` by its text), ``note`` and
+            ``score`` (the score at the review, None without an audit then).
+    """
+
+    website_id: int
+    review_state: ReviewState = NO_REVIEW
+    audited: bool = False
+    phorge: bool = False
+    task_id: int | None = None
+    inclusion: dict[str, Any] | None = None
+    rejection: dict[str, Any] | None = None
+    matches: tuple[int, ...] = ()
+    error: str | None = None
+    meanwhile: str | None = None
+    gone: bool = False
+
+
+def _radar_card(data: dict[str, Any], *, meanwhile: bool = False, **changes: Any) -> RadarCard:
+    """The card "Real Estate Radar" of the website page *data* (:func:`_website_detail`),
+    with the alert that somebody reviewed the website meanwhile when *meanwhile*, and
+    the other *changes* of :class:`RadarCard`, such as an error.  The alert names
+    who withdrew the latest review, else its reviewer
+    (:attr:`agency_audit.reviews.LatestReview.reviewed_by`)."""
+    website = data["website"]
+    latest: LatestReview = data["latest"]
+    rejection = None
+    if latest.rejected and latest.latest is not None:
+        review = latest.latest
+        rejection = {
+            "reviewer_name": review["reviewer_name"],
+            "reviewed_at": review["reviewed_at"],
+            "reasons": reason_labels(review["reasons"], review["other_reason"]),
+            "note": review["note"],
+            "score": review["score"] if review["audited_at"] is not None else None,
+        }
+    return RadarCard(
+        website_id=website["id"],
+        review_state=data["review_state"],
+        audited=website["audit_status"] == "audited",
+        phorge=bool(settings.phorge_api_token),
+        task_id=website["phorge_task_id"],
+        inclusion=data["review"],
+        rejection=rejection,
+        meanwhile=latest.reviewed_by if meanwhile else None,
+        **changes,
+    )
+
+
+@dataclass(frozen=True)
+class RejectionForm:
+    """The values of the rejection form (``_rejection_form.html``) and its errors.
+
+    Attributes:
+        reasons: The codes of the checked reasons.
+        other_reason: The text of the reason ``other``.
+        note: The note.
+        reason_error: The message that no reason is checked, above the buttons.
+        other_error: The message that ``other`` has no text, below its field.
+    """
+
+    reasons: frozenset[str] = frozenset()
+    other_reason: str = ""
+    note: str = ""
+    reason_error: str | None = None
+    other_error: str | None = None
 
 
 async def _recent_activity(pool: asyncpg.Pool, limit: int = 20) -> list[dict[str, Any]]:
@@ -1439,7 +1556,7 @@ async def website_detail(request: Request, website_id: int):
     return templates.TemplateResponse(
         request,
         "website_detail.html",
-        {"data": data, "page": "websites", "phorge_enabled": bool(settings.phorge_api_token)},
+        {"data": data, "page": "websites", "card": _radar_card(data)},
     )
 
 
@@ -1563,53 +1680,94 @@ async def htmx_website_row(request: Request, website_id: int):
     return templates.TemplateResponse(request, "_website_row.html", {"w": website})
 
 
+def _shown_state(text: str) -> ReviewState | None:
+    """The review state that a page sent (:meth:`agency_audit.reviews.ReviewState.parse`),
+    ``None`` when *text* is not one."""
+    try:
+        return ReviewState.parse(text)
+    except ValueError:
+        return None
+
+
+#: The answer to a request whose review state is not one.
+_BAD_REVIEW_STATE = "Not a review state"
+
+
+def _render_card(request: Request, card: RadarCard) -> HTMLResponse:
+    """The card "Real Estate Radar" *card*, which htmx puts in place of ``#phorge-task``."""
+    response: HTMLResponse = templates.TemplateResponse(
+        request, "_phorge_task.html", {"card": card}
+    )
+    return response
+
+
+def _render_rejection_form(
+    request: Request, website_id: int, shown: ReviewState, form: RejectionForm
+) -> HTMLResponse:
+    """The rejection form of the website *website_id*, with the review state *shown*,
+    which it sends back, and the values and errors of *form*."""
+    response: HTMLResponse = templates.TemplateResponse(
+        request,
+        "_rejection_form.html",
+        {
+            "website_id": website_id,
+            "review_state": shown,
+            "reason_groups": REASON_GROUPS,
+            "other": OTHER,
+            "form": form,
+        },
+    )
+    return response
+
+
 @app.post("/htmx/website/{website_id}/phorge-task", response_class=HTMLResponse)
-async def htmx_phorge_task(request: Request, website_id: int):
+async def htmx_phorge_task(request: Request, website_id: int, review_state: str = Form("none")):
     """Link the website to its Phorge scraping task: find the existing one, else create it.
 
     The user of the session is stored as the reviewer who included the website
     (:func:`agency_audit.places.link_phorge_task`).  Several matching tasks are
     listed for the developer to pick in Phorge; nothing is stored then.  A Conduit
-    error stores nothing either.
+    error stores nothing either.  The answer is the card "Real Estate Radar"
+    (:class:`RadarCard`).
 
-    The website is linked only in the review state that the request read at its
-    start (:func:`agency_audit.places.link_phorge_task`).  A website that another
-    reviewer included meanwhile keeps that inclusion, which the answer shows; one
-    that another reviewer rejected meanwhile stays unlinked.  A website that is
-    already rejected when the request starts is refused before any Conduit call,
-    so that no task is created for it.  Two requests at the same time can both
-    create a task in Phorge: when the task stored is another one, a warning names
-    both.
+    *review_state* is the review state that the page showed
+    (:class:`agency_audit.reviews.ReviewState`); a request without one, such as
+    from a page opened before review states were sent, counts as ``none``.  When
+    the website is in another review state, the request makes no Conduit call:
+    the card shows the present review, with the alert that somebody reviewed the
+    website meanwhile.  A website included before reviews were recorded has the
+    state ``none``, and gets its card without the alert.  The website is linked
+    only when its state is still the same after the Conduit calls; a website that
+    another reviewer included or rejected during them keeps that review, which
+    the card shows with the alert, and a warning names the task found or created.
+    Two requests at the same time can both create a task in Phorge: when the task
+    stored is another one, a warning names both.
     """
     user = auth.signed_in_user(request)
     if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
         return auth.refusal(request)
+    shown = _shown_state(review_state)
+    if shown is None:
+        return HTMLResponse(_BAD_REVIEW_STATE, status_code=400)
     pool = await get_pool()
     data = await _website_detail(pool, website_id)
     if data is None:
         return HTMLResponse("Not found", status_code=404)
+    if data["review_state"] != shown:
+        return _render_card(request, _radar_card(data, meanwhile=True))
     website = data["website"]
-
-    def render(**context: Any) -> HTMLResponse:
-        response: HTMLResponse = templates.TemplateResponse(
-            request, "_phorge_task.html", {"website_id": website_id, **context}
-        )
-        return response
-
-    if website["phorge_task_id"] is not None:
-        return render(task_id=website["phorge_task_id"], review=data["review"])
-    if data["rejected"]:
-        return render(error="The website is rejected: withdraw the rejection to include it.")
+    if website["phorge_task_id"] is not None or data["rejected"]:
+        return _render_card(request, _radar_card(data))
     if not settings.phorge_api_token:
-        return render(error="No Phorge API token configured")
+        return _render_card(request, _radar_card(data, error="No Phorge API token configured"))
     if website["audit_status"] != "audited":
-        return render(error="The website is not audited")
+        return _render_card(request, _radar_card(data, error="The website is not audited"))
 
     client = phorge.conduit_client()
     try:
         matches = await phorge.find_tasks(client, phorge.website_name(website))
         if len(matches) > 1:
-            return render(matches=[m.id for m in matches])
+            return _render_card(request, _radar_card(data, matches=tuple(m.id for m in matches)))
         if matches:
             task = matches[0]
         else:
@@ -1624,26 +1782,33 @@ async def htmx_phorge_task(request: Request, website_id: int):
             )
     except (phorge.ConduitError, httpx.HTTPError) as exc:
         logger.exception("Phorge task for website %d failed", website_id)
-        return render(error=f"Phorge: {exc}")
+        return _render_card(request, _radar_card(data, error=f"Phorge: {exc}"))
 
     async with pool.acquire() as conn:
         linked = await link_phorge_task(
-            conn, website_id, task.id, task.phid, user.phid, user.name, data["review_state"]
+            conn, website_id, task.id, task.phid, user.phid, user.name, shown
         )
-        if linked:
-            return render(task_id=task.id, review=await _included_review(conn, website_id))
     data = await _website_detail(pool, website_id)
     if data is None:
-        return render(
-            error=f"T{task.id} exists, but the website was rebuilt meanwhile:"
-            " link the task from its new website."
+        return _render_card(
+            request,
+            RadarCard(
+                website_id,
+                error=f"T{task.id} exists, but the website was rebuilt meanwhile:"
+                " link the task from its new website.",
+                gone=True,
+            ),
         )
-    if data["website"]["phorge_task_id"] is None:
-        return render(
-            error=f"T{task.id} exists, but the website was reviewed meanwhile: reload the page."
-        )
+    if linked:
+        return _render_card(request, _radar_card(data))
     stored = data["website"]["phorge_task_id"]
-    if stored != task.id:
+    if stored is None:
+        logger.warning(
+            "Website %d was reviewed meanwhile; T%d, found or created for it, is not linked",
+            website_id,
+            task.id,
+        )
+    elif stored != task.id:
         logger.warning(
             "Website %d was included meanwhile with Phorge task T%d; T%d, found or created"
             " for it as well, is a duplicate: close it in Phorge",
@@ -1651,7 +1816,92 @@ async def htmx_phorge_task(request: Request, website_id: int):
             stored,
             task.id,
         )
-    return render(task_id=stored, review=data["review"])
+    return _render_card(request, _radar_card(data, meanwhile=data["review_state"] != shown))
+
+
+@app.get("/htmx/website/{website_id}/radar-card", response_class=HTMLResponse)
+async def htmx_radar_card(request: Request, website_id: int):
+    """The card "Real Estate Radar" of the website as it is now: "Cancel" of the
+    rejection form."""
+    pool = await get_pool()
+    data = await _website_detail(pool, website_id)
+    if data is None:
+        return HTMLResponse("Not found", status_code=404)
+    return _render_card(request, _radar_card(data))
+
+
+@app.get("/htmx/website/{website_id}/rejection", response_class=HTMLResponse)
+async def htmx_rejection_form(request: Request, website_id: int, review_state: str = "none"):
+    """The rejection form of the website, in place of the content of its card.
+
+    The form sends back *review_state*, the review state that the page showed,
+    unchecked: the rejection compares it (:func:`htmx_reject_website`).  Nothing is
+    filled in from the audit, whose findings can be wrong.
+    """
+    shown = _shown_state(review_state)
+    if shown is None:
+        return HTMLResponse(_BAD_REVIEW_STATE, status_code=400)
+    pool = await get_pool()
+    exists = await pool.fetchval("SELECT EXISTS (SELECT 1 FROM websites WHERE id = $1)", website_id)
+    if not exists:
+        return HTMLResponse("Not found", status_code=404)
+    return _render_rejection_form(request, website_id, shown, RejectionForm())
+
+
+@app.post("/htmx/website/{website_id}/rejection", response_class=HTMLResponse)
+async def htmx_reject_website(
+    request: Request,
+    website_id: int,
+    reasons: Annotated[list[str] | None, Form()] = None,
+    other_reason: str = Form(""),
+    note: str = Form(""),
+    review_state: str = Form("none"),
+):
+    """Reject the website as the user of the session, and return its card.
+
+    The rejection (:func:`agency_audit.reviews.reject_website`) is stored only in
+    *review_state*, the review state that the page showed; in another one the
+    card shows the present review with the alert that somebody reviewed the
+    website meanwhile.  A website included before reviews were recorded has the
+    state ``none`` and refuses the rejection: it gets its card without the alert,
+    as in :func:`htmx_phorge_task`.  A form without a reason, or with "Other" without a text,
+    comes back with its values and its message, with status 200 so that htmx
+    swaps it; nothing is stored then.  The text of "Other" is ignored when
+    "Other" is not checked.
+    """
+    user = auth.signed_in_user(request)
+    if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
+        return auth.refusal(request)
+    shown = _shown_state(review_state)
+    if shown is None:
+        return HTMLResponse(_BAD_REVIEW_STATE, status_code=400)
+    reasons = reasons or []
+    if not set(reasons) <= set(REASON_CODES):
+        return HTMLResponse("Unknown reason", status_code=400)
+    form = RejectionForm(frozenset(reasons), other_reason, note)
+    if not reasons:
+        form = replace(form, reason_error="Choose at least one reason.")
+    elif OTHER in reasons and not other_reason.strip():
+        form = replace(form, other_error="Describe the other reason.")
+    pool = await get_pool()
+    if form.reason_error or form.other_error:
+        exists = await pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM websites WHERE id = $1)", website_id
+        )
+        if not exists:
+            return HTMLResponse("Not found", status_code=404)
+        return _render_rejection_form(request, website_id, shown, form)
+    async with pool.acquire() as conn:
+        result = await reject_website(
+            conn, website_id, reasons, other_reason, note, user.phid, user.name, shown
+        )
+    data = await _website_detail(pool, website_id)
+    if result is ReviewResult.WEBSITE_GONE or data is None:
+        return HTMLResponse("Not found", status_code=404)
+    if result is ReviewResult.STORED:
+        logger.info("Website %d rejected on the dashboard by %s", website_id, user.name)
+    meanwhile = result is ReviewResult.REVIEWED_MEANWHILE and data["review_state"] != shown
+    return _render_card(request, _radar_card(data, meanwhile=meanwhile))
 
 
 async def _render_identity_overrides(

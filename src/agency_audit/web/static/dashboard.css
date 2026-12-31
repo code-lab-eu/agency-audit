@@ -214,6 +214,47 @@
     --bs-btn-active-color: var(--aa-text-primary);
     --bs-btn-active-bg: var(--aa-bg-sunken);
     --bs-btn-active-border-color: var(--aa-border-strong);
+    --bs-btn-disabled-color: var(--aa-text-primary);
+    --bs-btn-disabled-bg: var(--aa-bg-surface);
+    --bs-btn-disabled-border-color: var(--aa-border-strong);
+    --bs-btn-focus-shadow-rgb: 15, 118, 110;
+}
+
+/* The secondary button of components.png (Button, Kind=Secondary): Body/Small in
+ * SemiBold, padding 6 by 12 px inside its 1 px border, 34 px high, radius 6 px. */
+.btn-outline-secondary.btn-sm {
+    --bs-btn-padding-y: 6px;
+    --bs-btn-padding-x: 12px;
+    --bs-btn-font-size: 0.8125rem;
+    --bs-btn-font-weight: 600;
+    --bs-btn-line-height: 1.25rem;
+    --bs-btn-border-radius: 6px;
+}
+
+/* The ghost button of components.png (Button, Kind=Ghost): the primary button's
+ * text and size in the accent colour, without a fill or a border. */
+.btn-ghost {
+    --bs-btn-color: var(--aa-accent-default);
+    --bs-btn-bg: transparent;
+    --bs-btn-border-color: transparent;
+    --bs-btn-hover-color: var(--aa-accent-hover);
+    --bs-btn-hover-bg: var(--aa-bg-hover);
+    --bs-btn-hover-border-color: transparent;
+    --bs-btn-active-color: var(--aa-accent-hover);
+    --bs-btn-active-bg: var(--aa-bg-sunken);
+    --bs-btn-active-border-color: transparent;
+    --bs-btn-disabled-color: var(--aa-accent-default);
+    --bs-btn-disabled-border-color: transparent;
+    --bs-btn-focus-shadow-rgb: 15, 118, 110;
+}
+
+.btn-ghost.btn-sm {
+    --bs-btn-padding-y: 5px;
+    --bs-btn-padding-x: 11px;
+    --bs-btn-font-size: 0.8125rem;
+    --bs-btn-font-weight: 600;
+    --bs-btn-line-height: 1.25rem;
+    --bs-btn-border-radius: 6px;
 }
 
 .nav-pills {
@@ -466,7 +507,8 @@
 
 /* The info and the error alert of the design: no border, 12 by 16 px of padding. */
 .sign-in-alert,
-.tick-alert {
+.tick-alert,
+.radar-alert {
     margin: 0;
     padding: 12px 16px;
     border: 0;
@@ -686,7 +728,8 @@
 /* Body/Caption in SemiBold, the text of the badge and of the tags. */
 .score-badge,
 .platform-tag,
-.radar-tag {
+.radar-tag,
+.rejected-tag {
     display: inline-flex;
     align-items: center;
     padding: 2px 8px;
@@ -784,6 +827,164 @@
 .radar-tag:hover {
     color: var(--aa-accent-hover);
     border-color: var(--aa-accent-hover);
+}
+
+/* Grey, not red: red is for errors and low scores. */
+.rejected-tag {
+    gap: 6px;
+    padding-left: 6px;
+    color: var(--aa-text-secondary);
+    background: var(--aa-bg-sunken);
+    border: 1px solid var(--aa-border-strong);
+    border-radius: 4px;
+}
+
+/* --- Real Estate Radar card -------------------------------------------------
+ * The content of the card body of website-radar-states.png,
+ * website-rejection-states.png and website-rejected.png: 12 px between its
+ * parts, 8 px in the state "included", as before. */
+
+.radar-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.radar-card-included {
+    gap: 8px;
+}
+
+.radar-card > .radar-alert {
+    align-self: stretch;
+}
+
+/* A fieldset, so that disabling it disables every action of the card. */
+.radar-actions {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+/* Body/Strong, as a list. */
+.rejection-reasons {
+    margin: 0;
+    padding-left: 1.25rem;
+    font-weight: 600;
+}
+
+/* Body/Small in text/secondary. */
+.radar-card-score {
+    margin: 0;
+    color: var(--aa-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+}
+
+/* The rejection form of website-rejection-form.png: 16 px between its parts, the
+ * checkboxes 4 px apart under their group title in Label/Caps. */
+
+.rejection-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    align-self: stretch;
+}
+
+/* Body/Strong */
+.rejection-question {
+    margin: 0;
+    font-weight: 600;
+}
+
+.rejection-group,
+.rejection-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.rejection-group-title {
+    color: var(--aa-text-muted);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    font-weight: 600;
+}
+
+/* The checkbox of components.png: a 16 px box, 8 px before its label in Body/Small
+ * with a line of 20 px, 24 px high. */
+.rejection-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 2px 0;
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    cursor: pointer;
+}
+
+.rejection-check .form-check-input {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border-color: var(--aa-border-strong);
+    border-radius: 4px;
+}
+
+/* "Other reason" shows only while "Other" is checked. */
+.rejection-other {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.rejection-other-field {
+    display: none;
+}
+
+.rejection-other:has(.rejection-other-check:checked) .rejection-other-field {
+    display: flex;
+}
+
+/* The text field of components.png: its label in Body/Small SemiBold, the field
+ * in Body/Default, 34 px high, and its message in Body/Small in score/low. */
+.rejection-field .form-label {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    font-weight: 600;
+}
+
+.rejection-field .form-control {
+    padding: 6px 10px;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    border-radius: 6px;
+}
+
+.rejection-field .form-control.is-invalid {
+    padding-right: 10px;
+    background-image: none;
+    border-color: var(--aa-score-low);
+}
+
+.rejection-field .form-control.is-invalid:focus {
+    box-shadow: 0 0 0 0.25rem rgba(185, 28, 28, 0.25);
+}
+
+.rejection-field-error {
+    color: var(--aa-score-low);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
 }
 
 /* --- Filter bar -------------------------------------------------------------

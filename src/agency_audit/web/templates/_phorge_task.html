@@ -1,26 +1,63 @@
-<div id="phorge-task" class="d-flex flex-column align-items-start gap-2">
-{% if task_id %}
-{{ radar_tag(task_id) }}
-{% if review %}
-<p class="mb-0">Included by {{ review.reviewer_name }} on {{ review.reviewed_at | long_date }}.</p>
+{#- The content of the card "Real Estate Radar" of a website page: card, a RadarCard (web/app.py). -#}
+{%- set vals = {"review_state": card.review_state | string} | tojson -%}
+<div id="phorge-task" class="radar-card{% if card.task_id %} radar-card-included{% endif %}">
+{% if card.meanwhile %}
+<div class="alert alert-info radar-alert" role="status">{{ card.meanwhile }} reviewed this website in the meantime. Your action was not saved.</div>
+{% endif %}
+{% if card.task_id %}
+{{ radar_tag(card.task_id) }}
+{% if card.inclusion %}
+<p class="mb-0">Included by {{ card.inclusion.reviewer_name }} on {{ card.inclusion.reviewed_at | long_date }}.</p>
 {% else %}
 <p class="mb-0 text-secondary">Included before reviews were recorded.</p>
 {% endif %}
-{% elif matches %}
+{% elif card.rejection %}
+{{ rejected_tag() }}
+<p class="mb-0">Rejected by {{ card.rejection.reviewer_name }} on {{ card.rejection.reviewed_at | long_date }}.</p>
+<ul class="rejection-reasons">
+{% for reason in card.rejection.reasons %}
+<li>{{ reason }}</li>
+{% endfor %}
+</ul>
+{% if card.rejection.note %}
+<p class="mb-0 text-secondary">{{ card.rejection.note }}</p>
+{% endif %}
+{% if card.rejection.score is not none %}
+<p class="radar-card-score">Score at the review: {{ card.rejection.score }}</p>
+{% else %}
+<p class="radar-card-score">Not audited at the review.</p>
+{% endif %}
+{% else %}
+{% if card.matches %}
 <p class="mb-0"><span class="text-warning">Several tasks match:</span>
-{% for m in matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
-{% elif error %}
-<p class="mb-0 text-danger">{{ error }}</p>
-{% elif audited %}
+{% for m in card.matches %}<a href="{{ phorge_task_url(m) }}" target="_blank">T{{ m }} ↗</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+{% elif card.error %}
+<p class="mb-0 text-danger">{{ card.error }}</p>
+{% elif card.phorge and not card.audited %}
+<p class="mb-0 text-secondary">This website can be included once it is audited.</p>
+{% endif %}
+{% if not card.gone %}
+<fieldset class="radar-actions">
+{% if card.phorge and card.audited and not card.matches and not card.error %}
 <button class="btn btn-primary btn-sm"
-        hx-post="/htmx/website/{{ website_id }}/phorge-task"
+        hx-post="/htmx/website/{{ card.website_id }}/phorge-task"
+        hx-vals='{{ vals }}'
         hx-target="#phorge-task"
         hx-swap="outerHTML"
-        hx-disabled-elt="this">
+        hx-disabled-elt="closest fieldset">
     Include in Real Estate Radar
     <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
 </button>
-{% else %}
-<p class="mb-0 text-secondary">This website can be included once it is audited.</p>
+{% endif %}
+<button class="btn btn-outline-secondary btn-sm" type="button"
+        hx-get="/htmx/website/{{ card.website_id }}/rejection"
+        hx-vals='{{ vals }}'
+        hx-target="#phorge-task"
+        hx-swap="outerHTML"
+        hx-disabled-elt="closest fieldset">
+    Reject
+</button>
+</fieldset>
+{% endif %}
 {% endif %}
 </div>
