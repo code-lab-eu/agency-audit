@@ -1,0 +1,55 @@
+{#- The rejection form, in place of the content of the card "Real Estate Radar" (htmx_rejection_form in web/app.py).
+    A failed save, such as a 500 answer or none at all, is not swapped by htmx: the hx-on handlers show the hidden
+    alert, so that the form keeps its content, and stop the event, so that no general alert repeats it. htmx dispatches
+    each event as htmx:responseError, then as htmx:response-error; an attribute can name only the second one, so a
+    general alert that listens to htmx:response-error and htmx:send-error is the one that they stop. -#}
+<div id="phorge-task" class="radar-card">
+<form class="rejection-form"
+      hx-post="/htmx/website/{{ website_id }}/rejection"
+      hx-target="#phorge-task"
+      hx-swap="outerHTML"
+      hx-disabled-elt="find button"
+      hx-on:htmx:response-error="if (event.detail.elt === this) { event.stopPropagation(); this.querySelector('.rejection-failed').hidden = false; }"
+      hx-on:htmx:send-error="if (event.detail.elt === this) { event.stopPropagation(); this.querySelector('.rejection-failed').hidden = false; }">
+<input type="hidden" name="review_state" value="{{ review_state }}">
+<p class="rejection-question">Why is this website not suitable?</p>
+{% for group in reason_groups if group.label %}
+<div class="rejection-group" role="group" aria-labelledby="rejection-group-{{ loop.index }}">
+<div class="rejection-group-title" id="rejection-group-{{ loop.index }}">{{ group.label }}</div>
+{% for reason in group.reasons %}
+<label class="rejection-check"><input class="form-check-input" type="checkbox" name="reasons" value="{{ reason.code }}"{% if reason.code in form.reasons %} checked{% endif %}>{{ reason.label }}</label>
+{% endfor %}
+</div>
+{% endfor %}
+<div class="rejection-other">
+<label class="rejection-check"><input class="form-check-input rejection-other-check" type="checkbox" name="reasons" value="{{ other }}"{% if other in form.reasons %} checked{% endif %}>Other</label>
+<div class="rejection-field rejection-other-field">
+<label class="form-label" for="rejection-other-reason">Other reason</label>
+<input class="form-control{% if form.other_error %} is-invalid{% endif %}" type="text" id="rejection-other-reason" name="other_reason" value="{{ form.other_reason }}"{% if form.other_error %} aria-invalid="true" aria-describedby="rejection-other-reason-error"{% endif %}>
+{% if form.other_error %}
+<div class="rejection-field-error" id="rejection-other-reason-error">{{ form.other_error }}</div>
+{% endif %}
+</div>
+</div>
+<div class="rejection-field">
+<label class="form-label" for="rejection-note">Note (optional)</label>
+<input class="form-control" type="text" id="rejection-note" name="note" value="{{ form.note }}">
+</div>
+{% if form.reason_error %}
+<div class="alert alert-danger radar-alert" role="alert">{{ form.reason_error }}</div>
+{% endif %}
+<div class="alert alert-danger radar-alert rejection-failed" role="alert" hidden>The rejection was not saved. Try again.</div>
+<div class="radar-actions">
+<button class="btn btn-primary btn-sm" type="submit">
+    Reject
+    <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
+</button>
+<button class="btn btn-ghost btn-sm" type="button"
+        hx-get="/htmx/website/{{ website_id }}/radar-card"
+        hx-target="#phorge-task"
+        hx-swap="outerHTML">
+    Cancel
+</button>
+</div>
+</form>
+</div>

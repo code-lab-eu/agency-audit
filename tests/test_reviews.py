@@ -27,6 +27,8 @@ from agency_audit.reviews import (
     REASONS,
     ReviewResult,
     ReviewState,
+    latest_review,
+    reason_labels,
     reject_website,
     review_state,
     withdraw_rejection,
@@ -461,6 +463,30 @@ def test_the_reasons_are_in_the_order_of_their_groups() -> None:
         "Commercial property only",
         "Fake",
     ]
+
+
+def test_the_labels_of_the_reasons_show_other_by_its_text() -> None:
+    assert reason_labels(["no_map", "low_quality"], None) == [
+        "No map on the property pages",
+        "Low quality",
+    ]
+    assert reason_labels(["fake", OTHER], "A parked domain") == ["Fake", "A parked domain"]
+
+
+async def test_the_latest_review_names_who_withdrew_it_else_its_reviewer(
+    db_conn: asyncpg.Connection,
+) -> None:
+    website_id = await _website(db_conn)
+    assert (await latest_review(db_conn, website_id)).reviewed_by is None
+
+    await reject_website(db_conn, website_id, ["fake"], None, None, *PIETER, NO_REVIEW)
+    rejected = await latest_review(db_conn, website_id)
+    assert rejected.reviewed_by == PIETER[1]
+    assert rejected.latest is not None
+    assert (rejected.latest["score"], rejected.latest["reasons"]) == (65, ["fake"])
+
+    await withdraw_rejection(db_conn, website_id, *ANA, rejected.state)
+    assert (await latest_review(db_conn, website_id)).reviewed_by == ANA[1]
 
 
 async def test_the_codes_are_those_that_the_constraint_accepts(

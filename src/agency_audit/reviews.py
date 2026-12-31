@@ -93,6 +93,16 @@ REASONS: tuple[Reason, ...] = tuple(r for g in REASON_GROUPS for r in g.reasons)
 REASON_CODES: tuple[str, ...] = tuple(r.code for r in REASONS)
 """The codes of :data:`REASONS`, in their order."""
 
+_LABELS: dict[str, str] = {r.code: r.label for r in REASONS}
+
+
+def reason_labels(reasons: Iterable[str], other_reason: str | None) -> list[str]:
+    """The labels of the *reasons* of a rejection, in their order, as the dashboard
+    shows them: the reason ``other`` by its text, *other_reason*."""
+    return [
+        (other_reason or _LABELS[OTHER]) if code == OTHER else _LABELS[code] for code in reasons
+    ]
+
 
 @dataclass(frozen=True)
 class ReviewState:
@@ -161,7 +171,8 @@ def _state(latest: asyncpg.Record | None) -> ReviewState:
 async def _latest_review(conn: asyncpg.Connection, website_id: int) -> asyncpg.Record | None:
     row: asyncpg.Record | None = await conn.fetchrow(
         """
-        SELECT id, outcome, reasons, other_reason, note, withdrawn_at
+        SELECT id, outcome, reviewer_name, reviewed_at, reasons, other_reason, note,
+               score, audited_at, withdrawn_at, withdrawn_by_name
         FROM website_reviews WHERE website_id = $1
         ORDER BY id DESC LIMIT 1
         """,
@@ -172,7 +183,12 @@ async def _latest_review(conn: asyncpg.Connection, website_id: int) -> asyncpg.R
 
 @dataclass(frozen=True)
 class LatestReview:
-    """The latest review of a website (``latest``, ``None`` without a review)."""
+    """The latest review of a website (``latest``, ``None`` without a review).
+
+    ``latest`` holds the ``id``, ``outcome``, ``reviewer_name``, ``reviewed_at``,
+    ``reasons``, ``other_reason``, ``note``, ``score``, ``audited_at``,
+    ``withdrawn_at`` and ``withdrawn_by_name`` of the review.
+    """
 
     latest: asyncpg.Record | None
 
@@ -189,6 +205,15 @@ class LatestReview:
             and self.latest["outcome"] == "rejected"
             and self.latest["withdrawn_at"] is None
         )
+
+    @property
+    def reviewed_by(self) -> str | None:
+        """The name of the person who acted last on the reviews of the website: who
+        withdrew the latest review, else its reviewer; ``None`` without a review."""
+        if self.latest is None:
+            return None
+        name: str = self.latest["withdrawn_by_name"] or self.latest["reviewer_name"]
+        return name
 
 
 async def latest_review(conn: asyncpg.Connection, website_id: int) -> LatestReview:

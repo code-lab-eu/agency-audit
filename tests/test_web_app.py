@@ -42,6 +42,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.claims import release_stale_claims
 from agency_audit.config import settings
+from agency_audit.loop.audits import store_audit_result
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
 from agency_audit.reviews import (
@@ -3737,6 +3738,19 @@ INCLUDED_ONCE_AUDITED = "This website can be included once it is audited."
 OTHER_USER = {"phid": "PHID-USER-pieter", "name": "Pieter Frenssen"}
 
 
+def _meanwhile_alert(name: str) -> str:
+    """The alert of the card when *name* reviewed the website after the page showed it."""
+    return f"{name} reviewed this website in the meantime. Your action was not saved."
+
+
+def _shown_state(html: str) -> str:
+    """The review state that the actions of the card in *html* send."""
+    states = set(re.findall(r"""hx-vals='\{"review_state": "([^"]*)"\}'""", html))
+    states |= set(re.findall(r'name="review_state" value="([^"]*)"', html))
+    (state,) = states
+    return state
+
+
 async def _link(pool_conn: asyncpg.Connection, website_id: int) -> None:
     await pool_conn.execute(
         "UPDATE websites SET phorge_task_id = 1426, phorge_task_phid = 'PHID-TASK-x' WHERE id = $1",
@@ -3831,13 +3845,29 @@ async def test_website_page_says_a_website_not_audited_can_be_included_once_audi
     assert "Include in Real Estate Radar" not in html
 
 
+@pytest.mark.parametrize("audit_status", ["audited", "pending"])
 async def test_website_page_hides_phorge_without_token(
-    client: httpx.AsyncClient, _seed_bg_website: int, monkeypatch: pytest.MonkeyPatch
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    monkeypatch: pytest.MonkeyPatch,
+    audit_status: str,
 ) -> None:
+    """Without a token the card offers "Reject" only: no inclusion, and no sentence
+    about it."""
     monkeypatch.setattr(settings, "phorge_api_token", "")
+    if audit_status != "audited":
+        await pool_conn.execute(
+            "UPDATE websites SET audit_status = $2, last_audited_at = NULL WHERE id = $1",
+            _seed_bg_website,
+            audit_status,
+        )
     html = (await client.get(f"/website/{_seed_bg_website}")).text
-    assert "phorge-task" not in html
-    assert RADAR_CARD not in html
+    assert RADAR_CARD in html
+    assert f'hx-get="/htmx/website/{_seed_bg_website}/rejection"' in html
+    assert "Include in Real Estate Radar" not in html
+    assert f'hx-post="/htmx/website/{_seed_bg_website}/phorge-task"' not in html
+    assert INCLUDED_ONCE_AUDITED not in html
     assert '<td class="text-muted">Real Estate Radar</td>' not in html
 
 
@@ -3971,6 +4001,7 @@ async def test_phorge_task_already_linked_shows_its_reviewer(
     assert f'href="{settings.phorge_url}/T1426"' in response.text
     included_on = await _included_on(pool_conn)
     assert f"Included by Pieter Frenssen on {included_on}." in response.text
+    assert _meanwhile_alert("Pieter Frenssen") in response.text
     conduit.maniphest_search.assert_not_awaited()
 
 
@@ -4008,6 +4039,7 @@ async def test_phorge_task_of_a_website_included_meanwhile_shows_that_inclusion(
     included_on = await _included_on(pool_conn)
     assert f"Included by Pieter Frenssen on {included_on}." in response.text
     assert "Ana Ivanova on" not in response.text
+    assert _meanwhile_alert("Pieter Frenssen") in response.text
     assert await _phorge_task(pool_conn, _seed_bg_website) == (stored, f"PHID-TASK-{stored}")
     reviewers = await pool_conn.fetch("SELECT reviewer_name FROM website_reviews")
     assert [r["reviewer_name"] for r in reviewers] == ["Pieter Frenssen"]
@@ -4181,8 +4213,10 @@ async def test_phorge_task_of_a_website_rejected_meanwhile_does_not_link_it(
     _seed_bg_website: int,
     phorge_token: None,
     conduit: MagicMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The request links the website only in the review state it read at its start."""
+    """The request links the website only in the review state it read at its start;
+    the card shows the rejection with the alert, and a warning names the task."""
 
     async def create_while_another_reviewer_rejects_the_website(*args: Any) -> PhorgeTask:
         result = await reject_website(
@@ -4203,7 +4237,14 @@ async def test_phorge_task_of_a_website_rejected_meanwhile_does_not_link_it(
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert response.status_code == 200
-    assert "T1500 exists, but the website was reviewed meanwhile" in response.text
+    assert _meanwhile_alert("Pieter Frenssen") in response.text
+    assert "Rejected by Pieter Frenssen on" in response.text
+    assert f'href="{settings.phorge_url}/T1500"' not in response.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert [w for w in warnings if "T1500" in w] == [
+        f"Website {_seed_bg_website} was reviewed meanwhile;"
+        " T1500, found or created for it, is not linked"
+    ]
     assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
     outcomes = await pool_conn.fetch("SELECT outcome FROM website_reviews")
     assert [r["outcome"] for r in outcomes] == ["rejected"]
@@ -4230,13 +4271,17 @@ async def test_phorge_task_of_a_rejected_website_makes_no_conduit_call(
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
-    """A website rejected before the request is refused before Phorge is asked."""
+    """A website rejected before the request is refused before Phorge is asked: a
+    request without a review state, such as from a page opened before the
+    deployment, counts as ``none``."""
     await _reject_as_other_user(pool_conn, _seed_bg_website)
 
     response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
 
     assert response.status_code == 200
-    assert "The website is rejected: withdraw the rejection to include it." in response.text
+    assert _meanwhile_alert("Pieter Frenssen") in response.text
+    assert "Rejected by Pieter Frenssen on" in response.text
+    assert "Include in Real Estate Radar" not in response.text
     conduit.maniphest_search.assert_not_awaited()
     conduit.maniphest_edit.assert_not_awaited()
     assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
@@ -4260,12 +4305,404 @@ async def test_phorge_task_of_a_website_whose_rejection_is_withdrawn_links_it(
         await review_state(pool_conn, _seed_bg_website),
     )
     assert result is ReviewResult.STORED
+    shown = _shown_state((await client.get(f"/website/{_seed_bg_website}")).text)
 
-    response = await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/phorge-task", data={"review_state": shown}
+    )
 
     assert f'href="{settings.phorge_url}/T1500"' in response.text
+    assert "in the meantime" not in response.text
     conduit.maniphest_edit.assert_awaited_once()
     assert await _phorge_task(pool_conn, _seed_bg_website) == (1500, "PHID-TASK-new")
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Rejection: /htmx/website/{id}/rejection and /htmx/website/{id}/radar-card
+# ──────────────────────────────────────────────────────────────────────
+
+
+#: The message of a rejection form without a reason.
+NO_REASON = "Choose at least one reason."
+
+#: The message of a rejection form with "Other" without a text.
+NO_OTHER_TEXT = "Describe the other reason."
+
+#: The alert of a rejection that was not saved, which the form holds hidden.
+NOT_SAVED = "The rejection was not saved. Try again."
+
+
+async def _reviews(pool_conn: asyncpg.Connection) -> list[tuple[Any, ...]]:
+    rows = await pool_conn.fetch(
+        "SELECT outcome, reviewer_name, reasons, other_reason, note, score"
+        " FROM website_reviews ORDER BY id"
+    )
+    return [tuple(r) for r in rows]
+
+
+async def test_website_page_offers_reject_with_include(
+    client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
+) -> None:
+    """To review: "Include in Real Estate Radar" and "Reject", both with the state ``none``."""
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert "Include in Real Estate Radar" in html
+    assert '<button class="btn btn-outline-secondary btn-sm" type="button"' in html
+    assert f'hx-get="/htmx/website/{_seed_bg_website}/rejection"' in html
+    assert html.count("""hx-vals='{"review_state": "none"}'""") == 2
+
+
+async def test_website_page_not_audited_offers_reject(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
+    )
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert INCLUDED_ONCE_AUDITED in html
+    assert html.index(INCLUDED_ONCE_AUDITED) < html.index(">\n    Reject\n</button>")
+    assert "Include in Real Estate Radar" not in html
+
+
+async def test_several_matching_tasks_offer_reject_below_them(
+    client: httpx.AsyncClient,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    conduit.maniphest_search.return_value = [
+        _hit(1426, "Scrape test-bg.example.com"),
+        _hit(1427, "Scrape https://www.test-bg.example.com/en"),
+    ]
+
+    html = (await client.post(f"/htmx/website/{_seed_bg_website}/phorge-task")).text
+
+    assert html.index("Several tasks match:") < html.index(">\n    Reject\n</button>")
+    assert "Include in Real Estate Radar" not in html
+
+
+async def test_rejection_form_lists_the_reasons_in_their_groups(
+    client: httpx.AsyncClient, _seed_bg_website: int
+) -> None:
+    """The form is empty, nothing filled in from the audit, and sends back the state
+    of the page unchecked."""
+    response = await client.get(
+        f"/htmx/website/{_seed_bg_website}/rejection", params={"review_state": "17-withdrawn"}
+    )
+
+    html = response.text
+    assert response.status_code == 200
+    assert html.startswith('<div id="phorge-task"')
+    assert "Why is this website not suitable?" in html
+    positions = [
+        html.index(text)
+        for text in (
+            "The business",
+            "Not a real estate agency",
+            "Commercial property only",
+            "Fake",
+            "Its properties",
+            "No or too few properties",
+            "No map on the property pages",
+            "No structured data",
+            "The website",
+            "Low quality",
+            "Blocks automated visits",
+            "Website does not work",
+            ">Other</label>",
+            "Other reason",
+            "Note (optional)",
+            ">\n    Reject\n",
+            ">\n    Cancel\n",
+        )
+    ]
+    assert positions == sorted(positions)
+    assert html.count('type="checkbox" name="reasons"') == 10
+    assert " checked" not in html
+    assert 'name="review_state" value="17-withdrawn"' in html
+    assert f'hx-post="/htmx/website/{_seed_bg_website}/rejection"' in html
+    assert f'hx-get="/htmx/website/{_seed_bg_website}/radar-card"' in html
+    assert NO_REASON not in html
+    assert NO_OTHER_TEXT not in html
+
+
+async def test_rejection_form_holds_the_alert_of_a_failed_save(
+    client: httpx.AsyncClient, _seed_bg_website: int
+) -> None:
+    """htmx swaps no 4xx or 5xx answer: the form shows its own alert, hidden until
+    then, and stops the event, so that the general alert does not repeat it."""
+    html = (await client.get(f"/htmx/website/{_seed_bg_website}/rejection")).text
+
+    assert (
+        '<div class="alert alert-danger radar-alert rejection-failed" role="alert" hidden>'
+        f"{NOT_SAVED}</div>"
+    ) in html
+    show = (
+        '"if (event.detail.elt === this) { event.stopPropagation();'
+        " this.querySelector('.rejection-failed').hidden = false; }\""
+    )
+    assert f"hx-on:htmx:response-error={show}" in html
+    assert f"hx-on:htmx:send-error={show}" in html
+    assert 'name="review_state" value="none"' in html
+
+
+@pytest.mark.parametrize("path", ["rejection", "radar-card"])
+async def test_rejection_routes_of_an_unknown_website_are_404(
+    client: httpx.AsyncClient, path: str
+) -> None:
+    assert (await client.get(f"/htmx/website/999999/{path}")).status_code == 404
+
+
+async def test_rejection_routes_refuse_an_invalid_review_state(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    url = f"/htmx/website/{_seed_bg_website}"
+    form = await client.get(f"{url}/rejection", params={"review_state": "x"})
+    rejection = await client.post(
+        f"{url}/rejection", data={"reasons": "fake", "review_state": "-1"}
+    )
+    inclusion = await client.post(f"{url}/phorge-task", data={"review_state": "x"})
+    unknown = await client.post(f"{url}/rejection", data={"reasons": "ugly"})
+
+    assert [r.status_code for r in (form, rejection, inclusion, unknown)] == [400] * 4
+    assert await _reviews(pool_conn) == []
+
+
+async def test_rejection_routes_need_a_session(
+    anonymous_client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    url = f"/htmx/website/{_seed_bg_website}"
+    headers = {"HX-Request": "true"}
+    responses = [
+        await anonymous_client.get(f"{url}/rejection", headers=headers),
+        await anonymous_client.post(f"{url}/rejection", data={"reasons": "fake"}, headers=headers),
+        await anonymous_client.get(f"{url}/radar-card", headers=headers),
+    ]
+
+    assert [r.status_code for r in responses] == [401] * 3
+    assert all("HX-Redirect" in r.headers for r in responses)
+    assert await _reviews(pool_conn) == []
+
+
+async def test_a_rejection_shows_its_reasons_reviewer_date_and_score_to_another_user(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    """Ana rejects the website for two reasons; after a new audit with another score,
+    Pieter sees both reasons, her name, the date and the score at the review."""
+    shown = _shown_state((await client.get(f"/website/{_seed_bg_website}")).text)
+
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection",
+        data={
+            "reasons": ["no_map", "low_quality"],
+            "other_reason": "ignored without Other",
+            "note": " The property pages show a photo of the street, no map. ",
+            "review_state": shown,
+        },
+    )
+    await store_audit_result(pool_conn, _seed_bg_website, {"platform": "wordpress"}, 71)
+    async with _app_client(signed_in=True, user=OTHER_USER) as other:
+        html = (await other.get(f"/website/{_seed_bg_website}")).text
+
+    rejected_on = await _included_on(pool_conn)
+    for page in (response.text, html):
+        text = " ".join(page.split())
+        assert '<span class="rejected-tag">' in page
+        assert f"Rejected by Ana Ivanova on {rejected_on}." in text
+        assert (
+            '<ul class="rejection-reasons"> <li>No map on the property pages</li>'
+            " <li>Low quality</li> </ul>"
+        ) in text
+        assert "The property pages show a photo of the street, no map." in text
+        assert "Score at the review: 42" in text
+        assert "Include in Real Estate Radar" not in page
+        assert ">\n    Reject\n</button>" not in page
+        assert "in the meantime" not in page
+    assert "Score at the review: 71" not in html
+    assert await _reviews(pool_conn) == [
+        (
+            "rejected",
+            "Ana Ivanova",
+            ["no_map", "low_quality"],
+            None,
+            "The property pages show a photo of the street, no map.",
+            42,
+        )
+    ]
+
+
+async def test_a_rejection_before_the_first_audit_shows_the_other_reason_by_its_text(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    """ "Other" shows its text in place of the word; the state "rejected" does not
+    depend on ``audit_status``."""
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
+    )
+
+    await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection",
+        data={"reasons": ["not_working", "other"], "other_reason": " A parked domain "},
+    )
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert "<li>Website does not work</li>" in html
+    assert "<li>A parked domain</li>" in html
+    assert "<li>Other</li>" not in html
+    assert "Not audited at the review." in html
+    assert INCLUDED_ONCE_AUDITED not in html
+
+
+@pytest.mark.parametrize(
+    ("data", "message", "checked"),
+    [
+        ({"other_reason": "kept", "note": "A builder of homes."}, NO_REASON, []),
+        (
+            {"reasons": ["fake", "other"], "other_reason": "  ", "note": "A builder of homes."},
+            NO_OTHER_TEXT,
+            ["fake", "other"],
+        ),
+    ],
+)
+async def test_an_incomplete_rejection_form_comes_back_with_its_message_and_values(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    data: dict[str, Any],
+    message: str,
+    checked: list[str],
+) -> None:
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection", data={**data, "review_state": "none"}
+    )
+
+    html = response.text
+    assert response.status_code == 200
+    assert html.startswith('<div id="phorge-task"')
+    assert message in html
+    assert (NO_REASON in html) != (NO_OTHER_TEXT in html)
+    assert re.findall(r'name="reasons" value="(\w+)" checked', html) == checked
+    assert 'name="note" value="A builder of homes."' in html
+    assert f'name="other_reason" value="{data["other_reason"]}"' in html
+    assert 'name="review_state" value="none"' in html
+    if message == NO_REASON:
+        assert html.index(NO_REASON) < html.index(">\n    Reject\n")
+    else:
+        assert 'class="form-control is-invalid"' in html
+        assert html.index('id="rejection-other-reason"') < html.index(NO_OTHER_TEXT)
+        assert html.index(NO_OTHER_TEXT) < html.index("Note (optional)")
+    assert await _reviews(pool_conn) == []
+
+
+async def test_cancel_returns_the_card(
+    client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
+) -> None:
+    html = (await client.get(f"/htmx/website/{_seed_bg_website}/radar-card")).text
+
+    assert html.startswith('<div id="phorge-task" class="radar-card">')
+    assert "Include in Real Estate Radar" in html
+    assert ">\n    Reject\n</button>" in html
+
+
+@pytest.mark.parametrize("action", ["include", "reject"])
+async def test_an_action_after_a_colleague_rejected_the_website_stores_nothing(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+    action: str,
+) -> None:
+    """Pieter and Ana open the page; Pieter rejects the website; Ana's action with the
+    state of her page shows his rejection and the alert, and stores nothing."""
+    page = (await client.get(f"/website/{_seed_bg_website}")).text
+    async with _app_client(signed_in=True, user=OTHER_USER) as other:
+        other_page = (await other.get(f"/website/{_seed_bg_website}")).text
+        await other.post(
+            f"/htmx/website/{_seed_bg_website}/rejection",
+            data={"reasons": ["no_map", "low_quality"], "review_state": _shown_state(other_page)},
+        )
+
+    if action == "include":
+        response = await client.post(
+            f"/htmx/website/{_seed_bg_website}/phorge-task",
+            data={"review_state": _shown_state(page)},
+        )
+    else:
+        form = await client.get(
+            f"/htmx/website/{_seed_bg_website}/rejection",
+            params={"review_state": _shown_state(page)},
+        )
+        response = await client.post(
+            f"/htmx/website/{_seed_bg_website}/rejection",
+            data={"reasons": ["fake"], "review_state": _shown_state(form.text)},
+        )
+
+    assert response.status_code == 200
+    assert _meanwhile_alert("Pieter Frenssen") in response.text
+    assert "Rejected by Pieter Frenssen on" in response.text
+    assert "<li>No map on the property pages</li>" in response.text
+    conduit.maniphest_search.assert_not_awaited()
+    conduit.maniphest_edit.assert_not_awaited()
+    assert await _phorge_task(pool_conn, _seed_bg_website) == (None, None)
+    assert [r[:3] for r in await _reviews(pool_conn)] == [
+        ("rejected", "Pieter Frenssen", ["no_map", "low_quality"])
+    ]
+
+
+async def test_the_alert_names_who_withdrew_the_latest_review(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    """Ana's page shows Pieter's rejection; Maria withdraws it meanwhile."""
+    await _reject_as_other_user(pool_conn, _seed_bg_website)
+    shown = await review_state(pool_conn, _seed_bg_website)
+    result = await withdraw_rejection(
+        pool_conn, _seed_bg_website, "PHID-USER-maria", "Maria Lopez", shown
+    )
+    assert result is ReviewResult.STORED
+
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection",
+        data={"reasons": ["fake"], "review_state": str(shown)},
+    )
+
+    assert _meanwhile_alert("Maria Lopez") in response.text
+    assert "Include in Real Estate Radar" in response.text
+    assert len(await _reviews(pool_conn)) == 1
+
+
+async def test_a_rejection_of_an_included_website_shows_the_inclusion(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+) -> None:
+    """A website included before reviews were recorded has the state ``none``: the
+    rejection is refused, and the card shows the inclusion."""
+    await _link(pool_conn, _seed_bg_website)
+
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection",
+        data={"reasons": ["fake"], "review_state": "none"},
+    )
+
+    assert INCLUDED_BEFORE_REVIEWS in response.text
+    assert _meanwhile_alert("Another reviewer") in response.text
+    assert await _reviews(pool_conn) == []
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -4501,9 +4938,9 @@ async def test_no_dashboard_page_names_phorge_or_scrapers(
     _seed_bg_website: int,
     phorge_token: None,
 ) -> None:
-    """Every page, with each state of a website's inclusion in Real Estate Radar:
-    not included (the button), included (the link to its task), and included but
-    found by no source."""
+    """Every page, with each state of a website's review: not included (the
+    buttons), included (the link to its task), included but found by no source,
+    and rejected."""
     await pool_conn.execute(
         "UPDATE websites SET audit_data = $2 WHERE id = $1",
         _seed_bg_website,
@@ -4516,6 +4953,12 @@ async def test_no_dashboard_page_names_phorge_or_scrapers(
         " '{\"score\": 60}', 'audited', now(), 1426, 'PHID-TASK-x')"
         " RETURNING id"
     )
+    rejected = await pool_conn.fetchval(
+        "INSERT INTO websites (url, url_key, label)"
+        " VALUES ('https://rejected-test.example.com/', 'rejected-test.example.com', 'Rejected')"
+        " RETURNING id"
+    )
+    await _reject_as_other_user(pool_conn, rejected)
 
     pages = {
         path: (await client.get(path)).text
@@ -4526,6 +4969,7 @@ async def test_no_dashboard_page_names_phorge_or_scrapers(
             "/countries/bulgaria/sofia",
             f"/website/{_seed_bg_website}",
             f"/website/{included}",
+            f"/website/{rejected}",
             "/identity",
         )
     }
@@ -4534,6 +4978,7 @@ async def test_no_dashboard_page_names_phorge_or_scrapers(
     assert "Anti-Scraping Detected" in pages[f"/website/{_seed_bg_website}"]
     assert f'href="{settings.phorge_url}/T1426"' in pages[f"/website/{included}"]
     assert "its agency is in Real Estate Radar" in pages[f"/website/{included}"]
+    assert "Rejected by Pieter Frenssen on" in pages[f"/website/{rejected}"]
     assert {path: _mechanism_words(html) for path, html in pages.items()} == dict.fromkeys(
         pages, []
     )
@@ -4546,8 +4991,9 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
     phorge_token: None,
     conduit: MagicMock,
 ) -> None:
-    """The fragments that the pages swap in: several matching tasks, an exclusion
-    refused for a website in Real Estate Radar, and the summary of a rebuild."""
+    """The fragments that the pages swap in: several matching tasks, the rejection
+    form, an exclusion refused for a website in Real Estate Radar, and the summary
+    of a rebuild."""
     await record_place(
         pool_conn,
         Place("overture", "p", "https://www.portal-test.es/x", "Portal", city_id=sofia_city_id),
@@ -4560,6 +5006,7 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
     ]
 
     several = (await client.post(f"/htmx/website/{website_id}/phorge-task")).text
+    form = (await client.get(f"/htmx/website/{website_id}/rejection")).text
     await pool_conn.execute("UPDATE websites SET phorge_task_id = 7")
     refused = (
         await client.post(
@@ -4573,9 +5020,11 @@ async def test_no_dashboard_fragment_names_phorge_or_scrapers(
     ).text
 
     assert "Several tasks match:" in several
+    assert "Why is this website not suitable?" in form
     assert "is in Real Estate Radar" in refused
     assert "Websites rebuilt:" in rebuilt
-    assert [_mechanism_words(html) for html in (several, refused, rebuilt)] == [[], [], []]
+    fragments = (several, form, refused, rebuilt)
+    assert [_mechanism_words(html) for html in fragments] == [[], [], [], []]
 
 
 # ──────────────────────────────────────────────────────────────────────
