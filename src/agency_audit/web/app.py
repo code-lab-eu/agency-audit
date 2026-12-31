@@ -1288,18 +1288,12 @@ class RadarCard:
     gone: bool = False
 
 
-def _meanwhile(latest: LatestReview) -> str:
-    """The name that the alert about a review made meanwhile shows: who withdrew the
-    latest review, else its reviewer (:attr:`agency_audit.reviews.LatestReview.reviewed_by`);
-    "Another reviewer" for a website without a review, such as one included before
-    reviews were recorded, which refuses a rejection."""
-    return latest.reviewed_by or "Another reviewer"
-
-
 def _radar_card(data: dict[str, Any], *, meanwhile: bool = False, **changes: Any) -> RadarCard:
     """The card "Real Estate Radar" of the website page *data* (:func:`_website_detail`),
     with the alert that somebody reviewed the website meanwhile when *meanwhile*, and
-    the other *changes* of :class:`RadarCard`, such as an error."""
+    the other *changes* of :class:`RadarCard`, such as an error.  The alert names
+    who withdrew the latest review, else its reviewer
+    (:attr:`agency_audit.reviews.LatestReview.reviewed_by`)."""
     website = data["website"]
     latest: LatestReview = data["latest"]
     rejection = None
@@ -1320,7 +1314,7 @@ def _radar_card(data: dict[str, Any], *, meanwhile: bool = False, **changes: Any
         task_id=website["phorge_task_id"],
         inclusion=data["review"],
         rejection=rejection,
-        meanwhile=_meanwhile(latest) if meanwhile else None,
+        meanwhile=latest.reviewed_by if meanwhile else None,
         **changes,
     )
 
@@ -1868,7 +1862,9 @@ async def htmx_reject_website(
     The rejection (:func:`agency_audit.reviews.reject_website`) is stored only in
     *review_state*, the review state that the page showed; in another one the
     card shows the present review with the alert that somebody reviewed the
-    website meanwhile.  A form without a reason, or with "Other" without a text,
+    website meanwhile.  A website included before reviews were recorded has the
+    state ``none`` and refuses the rejection: it gets its card without the alert,
+    as in :func:`htmx_phorge_task`.  A form without a reason, or with "Other" without a text,
     comes back with its values and its message, with status 200 so that htmx
     swaps it; nothing is stored then.  The text of "Other" is ignored when
     "Other" is not checked.
@@ -1904,9 +1900,8 @@ async def htmx_reject_website(
         return HTMLResponse("Not found", status_code=404)
     if result is ReviewResult.STORED:
         logger.info("Website %d rejected on the dashboard by %s", website_id, user.name)
-    return _render_card(
-        request, _radar_card(data, meanwhile=result is ReviewResult.REVIEWED_MEANWHILE)
-    )
+    meanwhile = result is ReviewResult.REVIEWED_MEANWHILE and data["review_state"] != shown
+    return _render_card(request, _radar_card(data, meanwhile=meanwhile))
 
 
 async def _render_identity_overrides(

@@ -4692,7 +4692,8 @@ async def test_a_rejection_of_an_included_website_shows_the_inclusion(
     _seed_bg_website: int,
 ) -> None:
     """A website included before reviews were recorded has the state ``none``: the
-    rejection is refused, and the card shows the inclusion."""
+    rejection is refused, and the card shows the inclusion without the alert, as
+    the inclusion does."""
     await _link(pool_conn, _seed_bg_website)
 
     response = await client.post(
@@ -4701,7 +4702,7 @@ async def test_a_rejection_of_an_included_website_shows_the_inclusion(
     )
 
     assert INCLUDED_BEFORE_REVIEWS in response.text
-    assert _meanwhile_alert("Another reviewer") in response.text
+    assert "in the meantime" not in response.text
     assert await _reviews(pool_conn) == []
 
 
