@@ -42,6 +42,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.claims import release_stale_claims
 from agency_audit.config import settings
+from agency_audit.db import get_pool
 from agency_audit.loop.audits import store_audit_result
 from agency_audit.phorge import ConduitError, PhorgeTask
 from agency_audit.places import Place, link_phorge_task, record_place, refresh_places
@@ -3691,6 +3692,15 @@ async def test_lifespan_passes_the_sign_in_middleware() -> None:
     await app({"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
 
     assert sent == [{"type": "lifespan.startup.complete"}, {"type": "lifespan.shutdown.complete"}]
+
+
+async def test_lifespan_closes_the_pool(fresh_db: asyncpg.Connection) -> None:
+    """The end of the lifespan closes the pool that a request opened."""
+    async with app.router.lifespan_context(app):
+        pool = await get_pool()
+        assert not pool.is_closing()
+
+    assert pool.is_closing()
 
 
 # ──────────────────────────────────────────────────────────────────────

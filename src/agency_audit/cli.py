@@ -225,20 +225,9 @@ def serve(
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda sig_num, frame: server.handle_exit(sig_num, frame))
 
-    # We need to close the pool AFTER uvicorn's shutdown lifecycle completes.
-    # The simplest way: run uvicorn, then close the pool.
-    try:
-        server.run()
-    finally:
-        import asyncio
-
-        async def _close_pool():
-            from agency_audit.db import close_pool as _cp
-
-            await _cp()
-
-        asyncio.run(_close_pool())
-        console.print("[dim]Database pool closed[/]")
+    # The lifespan of the app closes the pool, on the event loop that opened it:
+    # the loop is closed when run() returns.
+    server.run()
 
 
 # --- audit -------------------------------------------------------------------

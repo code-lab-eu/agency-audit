@@ -9,12 +9,17 @@ functions and assert on CLI output.
 import asyncio
 import json
 import logging
+import os
+import signal
+import socket
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
 import asyncpg
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -719,10 +724,7 @@ def test_serve_command_executes():
         mock_server = mock_server_cls.return_value
         mock_server.run = MagicMock()  # prevent actual server start
 
-        with (
-            patch("agency_audit.cli._migrate_database"),
-            patch("agency_audit.cli.asyncio.run"),
-        ):
+        with patch("agency_audit.cli._migrate_database"):
             result = runner.invoke(app, ["serve", "--host", "127.0.0.1", "--port", "9999"])
             assert result.exit_code == 0
             assert "Starting Agency Audit dashboard" in result.output
@@ -735,10 +737,7 @@ def test_serve_default_bind_address():
         mock_server = mock_server_cls.return_value
         mock_server.run = MagicMock()
 
-        with (
-            patch("agency_audit.cli._migrate_database"),
-            patch("agency_audit.cli.asyncio.run"),
-        ):
+        with patch("agency_audit.cli._migrate_database"):
             result = runner.invoke(app, ["serve"])
             assert result.exit_code == 0
             # Verify uvicorn.Config received host="127.0.0.1"
@@ -757,7 +756,6 @@ def test_serve_applies_migrations_before_start():
     with (
         patch("uvicorn.Server") as mock_server_cls,
         patch("agency_audit.cli._migrate_database", calls.migrate),
-        patch("agency_audit.cli.asyncio.run"),
     ):
         mock_server_cls.return_value.run = calls.run
         result = runner.invoke(app, ["serve"])
@@ -782,6 +780,56 @@ def test_serve_does_not_start_when_migrations_fail():
         result = runner.invoke(app, ["serve"])
         assert result.exit_code != 0
         mock_server_cls.assert_not_called()
+
+
+async def test_serve_stops_with_status_0_after_using_the_pool(
+    fresh_db: asyncpg.Connection, tmp_path: Path
+) -> None:
+    """SIGTERM stops a dashboard that has opened its pool, with exit status 0.
+
+    The server runs in a process of its own, because uvicorn takes the signal
+    only in the main thread. ``/health`` opens the pool.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    log = tmp_path / "serve.log"
+    env = os.environ | {
+        "AGENCY_AUDIT_PG_HOST": settings.pg_host,
+        "AGENCY_AUDIT_PG_PORT": str(settings.pg_port),
+        "AGENCY_AUDIT_PG_USER": settings.pg_user,
+        "AGENCY_AUDIT_PG_PASSWORD": settings.pg_password,
+        "AGENCY_AUDIT_PG_DATABASE": settings.pg_database,
+    }
+    with log.open("wb") as output:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            *("-c", "from agency_audit.cli import app; app()"),
+            *("serve", "--host", "127.0.0.1", "--port", str(port)),
+            env=env,
+            stdout=output,
+            stderr=output,
+        )
+    try:
+        async with asyncio.timeout(30), httpx.AsyncClient() as client:
+            while True:
+                assert process.returncode is None, log.read_text()
+                try:
+                    response = await client.get(f"http://127.0.0.1:{port}/health")
+                    break
+                except httpx.TransportError:
+                    await asyncio.sleep(0.1)
+        assert response.status_code == 200, log.read_text()
+
+        process.send_signal(signal.SIGTERM)
+        async with asyncio.timeout(30):
+            status = await process.wait()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+    assert status == 0, log.read_text()
 
 
 # ──────────────────────────────────────────────────────────────────────
