@@ -37,14 +37,14 @@
 <p class="mb-0 text-secondary">This website can be included once it is audited.</p>
 {% endif %}
 {% if not card.gone %}
-<div class="radar-actions">
+<fieldset class="radar-actions">
 {% if card.phorge and card.audited and not card.matches and not card.error %}
 <button class="btn btn-primary btn-sm"
         hx-post="/htmx/website/{{ card.website_id }}/phorge-task"
         hx-vals='{{ vals }}'
         hx-target="#phorge-task"
         hx-swap="outerHTML"
-        hx-disabled-elt="this">
+        hx-disabled-elt="closest fieldset">
     Include in Real Estate Radar
     <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
 </button>
@@ -54,10 +54,10 @@
         hx-vals='{{ vals }}'
         hx-target="#phorge-task"
         hx-swap="outerHTML"
-        hx-disabled-elt="this">
+        hx-disabled-elt="closest fieldset">
     Reject
 </button>
-</div>
+</fieldset>
 {% endif %}
 {% endif %}
 </div>

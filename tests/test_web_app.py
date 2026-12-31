@@ -4352,6 +4352,21 @@ async def test_website_page_offers_reject_with_include(
     assert html.count("""hx-vals='{"review_state": "none"}'""") == 2
 
 
+async def test_website_page_disables_every_action_while_one_runs(
+    client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
+) -> None:
+    """While "Include in Real Estate Radar" or "Reject" waits for its answer, the
+    fieldset around both is disabled, so that the other one can't start from a card
+    whose review state is out of date."""
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    actions = html[html.index('<fieldset class="radar-actions">') : html.index("</fieldset>")]
+    assert "Include in Real Estate Radar" in actions
+    assert ">\n    Reject\n</button>" in actions
+    assert actions.count('hx-disabled-elt="closest fieldset"') == 2
+    assert 'hx-disabled-elt="this"' not in html
+
+
 async def test_website_page_not_audited_offers_reject(
     client: httpx.AsyncClient,
     pool_conn: asyncpg.Connection,
@@ -4429,6 +4444,21 @@ async def test_rejection_form_lists_the_reasons_in_their_groups(
     assert f'hx-get="/htmx/website/{_seed_bg_website}/radar-card"' in html
     assert NO_REASON not in html
     assert NO_OTHER_TEXT not in html
+
+
+async def test_rejection_form_disables_reject_and_cancel_while_one_runs(
+    client: httpx.AsyncClient, _seed_bg_website: int
+) -> None:
+    """The save and "Cancel" disable the fieldset around both buttons, so that
+    neither can start while the other waits for its answer."""
+    html = (await client.get(f"/htmx/website/{_seed_bg_website}/rejection")).text
+
+    assert 'hx-disabled-elt="find fieldset.radar-actions"' in html
+    actions = html[html.index('<fieldset class="radar-actions">') : html.index("</fieldset>")]
+    assert '<button class="btn btn-primary btn-sm" type="submit">' in actions
+    assert ">\n    Cancel\n</button>" in actions
+    assert actions.count('hx-disabled-elt="closest fieldset"') == 1
+    assert 'hx-disabled-elt="find button"' not in html
 
 
 async def test_rejection_form_holds_the_alert_of_a_failed_save(

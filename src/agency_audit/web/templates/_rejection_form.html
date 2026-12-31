@@ -8,7 +8,7 @@
       hx-post="/htmx/website/{{ website_id }}/rejection"
       hx-target="#phorge-task"
       hx-swap="outerHTML"
-      hx-disabled-elt="find button"
+      hx-disabled-elt="find fieldset.radar-actions"
       hx-on:htmx:response-error="if (event.detail.elt === this) { event.stopPropagation(); this.querySelector('.rejection-failed').hidden = false; }"
       hx-on:htmx:send-error="if (event.detail.elt === this) { event.stopPropagation(); this.querySelector('.rejection-failed').hidden = false; }">
 <input type="hidden" name="review_state" value="{{ review_state }}">
@@ -39,7 +39,7 @@
 <div class="alert alert-danger radar-alert" role="alert">{{ form.reason_error }}</div>
 {% endif %}
 <div class="alert alert-danger radar-alert rejection-failed" role="alert" hidden>The rejection was not saved. Try again.</div>
-<div class="radar-actions">
+<fieldset class="radar-actions">
 <button class="btn btn-primary btn-sm" type="submit">
     Reject
     <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
@@ -47,9 +47,10 @@
 <button class="btn btn-ghost btn-sm" type="button"
         hx-get="/htmx/website/{{ website_id }}/radar-card"
         hx-target="#phorge-task"
-        hx-swap="outerHTML">
+        hx-swap="outerHTML"
+        hx-disabled-elt="closest fieldset">
     Cancel
 </button>
-</div>
+</fieldset>
 </form>
 </div>

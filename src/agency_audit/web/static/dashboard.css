@@ -859,7 +859,12 @@
     align-self: stretch;
 }
 
+/* A fieldset, so that disabling it disables every action of the card. */
 .radar-actions {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
