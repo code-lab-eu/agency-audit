@@ -1,4 +1,6 @@
-{#- The content of the card "Real Estate Radar" of a website page: card, a RadarCard (web/app.py). -#}
+{#- The content of the card "Real Estate Radar" of a website page: card, a RadarCard (web/app.py).
+    A failed withdrawal, such as a 500 answer or none at all, is not swapped by htmx: the hx-on handlers of "Withdraw"
+    show the hidden alert and stop the event, as the rejection form does with its own (_rejection_form.html). -#}
 {%- set vals = {"review_state": card.review_state | string} | tojson -%}
 <div id="phorge-task" class="radar-card{% if card.task_id %} radar-card-included{% endif %}">
 {% if card.meanwhile %}
@@ -27,6 +29,28 @@
 {% else %}
 <p class="radar-card-score">Not audited at the review.</p>
 {% endif %}
+<div class="alert alert-danger radar-alert withdrawal-failed" role="alert" hidden>The rejection was not withdrawn. Try again.</div>
+<fieldset class="radar-actions radar-actions-rejected">
+<button class="btn btn-outline-secondary btn-sm" type="button"
+        hx-get="/htmx/website/{{ card.website_id }}/rejection"
+        hx-vals='{{ vals }}'
+        hx-target="#phorge-task"
+        hx-swap="outerHTML"
+        hx-disabled-elt="closest fieldset">
+    Change
+</button>
+<button class="btn btn-ghost btn-sm" type="button"
+        hx-post="/htmx/website/{{ card.website_id }}/rejection/withdraw"
+        hx-vals='{{ vals }}'
+        hx-target="#phorge-task"
+        hx-swap="outerHTML"
+        hx-disabled-elt="closest fieldset"
+        hx-on:htmx:response-error="if (event.detail.elt === this) { event.stopPropagation(); this.closest('.radar-card').querySelector('.withdrawal-failed').hidden = false; }"
+        hx-on:htmx:send-error="if (event.detail.elt === this) { event.stopPropagation(); this.closest('.radar-card').querySelector('.withdrawal-failed').hidden = false; }">
+    Withdraw
+    <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
+</button>
+</fieldset>
 {% else %}
 {% if card.matches %}
 <p class="mb-0"><span class="text-warning">Several tasks match:</span>
@@ -59,5 +83,24 @@
 </button>
 </fieldset>
 {% endif %}
+{% endif %}
+{% if card.earlier %}
+<div class="earlier-reviews">
+<div class="earlier-reviews-title">Earlier reviews</div>
+{% for review in card.earlier %}
+<div class="earlier-review">
+<p>{% if review.outcome == "included" %}Included{% else %}Rejected{% endif %} by {{ review.reviewer_name }} on {{ review.reviewed_at | long_date }}.</p>
+{% if review.reasons %}
+<p class="earlier-review-detail">{{ review.reasons | join(", ") }}</p>
+{% endif %}
+{% if review.note %}
+<p class="earlier-review-detail">{{ review.note }}</p>
+{% endif %}
+{% if review.withdrawn_at %}
+<p class="earlier-review-detail">Withdrawn by {{ review.withdrawn_by_name }} on {{ review.withdrawn_at | long_date }}.</p>
+{% endif %}
+</div>
+{% endfor %}
+</div>
 {% endif %}
 </div>

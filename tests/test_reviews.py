@@ -31,6 +31,7 @@ from agency_audit.reviews import (
     reason_labels,
     reject_website,
     review_state,
+    website_reviews,
     withdraw_rejection,
 )
 
@@ -487,6 +488,37 @@ async def test_the_latest_review_names_who_withdrew_it_else_its_reviewer(
 
     await withdraw_rejection(db_conn, website_id, *ANA, rejected.state)
     assert (await latest_review(db_conn, website_id)).reviewed_by == ANA[1]
+
+
+async def test_the_reviews_of_a_website_are_listed_the_latest_first(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """Every review of the website, by ``id``, with the columns of the latest review;
+    the reviews of another website are left out."""
+    website_id = await _website(db_conn)
+    assert await website_reviews(db_conn, website_id) == []
+    await reject_website(db_conn, website_id, ["fake"], None, None, *PIETER, NO_REVIEW)
+    first = await review_state(db_conn, website_id)
+    await reject_website(db_conn, website_id, ["no_map"], None, "A note", *ANA, first)
+    second = await review_state(db_conn, website_id)
+    await withdraw_rejection(db_conn, website_id, *PIETER, second)
+    other = await record_place(
+        db_conn, Place(source="overture", source_id="b", url="https://other-agency.es/", name="B")
+    )
+    assert other is not None
+    await reject_website(db_conn, other.website_id, ["fake"], None, None, *ANA, NO_REVIEW)
+
+    reviews = await website_reviews(db_conn, website_id)
+
+    assert [r["id"] for r in reviews] == [second.review_id, first.review_id]
+    assert [(r["reviewer_name"], r["reasons"], r["note"]) for r in reviews] == [
+        (ANA[1], ["no_map"], "A note"),
+        (PIETER[1], ["fake"], None),
+    ]
+    assert [r["withdrawn_by_name"] for r in reviews] == [PIETER[1], None]
+    latest = (await latest_review(db_conn, website_id)).latest
+    assert latest is not None
+    assert dict(reviews[0]) == dict(latest)
 
 
 async def test_the_codes_are_those_that_the_constraint_accepts(

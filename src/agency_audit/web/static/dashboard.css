@@ -871,6 +871,11 @@
     gap: 8px;
 }
 
+/* "Change" and "Withdraw" of a rejection, 16 px below the score. */
+.radar-actions-rejected {
+    padding-top: 4px;
+}
+
 /* Body/Strong, as a list. */
 .rejection-reasons {
     margin: 0;
@@ -884,6 +889,35 @@
     color: var(--aa-text-secondary);
     font-size: 0.8125rem;
     line-height: 1.125rem;
+}
+
+/* The earlier reviews of components.png (Earlier reviews, Earlier review): below a
+ * line in border/default, 16 px under it, the title in Label/Caps and each review
+ * 12 px apart; a review in Body/Small, 2 px between its lines, its first line in
+ * text/primary and the others in text/secondary. */
+.earlier-reviews {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-self: stretch;
+    padding-top: 16px;
+    border-top: 1px solid var(--aa-border-default);
+}
+
+.earlier-review {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+}
+
+.earlier-review p {
+    margin: 0;
+}
+
+.earlier-review-detail {
+    color: var(--aa-text-secondary);
 }
 
 /* The rejection form of website-rejection-form.png: 16 px between its parts, the
@@ -909,7 +943,8 @@
     gap: 4px;
 }
 
-.rejection-group-title {
+.rejection-group-title,
+.earlier-reviews-title {
     color: var(--aa-text-muted);
     font-size: 0.6875rem;
     line-height: 1rem;

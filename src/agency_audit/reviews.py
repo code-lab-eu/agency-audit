@@ -168,17 +168,27 @@ def _state(latest: asyncpg.Record | None) -> ReviewState:
     return ReviewState(latest["id"], withdrawn=latest["withdrawn_at"] is not None)
 
 
+_REVIEWS = """
+    SELECT id, outcome, reviewer_name, reviewed_at, reasons, other_reason, note,
+           score, audited_at, withdrawn_at, withdrawn_by_name
+    FROM website_reviews WHERE website_id = $1
+    ORDER BY id DESC
+"""
+"""The reviews of the website ``$1``, the latest first, with the columns that
+:class:`LatestReview` names."""
+
+
 async def _latest_review(conn: asyncpg.Connection, website_id: int) -> asyncpg.Record | None:
-    row: asyncpg.Record | None = await conn.fetchrow(
-        """
-        SELECT id, outcome, reviewer_name, reviewed_at, reasons, other_reason, note,
-               score, audited_at, withdrawn_at, withdrawn_by_name
-        FROM website_reviews WHERE website_id = $1
-        ORDER BY id DESC LIMIT 1
-        """,
-        website_id,
-    )
+    row: asyncpg.Record | None = await conn.fetchrow(f"{_REVIEWS} LIMIT 1", website_id)
     return row
+
+
+async def website_reviews(conn: asyncpg.Connection, website_id: int) -> list[asyncpg.Record]:
+    """Every review of the website *website_id*, the latest first (highest ``id``),
+    without a lock: what a page shows.  Each holds the columns of
+    :attr:`LatestReview.latest`."""
+    rows: list[asyncpg.Record] = await conn.fetch(_REVIEWS, website_id)
+    return rows
 
 
 @dataclass(frozen=True)

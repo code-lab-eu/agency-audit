@@ -3734,6 +3734,23 @@ INCLUDED_BEFORE_REVIEWS = "Included before reviews were recorded."
 INCLUDED_ONCE_AUDITED = "This website can be included once it is audited."
 
 
+#: The title of the earlier reviews in the card.
+EARLIER_REVIEWS = '<div class="earlier-reviews-title">Earlier reviews</div>'
+
+
+def _earlier_reviews(html: str) -> list[str]:
+    """The earlier reviews of the card in *html*, in their order: each one its lines
+    joined by `` | ``; none when the card has no earlier review."""
+    if EARLIER_REVIEWS not in html:
+        assert '<div class="earlier-review">' not in html
+        return []
+    rest = html[html.index(EARLIER_REVIEWS) :]
+    return [
+        " | ".join(unescape(line) for line in re.findall(r"<p[^>]*>(.*?)</p>", review))
+        for review in re.findall(r'<div class="earlier-review">(.*?)</div>', rest, re.S)
+    ]
+
+
 #: The user of a second session, who sees what the user of ``client`` did.
 OTHER_USER = {"phid": "PHID-USER-pieter", "name": "Pieter Frenssen"}
 
@@ -3963,7 +3980,8 @@ async def test_website_page_shows_the_inclusion_with_the_highest_id(
     pool_conn: asyncpg.Connection,
     _seed_bg_website: int,
 ) -> None:
-    """A review stored after a wait can have an earlier date: the ``id`` gives the order."""
+    """A review stored after a wait can have an earlier date: the ``id`` gives the order.
+    The other inclusion is an earlier review."""
     await _link(pool_conn, _seed_bg_website)
     await pool_conn.execute(
         "INSERT INTO website_reviews"
@@ -3975,8 +3993,8 @@ async def test_website_page_shows_the_inclusion_with_the_highest_id(
 
     html = (await client.get(f"/website/{_seed_bg_website}")).text
 
-    assert "Included by Ana Ivanova on 22 December 2026." in html
-    assert "Pieter Frenssen on" not in html
+    assert _earlier_reviews(html) == ["Included by Pieter Frenssen on 23 December 2026."]
+    assert html.index("Included by Ana Ivanova on 22 December 2026.") < html.index(EARLIER_REVIEWS)
 
 
 async def test_phorge_task_already_linked_shows_its_reviewer(
@@ -4481,11 +4499,20 @@ async def test_rejection_form_holds_the_alert_of_a_failed_save(
     assert 'name="review_state" value="none"' in html
 
 
-@pytest.mark.parametrize("path", ["rejection", "radar-card"])
+@pytest.mark.parametrize("path", ["rejection", "rejection?review_state=5", "radar-card"])
 async def test_rejection_routes_of_an_unknown_website_are_404(
     client: httpx.AsyncClient, path: str
 ) -> None:
     assert (await client.get(f"/htmx/website/999999/{path}")).status_code == 404
+
+
+async def test_withdrawing_the_rejection_of_an_unknown_website_is_404(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(
+        "/htmx/website/999999/rejection/withdraw", data={"review_state": "5"}
+    )
+    assert response.status_code == 404
 
 
 async def test_rejection_routes_refuse_an_invalid_review_state(
@@ -4498,8 +4525,10 @@ async def test_rejection_routes_refuse_an_invalid_review_state(
     )
     inclusion = await client.post(f"{url}/phorge-task", data={"review_state": "x"})
     unknown = await client.post(f"{url}/rejection", data={"reasons": "ugly"})
+    withdrawal = await client.post(f"{url}/rejection/withdraw", data={"review_state": "1-"})
 
-    assert [r.status_code for r in (form, rejection, inclusion, unknown)] == [400] * 4
+    responses = (form, rejection, inclusion, unknown, withdrawal)
+    assert [r.status_code for r in responses] == [400] * 5
     assert await _reviews(pool_conn) == []
 
 
@@ -4512,9 +4541,10 @@ async def test_rejection_routes_need_a_session(
         await anonymous_client.get(f"{url}/rejection", headers=headers),
         await anonymous_client.post(f"{url}/rejection", data={"reasons": "fake"}, headers=headers),
         await anonymous_client.get(f"{url}/radar-card", headers=headers),
+        await anonymous_client.post(f"{url}/rejection/withdraw", headers=headers),
     ]
 
-    assert [r.status_code for r in responses] == [401] * 3
+    assert [r.status_code for r in responses] == [401] * 4
     assert all("HX-Redirect" in r.headers for r in responses)
     assert await _reviews(pool_conn) == []
 
@@ -4734,6 +4764,314 @@ async def test_a_rejection_of_an_included_website_shows_the_inclusion(
     assert INCLUDED_BEFORE_REVIEWS in response.text
     assert "in the meantime" not in response.text
     assert await _reviews(pool_conn) == []
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Change and withdraw a rejection, and the earlier reviews:
+# /htmx/website/{id}/rejection and /htmx/website/{id}/rejection/withdraw
+# ──────────────────────────────────────────────────────────────────────
+
+
+#: The alert of a withdrawal that failed, which the card of a rejection holds hidden.
+NOT_WITHDRAWN = "The rejection was not withdrawn. Try again."
+
+#: The note of the rejections of the design.
+NOTE = "The property pages show a photo of the street, no map."
+
+
+async def _reject_on_the_page(
+    client: httpx.AsyncClient, website_id: int, **data: Any
+) -> httpx.Response:
+    """Reject the website as the user of *client*, with the review state of its page."""
+    shown = _shown_state((await client.get(f"/website/{website_id}")).text)
+    response = await client.post(
+        f"/htmx/website/{website_id}/rejection", data={**data, "review_state": shown}
+    )
+    assert response.status_code == 200
+    return response
+
+
+def _checked(html: str) -> list[str]:
+    """The codes of the reasons that the rejection form in *html* has checked."""
+    return re.findall(r'name="reasons" value="(\w+)" checked', html)
+
+
+async def test_a_rejected_website_offers_change_and_withdraw(
+    client: httpx.AsyncClient, _seed_bg_website: int, phorge_token: None
+) -> None:
+    """ "Change" and "Withdraw" send the state of the card, and disable each other while
+    one runs; a failed withdrawal shows the alert that the card holds hidden, as the
+    form does.  A website without an earlier review shows no earlier reviews."""
+    await _reject_on_the_page(client, _seed_bg_website, reasons=["no_map"])
+
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    shown = _shown_state(html)
+    fieldset = '<fieldset class="radar-actions radar-actions-rejected">'
+    actions = html[html.index(fieldset) : html.index("</fieldset>")]
+    assert '<button class="btn btn-outline-secondary btn-sm" type="button"' in actions
+    assert '<button class="btn btn-ghost btn-sm" type="button"' in actions
+    assert f'hx-get="/htmx/website/{_seed_bg_website}/rejection"' in actions
+    assert f'hx-post="/htmx/website/{_seed_bg_website}/rejection/withdraw"' in actions
+    assert actions.count(f"""hx-vals='{{"review_state": "{shown}"}}'""") == 2
+    assert actions.count('hx-disabled-elt="closest fieldset"') == 2
+    assert (
+        '<div class="alert alert-danger radar-alert withdrawal-failed" role="alert" hidden>'
+        f"{NOT_WITHDRAWN}</div>"
+    ) in html
+    show = (
+        '"if (event.detail.elt === this) { event.stopPropagation();'
+        " this.closest('.radar-card').querySelector('.withdrawal-failed').hidden = false; }\""
+    )
+    assert f"hx-on:htmx:response-error={show}" in actions
+    assert f"hx-on:htmx:send-error={show}" in actions
+    positions = [
+        html.index(text)
+        for text in ("Score at the review:", NOT_WITHDRAWN, ">\n    Change\n", ">\n    Withdraw\n")
+    ]
+    assert positions == sorted(positions)
+    assert ">\n    Reject\n</button>" not in html
+    assert _earlier_reviews(html) == []
+
+
+async def test_a_change_by_another_user_shows_the_new_review_and_the_first_among_the_earlier(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    """Ana rejects the website; Pieter's "Change" opens the form with her reasons and
+    note, and "Save"; he adds a reason.  The card shows his review, and hers as an
+    earlier one."""
+    await _reject_on_the_page(client, _seed_bg_website, reasons=["no_map"], note=NOTE)
+    async with _app_client(signed_in=True, user=OTHER_USER) as other:
+        shown = _shown_state((await other.get(f"/website/{_seed_bg_website}")).text)
+        form = (
+            await other.get(
+                f"/htmx/website/{_seed_bg_website}/rejection", params={"review_state": shown}
+            )
+        ).text
+        response = await other.post(
+            f"/htmx/website/{_seed_bg_website}/rejection",
+            data={
+                "reasons": ["no_map", "low_quality"],
+                "note": NOTE,
+                "review_state": _shown_state(form),
+            },
+        )
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    assert form.startswith('<div id="phorge-task"')
+    assert _checked(form) == ["no_map"]
+    assert f'name="note" value="{NOTE}"' in form
+    assert 'name="other_reason" value=""' in form
+    assert ">\n    Save\n" in form
+    assert ">\n    Reject\n" not in form
+    on = await _included_on(pool_conn)
+    for page in (response.text, html):
+        text = " ".join(page.split())
+        assert f"Rejected by Pieter Frenssen on {on}." in text
+        assert (
+            '<ul class="rejection-reasons"> <li>No map on the property pages</li>'
+            " <li>Low quality</li> </ul>"
+        ) in text
+        assert "in the meantime" not in page
+        assert _earlier_reviews(page) == [
+            f"Rejected by Ana Ivanova on {on}. | No map on the property pages | {NOTE}"
+        ]
+        assert page.index("Rejected by Pieter Frenssen") < page.index(EARLIER_REVIEWS)
+    assert [r[:3] for r in await _reviews(pool_conn)] == [
+        ("rejected", "Ana Ivanova", ["no_map"]),
+        ("rejected", "Pieter Frenssen", ["no_map", "low_quality"]),
+    ]
+
+
+async def test_saving_the_form_without_a_change_adds_no_review(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    """The form of "Change" holds the other reason by its text; saved as it is, in
+    another order and with spaces, it returns the card as it was."""
+    await _reject_on_the_page(
+        client,
+        _seed_bg_website,
+        reasons=["fake", "other"],
+        other_reason="A builder of homes",
+        note=NOTE,
+    )
+    page = (await client.get(f"/website/{_seed_bg_website}")).text
+    form = (
+        await client.get(
+            f"/htmx/website/{_seed_bg_website}/rejection",
+            params={"review_state": _shown_state(page)},
+        )
+    ).text
+
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection",
+        data={
+            "reasons": ["other", "fake"],
+            "other_reason": " A builder of homes ",
+            "note": NOTE,
+            "review_state": _shown_state(form),
+        },
+    )
+
+    assert _checked(form) == ["fake", "other"]
+    assert 'name="other_reason" value="A builder of homes"' in form
+    assert response.status_code == 200
+    assert "Rejected by Ana Ivanova on" in response.text
+    assert "<li>A builder of homes</li>" in response.text
+    assert "in the meantime" not in response.text
+    assert _earlier_reviews(response.text) == []
+    assert _shown_state(response.text) == _shown_state(page)
+    assert len(await _reviews(pool_conn)) == 1
+
+
+async def test_an_incomplete_change_comes_back_with_save(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, _seed_bg_website: int
+) -> None:
+    await _reject_on_the_page(client, _seed_bg_website, reasons=["fake"])
+    shown = _shown_state((await client.get(f"/website/{_seed_bg_website}")).text)
+
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection", data={"note": "kept", "review_state": shown}
+    )
+
+    html = response.text
+    assert html.index(NO_REASON) < html.index(">\n    Save\n")
+    assert ">\n    Reject\n" not in html
+    assert 'name="note" value="kept"' in html
+    assert len(await _reviews(pool_conn)) == 1
+
+
+async def test_a_withdrawn_rejection_is_an_earlier_review_after_the_inclusion(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    conduit: MagicMock,
+) -> None:
+    """Ana rejects the website; Pieter withdraws the rejection at once, and the card is
+    "to review" again; Ana includes the website.  The page shows her inclusion,
+    and her rejection, with its reasons and who withdrew it, as an earlier review."""
+    await _reject_on_the_page(
+        client, _seed_bg_website, reasons=["no_map", "low_quality"], note=NOTE
+    )
+    async with _app_client(signed_in=True, user=OTHER_USER) as other:
+        shown = _shown_state((await other.get(f"/website/{_seed_bg_website}")).text)
+        withdrawn = await other.post(
+            f"/htmx/website/{_seed_bg_website}/rejection/withdraw", data={"review_state": shown}
+        )
+    page = (await client.get(f"/website/{_seed_bg_website}")).text
+    included = await client.post(
+        f"/htmx/website/{_seed_bg_website}/phorge-task",
+        data={"review_state": _shown_state(page)},
+    )
+    html = (await client.get(f"/website/{_seed_bg_website}")).text
+
+    on = await _included_on(pool_conn)
+    rejection = (
+        f"Rejected by Ana Ivanova on {on}. | No map on the property pages, Low quality"
+        f" | {NOTE} | Withdrawn by Pieter Frenssen on {on}."
+    )
+    assert withdrawn.status_code == 200
+    assert withdrawn.text.startswith('<div id="phorge-task" class="radar-card">')
+    assert "Include in Real Estate Radar" in withdrawn.text
+    assert ">\n    Reject\n</button>" in withdrawn.text
+    assert '<span class="rejected-tag">' not in withdrawn.text
+    assert "in the meantime" not in withdrawn.text
+    assert _earlier_reviews(withdrawn.text) == [rejection]
+    for card in (included.text, html):
+        assert f"Included by Ana Ivanova on {on}." in card
+        assert f'href="{settings.phorge_url}/T1500"' in card
+        assert _earlier_reviews(card) == [rejection]
+    assert [r[:2] for r in await _reviews(pool_conn)] == [
+        ("rejected", "Ana Ivanova"),
+        ("included", "Ana Ivanova"),
+    ]
+
+
+async def test_withdrawing_the_rejection_of_a_website_not_audited_offers_reject(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+) -> None:
+    await pool_conn.execute(
+        "UPDATE websites SET audit_status = 'pending', last_audited_at = NULL WHERE id = $1",
+        _seed_bg_website,
+    )
+    await _reject_on_the_page(client, _seed_bg_website, reasons=["not_working"])
+    shown = _shown_state((await client.get(f"/website/{_seed_bg_website}")).text)
+
+    response = await client.post(
+        f"/htmx/website/{_seed_bg_website}/rejection/withdraw", data={"review_state": shown}
+    )
+
+    assert INCLUDED_ONCE_AUDITED in response.text
+    assert ">\n    Reject\n</button>" in response.text
+    assert "Include in Real Estate Radar" not in response.text
+    assert _earlier_reviews(response.text)[0].endswith(
+        f"Website does not work | Withdrawn by Ana Ivanova on {await _included_on(pool_conn)}."
+    )
+
+
+@pytest.mark.parametrize("action", ["change", "save", "withdraw"])
+async def test_change_and_withdraw_after_a_colleague_withdrew_the_rejection_store_nothing(
+    client: httpx.AsyncClient,
+    pool_conn: asyncpg.Connection,
+    _seed_bg_website: int,
+    phorge_token: None,
+    action: str,
+) -> None:
+    """Ana's page shows Pieter's rejection, and for "save" her form of "Change"; Pieter
+    withdraws the rejection meanwhile.  Ana's action shows the card with the alert,
+    and stores nothing."""
+    await _reject_as_other_user(pool_conn, _seed_bg_website)
+    shown = _shown_state((await client.get(f"/website/{_seed_bg_website}")).text)
+    form = ""
+    if action == "save":
+        form = (
+            await client.get(
+                f"/htmx/website/{_seed_bg_website}/rejection", params={"review_state": shown}
+            )
+        ).text
+        assert _checked(form) == ["fake"]
+    async with _app_client(signed_in=True, user=OTHER_USER) as other:
+        await other.post(
+            f"/htmx/website/{_seed_bg_website}/rejection/withdraw", data={"review_state": shown}
+        )
+
+    if action == "change":
+        response = await client.get(
+            f"/htmx/website/{_seed_bg_website}/rejection", params={"review_state": shown}
+        )
+    elif action == "save":
+        response = await client.post(
+            f"/htmx/website/{_seed_bg_website}/rejection",
+            data={"reasons": ["fake", "no_map"], "review_state": _shown_state(form)},
+        )
+    else:
+        response = await client.post(
+            f"/htmx/website/{_seed_bg_website}/rejection/withdraw", data={"review_state": shown}
+        )
+
+    on = await _included_on(pool_conn)
+    assert response.status_code == 200
+    assert response.text.startswith('<div id="phorge-task"')
+    assert _meanwhile_alert("Pieter Frenssen") in response.text
+    assert "Why is this website not suitable?" not in response.text
+    assert "Include in Real Estate Radar" in response.text
+    assert _earlier_reviews(response.text) == [
+        f"Rejected by Pieter Frenssen on {on}. | Fake | Withdrawn by Pieter Frenssen on {on}."
+    ]
+    rows = await pool_conn.fetch(
+        "SELECT reviewer_name, reasons, withdrawn_by_name FROM website_reviews"
+    )
+    assert [tuple(r) for r in rows] == [("Pieter Frenssen", ["fake"], "Pieter Frenssen")]
 
 
 # ──────────────────────────────────────────────────────────────────────

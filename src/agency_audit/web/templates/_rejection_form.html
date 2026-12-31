@@ -1,4 +1,5 @@
-{#- The rejection form, in place of the content of the card "Real Estate Radar" (htmx_rejection_form in web/app.py).
+{#- The rejection form, in place of the content of the card "Real Estate Radar" (htmx_rejection_form in web/app.py),
+    with "Reject", or "Save" when it changes the present rejection.
     A failed save, such as a 500 answer or none at all, is not swapped by htmx: the hx-on handlers show the hidden
     alert, so that the form keeps its content, and stop the event, so that no general alert repeats it. htmx dispatches
     each event as htmx:responseError, then as htmx:response-error; an attribute can name only the second one, so a
@@ -41,7 +42,7 @@
 <div class="alert alert-danger radar-alert rejection-failed" role="alert" hidden>The rejection was not saved. Try again.</div>
 <fieldset class="radar-actions">
 <button class="btn btn-primary btn-sm" type="submit">
-    Reject
+    {% if form.change %}Save{% else %}Reject{% endif %}
     <span class="spinner-border spinner-border-sm htmx-indicator" role="status"></span>
 </button>
 <button class="btn btn-ghost btn-sm" type="button"
