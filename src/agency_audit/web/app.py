@@ -47,9 +47,10 @@ from agency_audit.reviews import (
     LatestReview,
     ReviewResult,
     ReviewState,
-    latest_review,
     reason_labels,
     reject_website,
+    website_reviews,
+    withdraw_rejection,
 )
 from agency_audit.urls import OVERRIDE_RULES
 from agency_audit.web import auth
@@ -1151,30 +1152,21 @@ async def _country_detail(pool: asyncpg.Pool, country_slug: str) -> dict[str, An
     }
 
 
-async def _included_review(conn: asyncpg.Connection, website_id: int) -> dict[str, Any] | None:
-    """The latest review ``included`` of the website: the ``reviewer_name`` and
-    ``reviewed_at``; ``None`` for a website that nobody included since reviews are
-    recorded, such as one linked before.  The latest is the one with the highest
-    ``id`` (:mod:`agency_audit.reviews`)."""
-    row = await conn.fetchrow(
-        """
-        SELECT reviewer_name, reviewed_at FROM website_reviews
-        WHERE website_id = $1 AND outcome = 'included'
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        website_id,
-    )
-    return None if row is None else dict(row)
-
-
 async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any] | None:
-    """The website page of *website_id*: the website, its cities, its places, whether
-    a source found it (``found``), the review that included it (``review``, see
-    :func:`_included_review`), its latest review (``latest``, see
+    """The website page of *website_id*; ``None`` when the website does not exist.
+
+    The page holds the website, its cities, its places, whether a source found it
+    (``found``), its latest review (``latest``, see
     :class:`agency_audit.reviews.LatestReview`), its review state
-    (``review_state``, see :class:`agency_audit.reviews.ReviewState`) and whether
-    it is rejected (``rejected``); ``None`` when the website does not exist."""
+    (``review_state``, see :class:`agency_audit.reviews.ReviewState`), whether it
+    is rejected (``rejected``), the review that is its present decision
+    (``decision``) and every other review (``earlier``), the latest first.
+
+    The present decision of a website with a Phorge task is its latest review
+    ``included``, none for a website included before reviews were recorded; of
+    a rejected website, its latest review; a website that is neither has none.
+    All reviews are read in one query, so that they agree with each other.
+    """
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
@@ -1226,8 +1218,7 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
             website_id,
         )
 
-        review = await _included_review(conn, website_id)
-        latest = await latest_review(conn, website_id)
+        reviews = await website_reviews(conn, website_id)
 
     import json
 
@@ -1235,15 +1226,22 @@ async def _website_detail(pool: asyncpg.Pool, website_id: int) -> dict[str, Any]
     if isinstance(audit_data, str):
         audit_data = json.loads(audit_data)
 
+    latest = LatestReview(reviews[0] if reviews else None)
+    decision = None
+    if row["phorge_task_id"] is not None:
+        decision = next((r for r in reviews if r["outcome"] == "included"), None)
+    elif latest.rejected:
+        decision = latest.latest
     return {
         "website": {**dict(row), "audit_data": audit_data},
         "cities": [dict(c) for c in cities],
         "places": [dict(p) for p in places],
         "found": any(not p["not_found"] for p in places),
-        "review": review,
         "latest": latest,
         "review_state": latest.state,
         "rejected": latest.rejected,
+        "decision": decision,
+        "earlier": [r for r in reviews if r is not decision],
     }
 
 
@@ -1254,13 +1252,14 @@ class RadarCard:
 
     The card shows, in this order of precedence: the Phorge task of a website in
     Real Estate Radar (*task_id*) with the review that included it
-    (*inclusion*); the present rejection (*rejection*); else the several
-    matching tasks (*matches*) or an error of the inclusion (*error*), the
-    sentence that the website can be included once audited, "Include in Real
-    Estate Radar" for an *audited* website and "Reject".  Without a Phorge token
-    (*phorge*) the sentence and "Include in Real Estate Radar" are left out.
-    *meanwhile* names the person who reviewed the website after the page showed
-    it, above the rest; a website that is *gone* offers no action.
+    (*inclusion*); the present rejection (*rejection*) with "Change" and
+    "Withdraw"; else the several matching tasks (*matches*) or an error of the
+    inclusion (*error*), the sentence that the website can be included once
+    audited, "Include in Real Estate Radar" for an *audited* website and
+    "Reject".  Without a Phorge token (*phorge*) the sentence and "Include in Real
+    Estate Radar" are left out.  *meanwhile* names the person who reviewed the
+    website after the page showed it, above the rest; a website that is *gone*
+    offers no action.  Below all this, in every state, the *earlier* reviews.
 
     Attributes:
         website_id: The id of the website.
@@ -1268,11 +1267,11 @@ class RadarCard:
         audited: Whether the website is audited (``audit_status`` ``audited``).
         phorge: Whether a Phorge token is configured.
         task_id: The Phorge task of the website, if any.
-        inclusion: The ``reviewer_name`` and ``reviewed_at`` of the review that
-            included the website, None when nobody recorded it.
-        rejection: The present rejection: ``reviewer_name``, ``reviewed_at``,
-            ``reasons`` (their labels, ``other`` by its text), ``note`` and
-            ``score`` (the score at the review, None without an audit then).
+        inclusion: The review that included the website (:func:`_review`), None
+            when nobody recorded it.
+        rejection: The present rejection (:func:`_review`).
+        earlier: The reviews other than the present decision, the latest first
+            (:func:`_review`).
     """
 
     website_id: int
@@ -1282,10 +1281,28 @@ class RadarCard:
     task_id: int | None = None
     inclusion: dict[str, Any] | None = None
     rejection: dict[str, Any] | None = None
+    earlier: tuple[dict[str, Any], ...] = ()
     matches: tuple[int, ...] = ()
     error: str | None = None
     meanwhile: str | None = None
     gone: bool = False
+
+
+def _review(review: asyncpg.Record) -> dict[str, Any]:
+    """A review as the card shows it: its ``outcome``, ``reviewer_name``,
+    ``reviewed_at``, ``reasons`` (their labels, ``other`` by its text, none for an
+    inclusion), ``note``, ``score`` (the score at the review, None without an audit
+    then), ``withdrawn_by_name`` and ``withdrawn_at`` (None unless withdrawn)."""
+    return {
+        "outcome": review["outcome"],
+        "reviewer_name": review["reviewer_name"],
+        "reviewed_at": review["reviewed_at"],
+        "reasons": reason_labels(review["reasons"] or (), review["other_reason"]),
+        "note": review["note"],
+        "score": review["score"] if review["audited_at"] is not None else None,
+        "withdrawn_by_name": review["withdrawn_by_name"],
+        "withdrawn_at": review["withdrawn_at"],
+    }
 
 
 def _radar_card(data: dict[str, Any], *, meanwhile: bool = False, **changes: Any) -> RadarCard:
@@ -1296,24 +1313,17 @@ def _radar_card(data: dict[str, Any], *, meanwhile: bool = False, **changes: Any
     (:attr:`agency_audit.reviews.LatestReview.reviewed_by`)."""
     website = data["website"]
     latest: LatestReview = data["latest"]
-    rejection = None
-    if latest.rejected and latest.latest is not None:
-        review = latest.latest
-        rejection = {
-            "reviewer_name": review["reviewer_name"],
-            "reviewed_at": review["reviewed_at"],
-            "reasons": reason_labels(review["reasons"], review["other_reason"]),
-            "note": review["note"],
-            "score": review["score"] if review["audited_at"] is not None else None,
-        }
+    decision = None if data["decision"] is None else _review(data["decision"])
+    included = website["phorge_task_id"] is not None
     return RadarCard(
         website_id=website["id"],
         review_state=data["review_state"],
         audited=website["audit_status"] == "audited",
         phorge=bool(settings.phorge_api_token),
         task_id=website["phorge_task_id"],
-        inclusion=data["review"],
-        rejection=rejection,
+        inclusion=decision if included else None,
+        rejection=decision if not included else None,
+        earlier=tuple(_review(r) for r in data["earlier"]),
         meanwhile=latest.reviewed_by if meanwhile else None,
         **changes,
     )
@@ -1327,6 +1337,8 @@ class RejectionForm:
         reasons: The codes of the checked reasons.
         other_reason: The text of the reason ``other``.
         note: The note.
+        change: Whether the form changes the present rejection: its button is
+            "Save" in place of "Reject".
         reason_error: The message that no reason is checked, above the buttons.
         other_error: The message that ``other`` has no text, below its field.
     """
@@ -1334,6 +1346,7 @@ class RejectionForm:
     reasons: frozenset[str] = frozenset()
     other_reason: str = ""
     note: str = ""
+    change: bool = False
     reason_error: str | None = None
     other_error: str | None = None
 
@@ -1830,22 +1843,50 @@ async def htmx_radar_card(request: Request, website_id: int):
     return _render_card(request, _radar_card(data))
 
 
+def _changes_rejection(shown: ReviewState) -> bool:
+    """Whether the page in the review state *shown* showed a present rejection, so that
+    its form changes that rejection: the latest review is one that is not withdrawn.
+    A website whose latest review is its inclusion offers no form."""
+    return shown.review_id is not None and not shown.withdrawn
+
+
 @app.get("/htmx/website/{website_id}/rejection", response_class=HTMLResponse)
 async def htmx_rejection_form(request: Request, website_id: int, review_state: str = "none"):
     """The rejection form of the website, in place of the content of its card.
 
-    The form sends back *review_state*, the review state that the page showed,
-    unchecked: the rejection compares it (:func:`htmx_reject_website`).  Nothing is
-    filled in from the audit, whose findings can be wrong.
+    The form sends back *review_state*, the review state that the page showed.
+    "Reject" opens an empty form, and does not check that state: the rejection
+    compares it (:func:`htmx_reject_website`).  Nothing is filled in from the
+    audit, whose findings can be wrong.  "Change", from a page that showed the
+    present rejection (:func:`_changes_rejection`), opens the form with the
+    reasons, the other reason and the note of that rejection, and "Save"; when
+    the website is in another review state, the answer is the card with the alert
+    that somebody reviewed the website meanwhile.
     """
     shown = _shown_state(review_state)
     if shown is None:
         return HTMLResponse(_BAD_REVIEW_STATE, status_code=400)
     pool = await get_pool()
-    exists = await pool.fetchval("SELECT EXISTS (SELECT 1 FROM websites WHERE id = $1)", website_id)
-    if not exists:
+    if not _changes_rejection(shown):
+        exists = await pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM websites WHERE id = $1)", website_id
+        )
+        if not exists:
+            return HTMLResponse("Not found", status_code=404)
+        return _render_rejection_form(request, website_id, shown, RejectionForm())
+    data = await _website_detail(pool, website_id)
+    if data is None:
         return HTMLResponse("Not found", status_code=404)
-    return _render_rejection_form(request, website_id, shown, RejectionForm())
+    rejection = data["latest"].latest
+    if data["review_state"] != shown or not data["rejected"] or rejection is None:
+        return _render_card(request, _radar_card(data, meanwhile=data["review_state"] != shown))
+    form = RejectionForm(
+        frozenset(rejection["reasons"]),
+        rejection["other_reason"] or "",
+        rejection["note"] or "",
+        change=True,
+    )
+    return _render_rejection_form(request, website_id, shown, form)
 
 
 @app.post("/htmx/website/{website_id}/rejection", response_class=HTMLResponse)
@@ -1857,7 +1898,8 @@ async def htmx_reject_website(
     note: str = Form(""),
     review_state: str = Form("none"),
 ):
-    """Reject the website as the user of the session, and return its card.
+    """Reject the website as the user of the session, or change its rejection, and
+    return its card.
 
     The rejection (:func:`agency_audit.reviews.reject_website`) is stored only in
     *review_state*, the review state that the page showed; in another one the
@@ -1867,7 +1909,8 @@ async def htmx_reject_website(
     as in :func:`htmx_phorge_task`.  A form without a reason, or with "Other" without a text,
     comes back with its values and its message, with status 200 so that htmx
     swaps it; nothing is stored then.  The text of "Other" is ignored when
-    "Other" is not checked.
+    "Other" is not checked.  A change that changes nothing stores nothing, and
+    returns the card as it was; the form of a change keeps "Save" with its message.
     """
     user = auth.signed_in_user(request)
     if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
@@ -1878,7 +1921,7 @@ async def htmx_reject_website(
     reasons = reasons or []
     if not set(reasons) <= set(REASON_CODES):
         return HTMLResponse("Unknown reason", status_code=400)
-    form = RejectionForm(frozenset(reasons), other_reason, note)
+    form = RejectionForm(frozenset(reasons), other_reason, note, _changes_rejection(shown))
     if not reasons:
         form = replace(form, reason_error="Choose at least one reason.")
     elif OTHER in reasons and not other_reason.strip():
@@ -1899,8 +1942,39 @@ async def htmx_reject_website(
     if result is ReviewResult.WEBSITE_GONE or data is None:
         return HTMLResponse("Not found", status_code=404)
     if result is ReviewResult.STORED:
-        logger.info("Website %d rejected on the dashboard by %s", website_id, user.name)
+        action = "rejection changed" if form.change else "rejected"
+        logger.info("Website %d %s on the dashboard by %s", website_id, action, user.name)
     meanwhile = result is ReviewResult.REVIEWED_MEANWHILE and data["review_state"] != shown
+    return _render_card(request, _radar_card(data, meanwhile=meanwhile))
+
+
+@app.post("/htmx/website/{website_id}/rejection/withdraw", response_class=HTMLResponse)
+async def htmx_withdraw_rejection(
+    request: Request, website_id: int, review_state: str = Form("none")
+):
+    """Withdraw the rejection of the website as the user of the session, at once, and
+    return its card: "to review", or not audited, with "Reject".
+
+    The withdrawal (:func:`agency_audit.reviews.withdraw_rejection`) is stored only
+    in *review_state*, the review state that the page showed; in another one the
+    card shows the present review with the alert that somebody reviewed the
+    website meanwhile.  A website that is not rejected gets its card as it is.
+    """
+    user = auth.signed_in_user(request)
+    if user is None:  # auth.RequireSignIn refuses such a request before it gets here.
+        return auth.refusal(request)
+    shown = _shown_state(review_state)
+    if shown is None:
+        return HTMLResponse(_BAD_REVIEW_STATE, status_code=400)
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        result = await withdraw_rejection(conn, website_id, user.phid, user.name, shown)
+    data = await _website_detail(pool, website_id)
+    if result is ReviewResult.WEBSITE_GONE or data is None:
+        return HTMLResponse("Not found", status_code=404)
+    if result is ReviewResult.STORED:
+        logger.info("Website %d: rejection withdrawn on the dashboard by %s", website_id, user.name)
+    meanwhile = result is ReviewResult.REVIEWED_MEANWHILE
     return _render_card(request, _radar_card(data, meanwhile=meanwhile))
 
 
