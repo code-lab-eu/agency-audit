@@ -169,6 +169,10 @@ def test_an_internationalized_domain_is_keyed_by_its_ascii_form() -> None:
         ("https://ex_ample.com.", "ex_ample.com"),
         ("https://ex_ample.bücher.de/", "xn--bcher-kva.de"),
         ("https://ex_ample.bücher\u3002de/", "xn--bcher-kva.de"),
+        ("https://i❤.ws/", "xn--i-7iq.ws"),
+        ("https://ex_ämple.de/", "xn--ex_mple-7wa.de"),
+        ("https://EX_ÄMPLE.de/", "xn--ex_mple-7wa.de"),
+        ("https://ｅｘ＿ａｍｐｌｅ.com/", "ex_ample.com"),
     ],
 )
 def test_an_internationalized_domain_gives_the_registrable_domain_of_its_ascii_form(
@@ -182,13 +186,27 @@ def test_a_host_refused_by_uts46_stays_lowercase() -> None:
     assert website_key("https://\u2488bücher.de/", rules=RULES) == "\u2488bücher.de"
 
 
-def test_only_the_labels_refused_by_idna_stay_as_they_are() -> None:
+def test_the_other_labels_are_converted_when_one_is_refused() -> None:
     # U+2488 is disallowed, the underscore refused by the IDNA2008 checks of idna.
     assert website_key("https://\u2488.bücher.de/", rules=RULES) == "xn--bcher-kva.de"
     assert is_home_host("https://ex_ample.bücher.de/") is False
     assert website_key("https://ex_ample.bücher.de/", rules=RULES) == website_key(
         "https://bücher.de/", rules=RULES
     )
+
+
+@pytest.mark.parametrize(
+    ("unicode", "punycode"),
+    [
+        # idna refuses U+2764 by IDNA2008 and the underscore, UTS #46 maps both.
+        ("https://i❤.ws/", "https://xn--i-7iq.ws/"),
+        ("https://ex_ämple.de/", "https://xn--ex_mple-7wa.de/"),
+        ("https://ex_ample.ex_ämple.de/", "https://xn--ex_mple-7wa.de/"),
+    ],
+)
+def test_a_label_refused_by_idna_keys_as_its_punycode_spelling(unicode: str, punycode: str) -> None:
+    assert website_key(unicode, rules=RULES) == website_key(punycode, rules=RULES)
+    assert override_domain(unicode) == override_domain(punycode)
 
 
 def test_an_internationalized_home_host() -> None:
@@ -226,6 +244,7 @@ def test_hosts_without_registrable_domain_are_kept() -> None:
         ("https://www.bücher.de/impressum", "xn--bcher-kva.de"),
         ("https://ex_ample.bücher.de/", "xn--bcher-kva.de"),
         ("xn--bcher-kva.de", "xn--bcher-kva.de"),
+        ("https://i❤.ws/", "xn--i-7iq.ws"),
     ],
 )
 def test_override_domain_is_the_registrable_domain(url: str, domain: str) -> None:

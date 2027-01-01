@@ -133,7 +133,7 @@ OVERRIDE_RULES = ("excluded_domains", "split_by_subdomain", "split_by_country")
 
 @dataclass(frozen=True)
 class IdentityRules:
-    """The website identity overrides, registrable domains in lowercase ASCII form.
+    """The website identity overrides, registrable domains in lowercase ASCII form (:func:`_host`).
 
     The field names are the values of :data:`OVERRIDE_RULES`.
     """
@@ -185,9 +185,12 @@ def _host(url: str) -> str:
     A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
     An internationalized domain name is converted to its ASCII form by UTS #46
     with the IDNA2008 checks of ``idna``: ``bücher.de`` and ``xn--bcher-kva.de``
-    are one host, so one key.  A label that ``idna`` refuses, such as
+    are one host, so one key.  When ``idna`` refuses a label, the other labels
+    are still converted (:func:`_ascii_host`): an ASCII label, such as
     ``ex_ample`` (an underscore occurs in practice), stays as it is, lowercase,
-    and the other labels are still converted (:func:`_ascii_host`).
+    and a non-ASCII one, such as ``ex_ämple``, is mapped and punycoded as the
+    WHATWG URL Standard does (:func:`_ascii_label`).  Only a label with a code
+    point that UTS #46 disallows stays Unicode.
     """
     host = _ascii_host(_split(url).hostname or "").rstrip(".")
     return host.removeprefix("www.")
@@ -196,8 +199,8 @@ def _host(url: str) -> str:
 def _ascii_host(host: str) -> str:
     """The ASCII form of the lowercase *host* by UTS #46, label by label when it is refused.
 
-    When ``idna`` refuses the host, each label it accepts is still converted and
-    only a refused label stays as it is: ``ex_ample.bücher.de`` gives
+    When ``idna`` refuses the host, each label is converted on its own
+    (:func:`_ascii_label`): ``ex_ample.bücher.de`` gives
     ``ex_ample.xn--bcher-kva.de``, so its registrable domain is the one of
     ``bücher.de``.  An ASCII host is returned at once: UTS #46 leaves it
     unchanged or refuses it.
@@ -216,13 +219,29 @@ _LABEL_SEPARATORS = re.compile("[.\u3002\uff0e\uff61]")
 
 
 def _ascii_label(label: str) -> str:
-    """The ASCII form of one *label* by UTS #46; *label* itself when it is refused."""
+    """The ASCII form of one *label* by UTS #46.
+
+    A label that ``idna`` refuses, by its IDNA2008 checks, is mapped by UTS #46
+    and punycoded, as the WHATWG URL Standard does, so that it gives the same
+    key as its ``xn--`` spelling: ``i❤`` gives ``xn--i-7iq`` and ``ex_ämple``
+    gives ``xn--ex_mple-7wa``.  Only a label with a code point that UTS #46
+    disallows, such as U+2488, has no ASCII form and stays as it is.
+    """
     if label.isascii():
         return label
     try:
         return idna.encode(label, uts46=True).decode("ascii")
     except idna.IDNAError:
+        pass
+    try:
+        # UseSTD3ASCIIRules is false in the WHATWG URL Standard, and the
+        # separators are split off already: no mapping gives another full stop.
+        mapped = idna.uts46_remap(label, std3_rules=False)
+    except idna.IDNAError:
         return label
+    if mapped.isascii():
+        return mapped
+    return "xn--" + mapped.encode("punycode").decode("ascii")
 
 
 def display_domain(domain: str) -> str:
@@ -246,7 +265,8 @@ def registrable_domain(url: str) -> str:
 
 
 # Labels of letters, digits and hyphens, at least two: no space, quote or slash.
-# The domain is the ASCII form of an IDN (:func:`_host`), except a label that ``idna`` refuses.
+# The domain is the ASCII form of an IDN (:func:`_host`), except a label with a
+# code point that UTS #46 disallows.
 _DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 
 
@@ -254,8 +274,8 @@ def override_domain(url: str) -> str:
     """Return the registrable domain of *url* as an identity override stores it.
 
     The domain is in ASCII form, as the keys are: ``bücher.de`` and
-    ``ex_ample.bücher.de`` give ``xn--bcher-kva.de``; only a label that ``idna``
-    refuses stays as it is.  Unlike :func:`registrable_domain`, a host without a
+    ``ex_ample.bücher.de`` give ``xn--bcher-kva.de``; only a label with a code
+    point that UTS #46 disallows stays Unicode.  Unlike :func:`registrable_domain`, a host without a
     registrable domain is refused: an override on it would match no place.
     Examples: a domain without its TLD (``sothebysrealty``), a public suffix
     itself (``wixsite.com``) or an IP address.
