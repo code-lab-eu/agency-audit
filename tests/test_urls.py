@@ -9,6 +9,7 @@ from agency_audit.urls import (
     NO_OVERRIDES,
     IdentityRules,
     clean_website_url,
+    display_domain,
     is_excluded,
     is_home_host,
     load_identity_rules,
@@ -151,6 +152,55 @@ def test_different_websites_keep_different_keys(first: str, second: str) -> None
     assert website_key(first, rules=RULES) != website_key(second, rules=RULES)
 
 
+def test_an_internationalized_domain_is_keyed_by_its_ascii_form() -> None:
+    assert website_key("https://bücher.de/x", rules=RULES) == "xn--bcher-kva.de"
+    assert website_key("https://xn--bcher-kva.de/", rules=RULES) == "xn--bcher-kva.de"
+    assert website_key("https://ex_ample.com/", rules=RULES) == "ex_ample.com"
+
+
+@pytest.mark.parametrize(
+    ("url", "key"),
+    [
+        ("http://promoqueespaña.com/", "xn--promoqueespaa-tkb.com"),
+        ("https://WWW.BÜCHER.de.", "xn--bcher-kva.de"),
+        ("https://ｗｗｗ.bücher.de/", "xn--bcher-kva.de"),
+        ("https://maklerin.bücher.de/", "xn--bcher-kva.de"),
+        ("https://пример.рф/", "xn--e1afmkfd.xn--p1ai"),
+        ("https://ex_ample.com.", "ex_ample.com"),
+    ],
+)
+def test_an_internationalized_domain_gives_the_registrable_domain_of_its_ascii_form(
+    url: str, key: str
+) -> None:
+    assert website_key(url, rules=RULES) == key
+
+
+def test_a_host_refused_by_uts46_stays_lowercase() -> None:
+    # U+2488 DIGIT ONE FULL STOP is disallowed by UTS #46.
+    assert website_key("https://\u2488bücher.de/", rules=RULES) == "\u2488bücher.de"
+
+
+def test_an_internationalized_home_host() -> None:
+    assert is_home_host("https://www.bücher.de/")
+    assert not is_home_host("https://maklerin.bücher.de/")
+
+
+@pytest.mark.parametrize(
+    ("domain", "shown"),
+    [
+        ("xn--bcher-kva.de", "bücher.de"),
+        ("xn--e1afmkfd.xn--p1ai", "пример.рф"),
+        ("sothebysrealty.com", "sothebysrealty.com"),
+        ("ex_ample.com", "ex_ample.com"),
+        ("xn--zz.com", "xn--zz.com"),
+    ],
+)
+def test_display_domain_shows_an_internationalized_domain_in_unicode(
+    domain: str, shown: str
+) -> None:
+    assert display_domain(domain) == shown
+
+
 def test_hosts_without_registrable_domain_are_kept() -> None:
     assert website_key("http://127.0.0.1:8000/x", rules=RULES) == "127.0.0.1"
     assert website_key("http://localhost/", rules=RULES) == "localhost"
@@ -162,6 +212,8 @@ def test_hosts_without_registrable_domain_are_kept() -> None:
         ("https://www.SothebysRealty.com/es/madrid", "sothebysrealty.com"),
         ("webnode.es", "webnode.es"),
         ("foo.wixsite.com", "foo.wixsite.com"),
+        ("https://www.bücher.de/impressum", "xn--bcher-kva.de"),
+        ("xn--bcher-kva.de", "xn--bcher-kva.de"),
     ],
 )
 def test_override_domain_is_the_registrable_domain(url: str, domain: str) -> None:

@@ -56,6 +56,7 @@ from agency_audit.reviews import ReviewState, lock_website
 from agency_audit.urls import (
     OVERRIDE_RULES,
     IdentityRules,
+    display_domain,
     is_excluded,
     is_home_host,
     load_identity_rules,
@@ -798,9 +799,10 @@ async def add_identity_override(
 ) -> tuple[str, RebuildResult | None]:
     """Add *domain* to the identity override *rule* and rebuild the websites.
 
-    *domain* may be a host or a URL: its registrable domain is stored, the one
-    the rules match, e.g. ``https://www.sothebysrealty.com/es`` gives
-    ``sothebysrealty.com`` (:func:`agency_audit.urls.override_domain`).
+    *domain* may be a host or a URL: its registrable domain is stored, in ASCII
+    form, the one the rules match, e.g. ``https://www.sothebysrealty.com/es``
+    gives ``sothebysrealty.com`` and ``bücher.de`` gives ``xn--bcher-kva.de``
+    (:func:`agency_audit.urls.override_domain`).
 
     Returns:
         The domain stored and what :func:`rebuild_websites` changed, or
@@ -826,7 +828,9 @@ async def add_identity_override(
         if listed == rule:
             return stored, None
         if listed is not None:
-            raise ValueError(f"{stored} is already listed in {listed}: remove it there first")
+            raise ValueError(
+                f"{display_domain(stored)} is already listed in {listed}: remove it there first"
+            )
         if rule == "excluded_domains":
             website = await _website_with_task_on(conn, stored)
             if website is not None:

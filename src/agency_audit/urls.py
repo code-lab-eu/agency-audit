@@ -17,6 +17,10 @@ are kept per website:
   private section included: ``madrid68.tecnocasa.es/x`` and
   ``www.tecnocasa.es`` are both ``tecnocasa.es``, while ``foo.wixsite.com``
   stays ``foo.wixsite.com`` because ``wixsite.com`` is a public suffix.
+  An internationalized domain name counts in its ASCII form, as the WHATWG URL
+  Standard parses a host: ``bücher.de`` and ``xn--bcher-kva.de`` are both
+  ``xn--bcher-kva.de``; the dashboard shows an override domain in Unicode
+  (:func:`display_domain`).
 
 The path, the query and the subdomain no longer count: a chain publishes its
 branches as paths (``redpiso.es/oficina/...``) or subdomains
@@ -47,6 +51,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
+import idna
 import tldextract
 
 if TYPE_CHECKING:
@@ -128,7 +133,7 @@ OVERRIDE_RULES = ("excluded_domains", "split_by_subdomain", "split_by_country")
 
 @dataclass(frozen=True)
 class IdentityRules:
-    """The website identity overrides, registrable domains in lowercase.
+    """The website identity overrides, registrable domains in lowercase ASCII form.
 
     The field names are the values of :data:`OVERRIDE_RULES`.
     """
@@ -175,12 +180,39 @@ def _split(url: str) -> SplitResult:
 
 
 def _host(url: str) -> str:
-    """The lowercase host of *url* without port, trailing dot and ``www.``.
+    """The lowercase ASCII host of *url* without port, trailing dot and ``www.``.
 
     A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
+    An internationalized domain name is converted to its ASCII form by UTS #46, as
+    the WHATWG URL Standard parses a host: ``bücher.de`` and ``xn--bcher-kva.de``
+    are one host, so one key.  A host that UTS #46 refuses, such as
+    ``ex_ample.com`` (an underscore occurs in practice), stays as it is, lowercase.
     """
-    host = (_split(url).hostname or "").rstrip(".")
+    host = _ascii_host(_split(url).hostname or "").rstrip(".")
     return host.removeprefix("www.")
+
+
+def _ascii_host(host: str) -> str:
+    """The ASCII form of the lowercase *host* by UTS #46; *host* itself when it is refused.
+
+    An ASCII host is returned at once: UTS #46 leaves it unchanged or refuses it.
+    """
+    if host.isascii():
+        return host
+    try:
+        return idna.encode(host, uts46=True).decode("ascii")
+    except idna.IDNAError:
+        return host
+
+
+def display_domain(domain: str) -> str:
+    """The Unicode form of the ASCII *domain* for display, e.g. ``bücher.de`` for
+    ``xn--bcher-kva.de``; *domain* unchanged when it is no valid IDN, such as ``ex_ample.com``.
+    """
+    try:
+        return idna.decode(domain)
+    except idna.IDNAError:
+        return domain
 
 
 def registrable_domain(url: str) -> str:
@@ -194,16 +226,18 @@ def registrable_domain(url: str) -> str:
 
 
 # Labels of letters, digits and hyphens, at least two: no space, quote or slash.
+# The domain is the ASCII form of an IDN (:func:`_host`), except a host that UTS #46 refuses.
 _DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 
 
 def override_domain(url: str) -> str:
     """Return the registrable domain of *url* as an identity override stores it.
 
-    Unlike :func:`registrable_domain`, a host without a registrable domain is
-    refused: an override on it would match no place.  Examples: a domain
-    without its TLD (``sothebysrealty``), a public suffix itself
-    (``wixsite.com``) or an IP address.
+    The domain is in ASCII form, as the keys are: ``bücher.de`` gives
+    ``xn--bcher-kva.de``.  Unlike :func:`registrable_domain`, a host without a
+    registrable domain is refused: an override on it would match no place.
+    Examples: a domain without its TLD (``sothebysrealty``), a public suffix
+    itself (``wixsite.com``) or an IP address.
 
     Raises:
         ValueError: *url* has no host, or its host has no registrable domain.

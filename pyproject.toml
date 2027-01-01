@@ -14,6 +14,7 @@ dependencies = [
     "uvicorn>=0.34",
     "jinja2>=3.1",
     "httpx>=0.28",
+    "idna>=3.18",
     "selectolax>=1.0.2",
     "playwright>=1.49",
     "typer>=0.15",
