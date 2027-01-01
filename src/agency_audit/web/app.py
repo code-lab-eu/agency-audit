@@ -7,7 +7,8 @@ import logging
 import math
 import os
 import secrets
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -29,7 +30,7 @@ from agency_audit import phorge
 from agency_audit.audit.platform_detection import PLATFORM_RULES, platform_label
 from agency_audit.config import settings
 from agency_audit.countries import country_list, refreshes
-from agency_audit.db import get_pool
+from agency_audit.db import close_pool, get_pool
 from agency_audit.loop.audits import audit_and_store_website
 from agency_audit.mcp_server import mcp
 from agency_audit.places import (
@@ -61,16 +62,31 @@ logger = logging.getLogger(__name__)
 # --- App setup -----------------------------------------------------------------
 
 # The MCP server, stateless with JSON responses: no session state and no
-# server-sent events through the reverse proxy. Its lifespan runs the session
-# manager of the MCP server; a Route whose endpoint is an ASGI app passes every
-# method and the path unchanged, so /mcp needs no redirect to /mcp/.
+# server-sent events through the reverse proxy. A Route whose endpoint is an ASGI
+# app passes every method and the path unchanged, so /mcp needs no redirect to /mcp/.
 mcp_app = mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Run the session manager of the MCP server, and close the pool at shutdown.
+
+    The first request that needs the pool opens it, on the event loop of the
+    server. asyncpg closes a pool only on the loop that opened it, so it is closed
+    here, before that loop ends.
+    """
+    try:
+        async with mcp_app.lifespan(app):
+            yield
+    finally:
+        await close_pool()
+
 
 app = FastAPI(
     title="Agency Audit Dashboard",
     docs_url="/api/docs",
     redoc_url=None,
-    lifespan=mcp_app.lifespan,
+    lifespan=lifespan,
 )
 app.add_route("/mcp", mcp_app, include_in_schema=False)
 # The sign-in with Phorge and the sign-out (web/auth.py), and their session cookie:
