@@ -183,34 +183,24 @@ def _host(url: str) -> str:
     """The lowercase ASCII host of *url* without port, trailing dot and ``www.``.
 
     A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
-    An internationalized domain name is converted to its ASCII form by UTS #46
-    with the IDNA2008 checks of ``idna``: ``bücher.de`` and ``xn--bcher-kva.de``
-    are one host, so one key.  When ``idna`` refuses a label, the other labels
-    are still converted (:func:`_ascii_host`): an ASCII label, such as
-    ``ex_ample`` (an underscore occurs in practice), stays as it is, lowercase,
-    and a non-ASCII one, such as ``ex_ämple``, is mapped and punycoded as the
-    WHATWG URL Standard does (:func:`_ascii_label`).  Only a label with a code
-    point that UTS #46 disallows stays Unicode.
+    An internationalized domain name is converted to its ASCII form label by
+    label (:func:`_ascii_host`): ``bücher.de`` and ``xn--bcher-kva.de`` are one
+    host, so one key.
     """
     host = _ascii_host(_split(url).hostname or "").rstrip(".")
     return host.removeprefix("www.")
 
 
 def _ascii_host(host: str) -> str:
-    """The ASCII form of the lowercase *host* by UTS #46, label by label when it is refused.
+    """The ASCII form of the lowercase *host*, each label converted by :func:`_ascii_label`.
 
-    When ``idna`` refuses the host, each label is converted on its own
-    (:func:`_ascii_label`): ``ex_ample.bücher.de`` gives
-    ``ex_ample.xn--bcher-kva.de``, so its registrable domain is the one of
-    ``bücher.de``.  An ASCII host is returned at once: UTS #46 leaves it
-    unchanged or refuses it.
+    ``ex_ample.bücher.de`` gives ``ex_ample.xn--bcher-kva.de``, so its
+    registrable domain is the one of ``bücher.de``.  An ASCII host is returned
+    at once: no label of it changes.
     """
     if host.isascii():
         return host
-    try:
-        return idna.encode(host, uts46=True).decode("ascii")
-    except idna.IDNAError:
-        return ".".join(_ascii_label(label) for label in _LABEL_SEPARATORS.split(host))
+    return ".".join(_ascii_label(label) for label in _LABEL_SEPARATORS.split(host))
 
 
 # The label separators of UTS #46: the full stop and its ideographic, full-width
@@ -219,20 +209,18 @@ _LABEL_SEPARATORS = re.compile("[.\u3002\uff0e\uff61]")
 
 
 def _ascii_label(label: str) -> str:
-    """The ASCII form of one *label* by UTS #46.
+    """The ASCII form of one *label*: its UTS #46 mapping, punycoded when it is not ASCII.
 
-    A label that ``idna`` refuses, by its IDNA2008 checks, is mapped by UTS #46
-    and punycoded, as the WHATWG URL Standard does, so that it gives the same
-    key as its ``xn--`` spelling: ``i❤`` gives ``xn--i-7iq`` and ``ex_ämple``
-    gives ``xn--ex_mple-7wa``.  Only a label with a code point that UTS #46
-    disallows, such as U+2488, has no ASCII form and stays as it is.
+    These are the mapping and punycode steps of UTS #46 ToASCII, without its
+    validity checks, so a label gives the same key as its ``xn--`` spelling:
+    ``bücher`` gives ``xn--bcher-kva``, ``i❤`` gives ``xn--i-7iq`` and
+    ``ex_ämple`` gives ``xn--ex_mple-7wa``.  An ASCII
+    label, such as ``ex_ample`` (an underscore occurs in practice), stays as it
+    is.  Only a label with a code point that UTS #46 disallows, such as U+2488,
+    has no ASCII form and stays as it is.
     """
     if label.isascii():
         return label
-    try:
-        return idna.encode(label, uts46=True).decode("ascii")
-    except idna.IDNAError:
-        pass
     try:
         # UseSTD3ASCIIRules is false in the WHATWG URL Standard, and the
         # separators are split off already: no mapping gives another full stop.

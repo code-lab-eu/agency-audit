@@ -187,7 +187,8 @@ def test_a_host_refused_by_uts46_stays_lowercase() -> None:
 
 
 def test_the_other_labels_are_converted_when_one_is_refused() -> None:
-    # U+2488 is disallowed, the underscore refused by the IDNA2008 checks of idna.
+    # U+2488 is disallowed by UTS #46; the ASCII label ex_ample stays as it is,
+    # though the IDNA2008 checks of idna refuse its underscore.
     assert website_key("https://\u2488.bücher.de/", rules=RULES) == "xn--bcher-kva.de"
     assert is_home_host("https://ex_ample.bücher.de/") is False
     assert website_key("https://ex_ample.bücher.de/", rules=RULES) == website_key(
@@ -198,7 +199,8 @@ def test_the_other_labels_are_converted_when_one_is_refused() -> None:
 @pytest.mark.parametrize(
     ("unicode", "punycode"),
     [
-        # idna refuses U+2764 by IDNA2008 and the underscore, UTS #46 maps both.
+        # idna.encode refuses U+2764 by IDNA2008 and the underscore; UTS #46
+        # maps both, and the key is that mapping, punycoded.
         ("https://i❤.ws/", "https://xn--i-7iq.ws/"),
         ("https://ex_ämple.de/", "https://xn--ex_mple-7wa.de/"),
         ("https://ex_ample.ex_ämple.de/", "https://xn--ex_mple-7wa.de/"),
