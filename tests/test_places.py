@@ -417,6 +417,30 @@ async def test_rebuild_websites_keeps_the_row_of_a_website_with_a_phorge_task(
     assert tuple(row) == (None, 0, None, None)
 
 
+async def test_rebuild_websites_keys_an_internationalized_domain_by_its_ascii_form(
+    db_conn: asyncpg.Connection,
+) -> None:
+    """Places keyed by the Unicode form of a host, before the keys became ASCII, are rekeyed
+    and join the website of the ASCII form; the website with a task keeps its row."""
+    sofia = await _city_id(db_conn, "sofia")
+    linked = await _stored(db_conn, "unicode", "https://bücher.de/x", "bücher.de", sofia, 7)
+    await _stored(db_conn, "ascii", "https://www.xn--bcher-kva.de/", "xn--bcher-kva.de", sofia)
+    await _stored(db_conn, "promo", "http://promoqueespaña.com/", "promoqueespaña.com", sofia)
+
+    result = await rebuild_websites(db_conn)
+
+    assert result.places_rekeyed == 2
+    rows = await db_conn.fetch("SELECT id, url_key, phorge_task_id FROM websites ORDER BY url_key")
+    assert [r["url_key"] for r in rows] == ["xn--bcher-kva.de", "xn--promoqueespaa-tkb.com"]
+    assert (rows[0]["id"], rows[0]["phorge_task_id"]) == (linked, 7)
+    keys = await db_conn.fetch("SELECT url_key FROM places ORDER BY source_id")
+    assert [k["url_key"] for k in keys] == [
+        "xn--bcher-kva.de",
+        "xn--promoqueespaa-tkb.com",
+        "xn--bcher-kva.de",
+    ]
+
+
 async def test_rebuild_websites_moves_a_website_with_a_task_to_the_key_of_most_places(
     db_conn: asyncpg.Connection,
 ) -> None:

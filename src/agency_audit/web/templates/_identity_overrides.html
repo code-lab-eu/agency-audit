@@ -7,7 +7,7 @@
     {% endif %}
     {% if blocked %}
     <div class="alert alert-danger" role="alert">
-        {{ blocked.domain }} cannot be excluded: the agency of its website
+        {{ blocked.domain | domain }} cannot be excluded: the agency of its website
         <a href="/website/{{ blocked.website_id }}" class="alert-link">{{ blocked.label }}</a>
         is in Real Estate Radar.
         Excluding the domain would remove that website from the lists of its cities.
@@ -59,13 +59,13 @@
                 <ul class="list-group list-group-flush" id="override-{{ rule }}">
                     {% for domain in domains %}
                     <li class="list-group-item d-flex justify-content-between align-items-center">
-                        <span>{{ domain }}</span>
+                        <span>{{ domain | domain }}</span>
                         <button class="btn btn-outline-danger btn-sm"
                                 hx-post="/htmx/identity/remove"
                                 hx-vals='{{ {"rule": rule, "domain": domain} | tojson }}'
                                 hx-target="#identity-overrides"
                                 hx-swap="outerHTML"
-                                hx-confirm="Remove {{ domain }} from {{ title }}? {{ 'Its places return with the next discovery.' if rule == 'excluded_domains' else 'The websites are rebuilt.' }}"
+                                hx-confirm="Remove {{ domain | domain }} from {{ title }}? {{ 'Its places return with the next discovery.' if rule == 'excluded_domains' else 'The websites are rebuilt.' }}"
                                 hx-disabled-elt="this">
                             Remove
                         </button>

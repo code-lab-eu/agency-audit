@@ -5122,6 +5122,45 @@ async def test_adding_a_split_by_country_domain_on_the_dashboard_splits_its_webs
     assert [k["url_key"] for k in keys] == ["sothebysrealty.com|BG", "sothebysrealty.com|ES"]
 
 
+async def test_an_internationalized_override_domain_is_stored_in_ascii_and_shown_in_unicode(
+    client: httpx.AsyncClient, pool_conn: asyncpg.Connection, sofia_city_id: int
+) -> None:
+    await record_place(
+        pool_conn, Place("overture", "s-bg", "https://www.bücher.de/", city_id=sofia_city_id)
+    )
+
+    response = await client.post(
+        "/htmx/identity/add", data={"rule": "split_by_country", "domain": "https://bücher.de/x"}
+    )
+
+    assert "Added bücher.de to split_by_country" in response.text
+    assert "<span>bücher.de</span>" in response.text
+    assert 'hx-confirm="Remove bücher.de from Split by country?' in response.text
+    assert '"domain": "xn--bcher-kva.de"' in response.text
+    assert (
+        await pool_conn.fetchval(
+            "SELECT domain FROM website_identity_overrides WHERE rule = 'split_by_country'"
+            " AND domain LIKE 'xn--%'"
+        )
+        == "xn--bcher-kva.de"
+    )
+    assert await pool_conn.fetchval("SELECT url_key FROM websites") == "xn--bcher-kva.de|BG"
+
+    response = await client.post(
+        "/htmx/identity/add", data={"rule": "excluded_domains", "domain": "xn--bcher-kva.de"}
+    )
+
+    assert "bücher.de is already listed in split_by_country" in response.text
+
+    response = await client.post(
+        "/htmx/identity/remove", data={"rule": "split_by_country", "domain": "xn--bcher-kva.de"}
+    )
+
+    assert "Removed bücher.de from split_by_country" in response.text
+    assert "<span>bücher.de</span>" not in response.text
+    assert await pool_conn.fetchval("SELECT url_key FROM websites") == "xn--bcher-kva.de"
+
+
 async def test_removing_an_override_on_the_dashboard(
     client: httpx.AsyncClient, pool_conn: asyncpg.Connection
 ) -> None:

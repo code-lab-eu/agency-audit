@@ -90,6 +90,7 @@ httpx-sse==0.4.3
     # via mcp
 idna==3.18
     # via
+    #   agency-audit (pyproject.toml)
     #   anyio
     #   email-validator
     #   httpx

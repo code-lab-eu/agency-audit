@@ -53,7 +53,7 @@ from agency_audit.reviews import (
     website_reviews,
     withdraw_rejection,
 )
-from agency_audit.urls import OVERRIDE_RULES
+from agency_audit.urls import OVERRIDE_RULES, display_domain
 from agency_audit.web import auth
 from agency_audit.web.templating import templates
 
@@ -294,6 +294,10 @@ def _count(number: int) -> str:
 
 
 templates.env.filters["count"] = _count
+
+#: An override domain, stored in ASCII form, as the dashboard shows it: an
+#: internationalized domain name in Unicode, e.g. ``bücher.de``.
+templates.env.filters["domain"] = display_domain
 
 #: The units of a relative date, longest first: the name and the length in seconds.
 _DATE_UNITS = (
@@ -2035,10 +2039,12 @@ async def htmx_add_identity_override(
         return await _render_identity_overrides(request, error=str(exc))
     if rebuilt is None:
         return await _render_identity_overrides(
-            request, notice=f"{stored} is already listed in {rule}: nothing changed."
+            request,
+            notice=f"{display_domain(stored)} is already listed in {rule}: nothing changed.",
         )
     return await _render_identity_overrides(
-        request, message=f"Added {stored} to {rule}. {_rebuild_summary(rebuilt)}"
+        request,
+        message=f"Added {display_domain(stored)} to {rule}. {_rebuild_summary(rebuilt)}",
     )
 
 
@@ -2055,9 +2061,10 @@ async def htmx_remove_identity_override(
         return await _render_identity_overrides(request, error=str(exc))
     if rebuilt is None:
         return await _render_identity_overrides(
-            request, notice=f"{domain} is not listed in {rule}: nothing changed."
+            request,
+            notice=f"{display_domain(domain)} is not listed in {rule}: nothing changed.",
         )
-    message = f"Removed {domain} from {rule}. {_rebuild_summary(rebuilt)}"
+    message = f"Removed {display_domain(domain)} from {rule}. {_rebuild_summary(rebuilt)}"
     if rule == "excluded_domains":
         message += " Its places return with the next discovery."
     return await _render_identity_overrides(request, message=message)
