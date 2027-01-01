@@ -167,6 +167,8 @@ def test_an_internationalized_domain_is_keyed_by_its_ascii_form() -> None:
         ("https://maklerin.bücher.de/", "xn--bcher-kva.de"),
         ("https://пример.рф/", "xn--e1afmkfd.xn--p1ai"),
         ("https://ex_ample.com.", "ex_ample.com"),
+        ("https://ex_ample.bücher.de/", "xn--bcher-kva.de"),
+        ("https://ex_ample.bücher\u3002de/", "xn--bcher-kva.de"),
     ],
 )
 def test_an_internationalized_domain_gives_the_registrable_domain_of_its_ascii_form(
@@ -178,6 +180,15 @@ def test_an_internationalized_domain_gives_the_registrable_domain_of_its_ascii_f
 def test_a_host_refused_by_uts46_stays_lowercase() -> None:
     # U+2488 DIGIT ONE FULL STOP is disallowed by UTS #46.
     assert website_key("https://\u2488bücher.de/", rules=RULES) == "\u2488bücher.de"
+
+
+def test_only_the_labels_refused_by_idna_stay_as_they_are() -> None:
+    # U+2488 is disallowed, the underscore refused by the IDNA2008 checks of idna.
+    assert website_key("https://\u2488.bücher.de/", rules=RULES) == "xn--bcher-kva.de"
+    assert is_home_host("https://ex_ample.bücher.de/") is False
+    assert website_key("https://ex_ample.bücher.de/", rules=RULES) == website_key(
+        "https://bücher.de/", rules=RULES
+    )
 
 
 def test_an_internationalized_home_host() -> None:
@@ -213,6 +224,7 @@ def test_hosts_without_registrable_domain_are_kept() -> None:
         ("webnode.es", "webnode.es"),
         ("foo.wixsite.com", "foo.wixsite.com"),
         ("https://www.bücher.de/impressum", "xn--bcher-kva.de"),
+        ("https://ex_ample.bücher.de/", "xn--bcher-kva.de"),
         ("xn--bcher-kva.de", "xn--bcher-kva.de"),
     ],
 )

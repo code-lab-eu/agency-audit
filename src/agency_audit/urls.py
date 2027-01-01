@@ -17,8 +17,8 @@ are kept per website:
   private section included: ``madrid68.tecnocasa.es/x`` and
   ``www.tecnocasa.es`` are both ``tecnocasa.es``, while ``foo.wixsite.com``
   stays ``foo.wixsite.com`` because ``wixsite.com`` is a public suffix.
-  An internationalized domain name counts in its ASCII form, as the WHATWG URL
-  Standard parses a host: ``bücher.de`` and ``xn--bcher-kva.de`` are both
+  An internationalized domain name counts in its ASCII form by UTS #46, label
+  by label: ``bücher.de`` and ``xn--bcher-kva.de`` are both
   ``xn--bcher-kva.de``; the dashboard shows an override domain in Unicode
   (:func:`display_domain`).
 
@@ -183,26 +183,46 @@ def _host(url: str) -> str:
     """The lowercase ASCII host of *url* without port, trailing dot and ``www.``.
 
     A URL without a scheme, such as ``example.com/x``, is read as a host and a path.
-    An internationalized domain name is converted to its ASCII form by UTS #46, as
-    the WHATWG URL Standard parses a host: ``bücher.de`` and ``xn--bcher-kva.de``
-    are one host, so one key.  A host that UTS #46 refuses, such as
-    ``ex_ample.com`` (an underscore occurs in practice), stays as it is, lowercase.
+    An internationalized domain name is converted to its ASCII form by UTS #46
+    with the IDNA2008 checks of ``idna``: ``bücher.de`` and ``xn--bcher-kva.de``
+    are one host, so one key.  A label that ``idna`` refuses, such as
+    ``ex_ample`` (an underscore occurs in practice), stays as it is, lowercase,
+    and the other labels are still converted (:func:`_ascii_host`).
     """
     host = _ascii_host(_split(url).hostname or "").rstrip(".")
     return host.removeprefix("www.")
 
 
 def _ascii_host(host: str) -> str:
-    """The ASCII form of the lowercase *host* by UTS #46; *host* itself when it is refused.
+    """The ASCII form of the lowercase *host* by UTS #46, label by label when it is refused.
 
-    An ASCII host is returned at once: UTS #46 leaves it unchanged or refuses it.
+    When ``idna`` refuses the host, each label it accepts is still converted and
+    only a refused label stays as it is: ``ex_ample.bücher.de`` gives
+    ``ex_ample.xn--bcher-kva.de``, so its registrable domain is the one of
+    ``bücher.de``.  An ASCII host is returned at once: UTS #46 leaves it
+    unchanged or refuses it.
     """
     if host.isascii():
         return host
     try:
         return idna.encode(host, uts46=True).decode("ascii")
     except idna.IDNAError:
-        return host
+        return ".".join(_ascii_label(label) for label in _LABEL_SEPARATORS.split(host))
+
+
+# The label separators of UTS #46: the full stop and its ideographic, full-width
+# and half-width forms.
+_LABEL_SEPARATORS = re.compile("[.\u3002\uff0e\uff61]")
+
+
+def _ascii_label(label: str) -> str:
+    """The ASCII form of one *label* by UTS #46; *label* itself when it is refused."""
+    if label.isascii():
+        return label
+    try:
+        return idna.encode(label, uts46=True).decode("ascii")
+    except idna.IDNAError:
+        return label
 
 
 def display_domain(domain: str) -> str:
@@ -226,15 +246,16 @@ def registrable_domain(url: str) -> str:
 
 
 # Labels of letters, digits and hyphens, at least two: no space, quote or slash.
-# The domain is the ASCII form of an IDN (:func:`_host`), except a host that UTS #46 refuses.
+# The domain is the ASCII form of an IDN (:func:`_host`), except a label that ``idna`` refuses.
 _DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 
 
 def override_domain(url: str) -> str:
     """Return the registrable domain of *url* as an identity override stores it.
 
-    The domain is in ASCII form, as the keys are: ``bücher.de`` gives
-    ``xn--bcher-kva.de``.  Unlike :func:`registrable_domain`, a host without a
+    The domain is in ASCII form, as the keys are: ``bücher.de`` and
+    ``ex_ample.bücher.de`` give ``xn--bcher-kva.de``; only a label that ``idna``
+    refuses stays as it is.  Unlike :func:`registrable_domain`, a host without a
     registrable domain is refused: an override on it would match no place.
     Examples: a domain without its TLD (``sothebysrealty``), a public suffix
     itself (``wixsite.com``) or an IP address.
